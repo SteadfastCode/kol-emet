@@ -1,0 +1,120 @@
+{
+  "item": "KOL-165",
+  "repo": "kol-emet",
+  "mergeSha": "c5d4ec9d51d47729fd9877c5a6077cbcc7ba56f0",
+  "completedAtUtc": "2026-11-28T09:10:20.318Z",
+  "completeRunId": "2026-11-28T08:34:50.122Z",
+  "reviewRunId": "2026-11-29T08:01:10.644Z",
+  "reviewedAtUtc": "2026-11-29T08:03:38.416Z",
+  "model": "qwen2.5-coder:14b",
+  "promptVersion": "v6",
+  "diffBytes": 27495,
+  "contextFiles": 5,
+  "excluded": [],
+  "chunks": [
+    {
+      "files": [
+        "client/src/api/relationshipTypes.js",
+        "client/src/components/RelationshipTypeSettings.vue",
+        "docs/api.md",
+        "kol_emet_spec.md"
+      ],
+      "part": null,
+      "bytes": 12700,
+      "contextBytes": 0,
+      "promptTokens": 4006,
+      "completionTokens": 240,
+      "latencyMs": 39565,
+      "findings": 1,
+      "needs": 2,
+      "critiqued": 1,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "server/src/routes/relationshipTypes.js"
+      ],
+      "part": null,
+      "bytes": 6012,
+      "contextBytes": 8211,
+      "promptTokens": 4501,
+      "completionTokens": 74,
+      "latencyMs": 15544,
+      "findings": 0,
+      "needs": 1,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "server/tests/http/relationshipTypes.test.js"
+      ],
+      "part": null,
+      "bytes": 8783,
+      "contextBytes": 0,
+      "promptTokens": 3209,
+      "completionTokens": 266,
+      "latencyMs": 21038,
+      "findings": 1,
+      "needs": 3,
+      "critiqued": 1,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    }
+  ],
+  "findings": [
+    {
+      "file": "server/src/routes/relationshipTypes.js",
+      "line": 162,
+      "severity": "high",
+      "confidence": 0.9,
+      "summary": "PUT /relationship-types/:id lacks an exact-name check, allowing duplicate names in the same workspace.",
+      "scenario": "Renaming 'Owns' to 'owned by' when a member-scoped 'owned by' already exists results in a 200 response, leading to duplicate entries in the suggestion list.",
+      "critique": {
+        "verdict": "supported",
+        "reason": "The code does not perform an exact-name check during the PUT operation, allowing for duplicate names within the same workspace."
+      }
+    }
+  ],
+  "triage": {
+    "auth": {
+      "touched": false,
+      "evidence": null
+    },
+    "secrets": {
+      "touched": false,
+      "evidence": null
+    },
+    "money": {
+      "touched": false,
+      "evidence": null
+    },
+    "destructive": {
+      "touched": false,
+      "evidence": null
+    },
+    "externalApi": {
+      "touched": false,
+      "evidence": null
+    },
+    "release": {
+      "touched": false,
+      "evidence": null
+    }
+  },
+  "summary": "The PUT /relationship-types/:id endpoint does not perform an exact-name check, which can lead to duplicate relationship types with the same name in a workspace. This issue is documented in KOL-159 and affects the Rename functionality in the Settings screen. · No real defects found in the provided diff. However, additional information about the `readScope` function is needed to fully understand the code. · The PUT /relationship-types/:id endpoint does not enforce an exact-name check, leading to potential duplicate type names within the same workspace. This is a high-severity issue as it violates the expected behavior and can lead to data inconsistencies.",
+  "errors": [],
+  "usage": {
+    "promptTokens": 29990,
+    "completionTokens": 1033
+  },
+  "latencyMs": 146487
+}
