@@ -1,0 +1,86 @@
+{
+  "item": "KOL-158",
+  "repo": "kol-emet",
+  "mergeSha": "b523f6517a88968cb35888df561dbad9a8de7d29",
+  "localPromptVersion": "v6",
+  "localModel": "qwen2.5-coder:14b",
+  "grader": "claude-opus-5",
+  "effort": "high",
+  "gradePromptVersion": "g1",
+  "gradeRunId": "2026-11-29T05:02:54.011Z",
+  "gradedAtUtc": "2026-11-29T05:10:57.640Z",
+  "independent": [
+    {
+      "file": "client/src/components/EntityTypeSettings.vue",
+      "line": 322,
+      "severity": "low",
+      "summary": "The writing tab's own delete never repairs its category filter. `remove()` drops the row from the shared registry and emits nothing (only a rename emits `changed`), while the `entity-type:deleted` frame handler in WikiLayout.vue:2036 does `if (entityType?.name && activeCat.value === entityType.name) setCat('All')`. Delete a type you are currently filtering on from Settings and `activeCat` keeps that name: EntitySidebar.vue:65 no longer renders a pill for it, `All` is not highlighted either (activeCat is non-empty), and the list shows 0 entities with no visible filter — the exact state the frame handler exists to avoid, left unrepaired in the tab that performed the write."
+    },
+    {
+      "file": "client/src/components/EntityTypeSettings.vue",
+      "line": 282,
+      "severity": "low",
+      "summary": "`patchFor` writes `order: 0` when the order field is left empty. Vue's v-model on `<input type=\"number\">` yields `''` for a cleared box (looseToNumber returns the raw string), and `Number('')` is `0`, which passes the `Number.isFinite` guard that was clearly meant to drop non-numeric input. Clearing the order box (an easy slip, the field is only 72px wide) and pressing Save silently sends `{ order: 0 }`, moving the row to the top of every pill list and picker, with nothing on screen having said 0."
+    },
+    {
+      "file": "client/src/components/WikiLayout.test.js",
+      "line": 227,
+      "severity": "low",
+      "summary": "The two new layout frame handlers are untested. The hoisted `useEntityTypes` mock gained `applyEntityTypeCreated`/`applyEntityTypeDeleted`, but no case exercises `sseHandlers().onEntityTypeCreated`/`onEntityTypeDeleted` — unlike `onEntityTypeUpdated`, which has three cases (WikiLayout.test.js:1619-1651). So the delete handler's `setCat('All')` repair and both toasts are shipped with no coverage anywhere: EntityTypeSettings.test.js calls `applyEntityTypeCreated`/`applyEntityTypeDeleted` directly rather than through the layout's handlers, and useEvents.test.js only checks that the handler is invoked."
+    }
+  ],
+  "grades": [],
+  "triageGrades": [
+    {
+      "key": "auth",
+      "correct": true,
+      "reason": "The change adds `requireActor` to POST and DELETE `/entity-types` and gates the new screen on `canWrite`, so auth is genuinely touched (the cited line 264 is only the 401/403 message path, but weak evidence does not make the verdict wrong)."
+    },
+    {
+      "key": "secrets",
+      "correct": true,
+      "reason": "No credentials, tokens or env secrets appear anywhere in the diff."
+    },
+    {
+      "key": "money",
+      "correct": true,
+      "reason": "Nothing in the diff touches billing, allowances or AI spend metering."
+    },
+    {
+      "key": "destructive",
+      "correct": true,
+      "reason": "Correct that a destructive path is touched — the diff adds `deleteEntityType`, the two-click Remove flow and an `entity-type:deleted` broadcast — even though the cited line is a JSDoc comment rather than the delete itself."
+    },
+    {
+      "key": "externalApi",
+      "correct": true,
+      "reason": "All calls are to this app's own Express routes; no third-party service is involved."
+    },
+    {
+      "key": "release",
+      "correct": true,
+      "reason": "Only source, tests and docs change — no version bump, deploy config, migration or release artifact."
+    }
+  ],
+  "missed": [
+    1,
+    2,
+    3
+  ],
+  "summary": "The local model found nothing and so missed three low-severity issues (an unrepaired own-tab category filter after a delete, an empty order field silently writing 0, and the untested new layout frame handlers), but its 6/6 triage was accurate, making this a clean if shallow pass with no false positives.",
+  "counts": {
+    "findings": 0,
+    "confirmed": 0,
+    "falsePositive": 0,
+    "duplicate": 0,
+    "unverifiable": 0,
+    "missed": 3,
+    "independent": 3,
+    "triageChecked": 6,
+    "triageCorrect": 6
+  },
+  "costUsd": 2.5463740000000006,
+  "numTurns": 22,
+  "durationMs": 256380,
+  "sessionId": "968d6f29-0cdb-4cdb-ad56-451117910e44"
+}
