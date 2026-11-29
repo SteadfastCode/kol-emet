@@ -1,0 +1,85 @@
+{
+  "item": "KOL-165",
+  "repo": "kol-emet",
+  "mergeSha": "c5d4ec9d51d47729fd9877c5a6077cbcc7ba56f0",
+  "localPromptVersion": "v6",
+  "localModel": "qwen2.5-coder:14b",
+  "grader": "claude-opus-5",
+  "effort": "high",
+  "gradePromptVersion": "g1",
+  "gradeRunId": "2026-11-29T09:09:50.534Z",
+  "gradedAtUtc": "2026-11-29T09:12:41.622Z",
+  "independent": [
+    {
+      "file": "client/src/api/relationshipTypes.js",
+      "line": 84,
+      "severity": "low",
+      "summary": "The new doc block claims the 409's `existing` row is \"what RelationshipTypeSettings.vue shows beside the row it refused to rename\", but the component's messageFor() renders only err.message (\"Relationship type already exists\"); `existing` is never read anywhere in client/src, so a refused rename never names the clashing row — the user is told the name is taken without being told which row (in which scope) holds it."
+    },
+    {
+      "file": "server/src/routes/relationshipTypes.js",
+      "line": 41,
+      "severity": "low",
+      "summary": "The new route comment (and docs/api.md's \"Same refusals as POST\") says a non-string `name` is \"the same `400 Name is required` POST gives\", but POST still does `!name?.trim()` on an unvalidated body: `{ name: 42 }` throws a TypeError, which errorHandler maps to 500 INTERNAL. PUT is now correct; POST's input-validation gap is pre-existing and newly mis-documented as parity."
+    }
+  ],
+  "grades": [
+    {
+      "index": 1,
+      "verdict": "false-positive",
+      "reason": "It restates the pre-fix bug: in the merged code PUT reads the row, queries the other types and returns 409 with `existing` (relationshipTypes.js:211-221), and the suite's 'cartographer of' rename case passes with 409 — the claimed 200 is impossible here."
+    }
+  ],
+  "triageGrades": [
+    {
+      "key": "auth",
+      "correct": true,
+      "reason": "No auth/permission code changes; the added findOne is workspace-scoped exactly as the findOneAndUpdate it precedes, so the existing tenancy boundary and 404-not-403 semantics are preserved, not altered."
+    },
+    {
+      "key": "secrets",
+      "correct": true,
+      "reason": "No credentials, tokens or env secrets touched; only RELATIONSHIP_TYPE_LOG_LEVEL-gated log lines."
+    },
+    {
+      "key": "money",
+      "correct": true,
+      "reason": "No billing, pricing or paid-API paths anywhere in the diff."
+    },
+    {
+      "key": "destructive",
+      "correct": true,
+      "reason": "The change only adds refusals before a write; no deletes, migrations or index builds (the decision log explicitly defers the unique index)."
+    },
+    {
+      "key": "externalApi",
+      "correct": true,
+      "reason": "No outbound third-party calls; all changes are local route logic, client doc comments and tests."
+    },
+    {
+      "key": "release",
+      "correct": true,
+      "reason": "No version, dependency, build or deploy configuration changed."
+    }
+  ],
+  "missed": [
+    1,
+    2
+  ],
+  "summary": "The local review produced one finding that is just the pre-fix bug description echoed back — false in the merged code and refuted by the six passing new tests — and while its all-\"not touched\" triage is right, it found no real defect and missed both documentation/parity mismatches the diff introduces.",
+  "counts": {
+    "findings": 1,
+    "confirmed": 0,
+    "falsePositive": 1,
+    "duplicate": 0,
+    "unverifiable": 0,
+    "missed": 2,
+    "independent": 2,
+    "triageChecked": 6,
+    "triageCorrect": 6
+  },
+  "costUsd": 1.43223,
+  "numTurns": 14,
+  "durationMs": 165717,
+  "sessionId": "8d8b8bf4-17cf-42ee-8001-996f3bd4801d"
+}

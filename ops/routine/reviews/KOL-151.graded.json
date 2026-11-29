@@ -1,0 +1,72 @@
+{
+  "item": "KOL-151",
+  "repo": "kol-emet",
+  "mergeSha": "8a342cf1cfbe6f9d1951a3f77932fae418f84253",
+  "localPromptVersion": "v6",
+  "localModel": "qwen2.5-coder:14b",
+  "grader": "claude-opus-5",
+  "effort": "high",
+  "gradePromptVersion": "g1",
+  "gradeRunId": "2026-11-29T09:09:50.534Z",
+  "gradedAtUtc": "2026-11-29T09:15:49.712Z",
+  "independent": [
+    {
+      "file": "server/src/routes/entityTypes.js",
+      "line": 188,
+      "severity": "low",
+      "summary": "The cascade's entity write dropped the `category: from` predicate in favour of `_id: {$in: ids}` read before the type rename, so the batch is no longer re-checked against the old name. Two newly-introduced races follow from that one line: (a) a concurrent `PUT /entities/:id` that moves entity X off `from` to some third type, landing between `movedBy`'s read and this `updateMany`, is silently reverted — X is forced to `to`, and `logEach` then writes a ChangeLog entry pairing before=`from` with after=`to`, so the lost edit leaves no trace at all (the old unscoped `updateMany({category: from})` would have skipped X); (b) an entity created with the old name in the same window is now outside the id list and is left stranded on a category the registry no longer has, where the old unscoped write would have caught it. (b) is logged (`stranded`) and documented as accepted in the route header and the Decision Log; (a) is neither logged nor documented."
+    }
+  ],
+  "grades": [],
+  "triageGrades": [
+    {
+      "key": "auth",
+      "correct": true,
+      "reason": "The diff adds `requireActor` to `PUT /entity-types/:id`, which is an authentication/actor-resolution change."
+    },
+    {
+      "key": "secrets",
+      "correct": true,
+      "reason": "No credentials, tokens, or secret handling appear anywhere in the change."
+    },
+    {
+      "key": "money",
+      "correct": true,
+      "reason": "Nothing in the change touches billing, pricing, or quotas with cost attached."
+    },
+    {
+      "key": "destructive",
+      "correct": true,
+      "reason": "Right: the change rewrites the workspace-wide `Entity.category` mass-write path, adding a 200-entity bound and a per-entity audit trail to the largest destructive write the product makes."
+    },
+    {
+      "key": "externalApi",
+      "correct": true,
+      "reason": "The only outbound traffic is the in-process SSE broadcast; no third-party API is called."
+    },
+    {
+      "key": "release",
+      "correct": true,
+      "reason": "Only route code, client composables, tests and docs changed — no version bump, deploy config, or release tooling."
+    }
+  ],
+  "missed": [
+    1
+  ],
+  "summary": "The local model found nothing and reported nothing, which is defensible on a careful, well-tested change, but it also missed the one real regression (the id-scoped cascade write silently reverting a concurrent category edit); its triage was entirely correct.",
+  "counts": {
+    "findings": 0,
+    "confirmed": 0,
+    "falsePositive": 0,
+    "duplicate": 0,
+    "unverifiable": 0,
+    "missed": 1,
+    "independent": 1,
+    "triageChecked": 6,
+    "triageCorrect": 6
+  },
+  "costUsd": 1.903008,
+  "numTurns": 15,
+  "durationMs": 188031,
+  "sessionId": "174652f5-f257-4122-b7eb-0c335be18b44"
+}
