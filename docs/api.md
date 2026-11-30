@@ -698,6 +698,41 @@ the graph. Nothing here writes to `entities` or `relationshipgroups` except `POS
 | GET | `/drafts/:id/export` | This draft as one JSONL training record, pseudonymised. `?raw=1` includes the unparsed model output. |
 | DELETE | `/drafts/:id` | **Soft** — sets `status: 'discarded'`. The row is training data and is never removed here. |
 
+### `GET /drafts` and `DELETE /drafts/:id` — the list contract
+
+Both have existed since step 2 of the build sequence and had **no caller** until KOL-160; the
+generator overlay now opens on them (`client/src/components/generator/DraftList.vue`, via
+`listDrafts` / `discardDraft` in `client/src/api/drafts.js`). What the list renders is therefore
+exactly what the projection leaves, and nothing more:
+
+- **The order is the route's.** `sort({ createdAt: -1 })`, capped at 50, rendered as it arrives —
+  the client does not re-sort, so there is no second copy of the rule to disagree with this one.
+  Paging is deliberately not offered: the cap is the documented contract.
+- **`items`, `source.text`, `diagnostics.rawOutput` and `grounding.systemPrompt` are absent**, so a
+  row shows `createdAt`, `title` (the filename a producer stored, or the opening 60 characters of a
+  braindump), `source.producer`, `status` and the denormalised `counts`.
+- **A `failed` row shows `diagnostics.error`** — the sentence `lib/failureNote.js` wrote for the
+  person whose run it was, never a caught error's own text (KOL-100) — and offers no review,
+  because there is nothing behind it. A run abandoned for >10 min is aged into `failed` by this
+  route's own sweep; that is the answer to a generation whose stream is gone, not something to
+  resume.
+- **A `generating` row offers no review and no discard.** `POST /drafts` finishes the run after a
+  client disconnect and saves the document with `status = 'ready'`, so a `DELETE` sent mid-run
+  would be overwritten by that save and the row would come back. It becomes discardable as soon as
+  it settles.
+- **`ready`, `partially_applied` and `applied` rows open the review by id.** A 404 (discarded in
+  another session since the list was fetched) and a 401 get sentences of their own rather than the
+  route's `Not found`.
+- **The discard control is hidden without the write role.** The whole router sits behind
+  `requireWriteRole`, which lets a `viewer` read and refuses every unsafe method with
+  `403 NOT_WORKSPACE_EDITOR`, so the list stays readable and only the `DELETE` is withheld
+  (KOL-150). A 403 arriving anyway is rendered on the row it was refused on.
+
+Set `DRAFT_LOG_LEVEL` in `localStorage` (`off`/`light`/`normal`/`verbose`, default `light`) to trace
+the list: the light tier names which draft was opened or discarded and which row it came from, which
+is the one thing this surface cannot reconstruct afterwards — its entire content is a session that
+has already ended.
+
 ### `POST /drafts` (SSE)
 
 The `Draft` row is persisted with `status: 'generating'` **before** the first model call, so a run is

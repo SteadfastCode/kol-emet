@@ -128,6 +128,7 @@
     <!-- Chat panel -->
     <GeneratorOverlay
       v-if="generatorOpen"
+      :can-write="canWrite"
       @close="generatorOpen = false"
       @generated="onDraftGenerated"
       @applied="onDraftApplied"

@@ -150,6 +150,19 @@ is still unbuilt:
   — reviewed drafts may be used to improve the product, with no opt-out on the free tier —
   beside KOL-021's account-deletion line. `LoginView.test.js` pins both sentences verbatim and in
   order. Still undecided, and so deliberately unsaid: any opt-out, and any paid tier that has one.
+- ✅ **The drafts list, and the way back into a draft** — shipped 2026-11-30 (KOL-160):
+  `client/src/components/generator/DraftList.vue` is the generator overlay's first stage, over the
+  `GET /drafts` and `DELETE /drafts/:id` routes that step 2 finished and **nothing had called
+  since**. Two screens had been promising it in copy — the generating screen's "the draft will be
+  waiting in your list" and the applied screen's "{n} failed. Reopen the draft to see why." — while
+  a review interrupted by a closed tab, a reload or a generation that outlived its connection was
+  unreachable, a half-reviewed draft could never be finished, and nothing could discard one. A row
+  carries when it was made, the filename or producer, its status and its counts; `ready`,
+  `partially_applied` and `applied` rows open the existing `DraftReview` by id, `generating` and
+  `failed` rows are shown as what they are, and a Discard per finished row asks first. Covered by
+  `DraftList.test.js`; `DRAFT_LOG_LEVEL` names the draft and the row at `light`. Out of scope and
+  still unbuilt: paging (the route caps at 50 and says so), and resuming a generation whose stream
+  is gone — the sweep that marks it `failed` is the honest answer.
 - **Post-trial self-hosted fallback** (item 1 above).
 
 ## Build sequence

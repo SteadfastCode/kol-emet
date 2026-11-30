@@ -70,6 +70,12 @@
         </div>
       </div>
     </template>
+
+    <!-- Nothing loaded and a reason why: a list-supplied id can name a draft
+         that has been discarded in another tab since the row was listed
+         (KOL-160). Without this the panel was simply blank — the error above
+         lives inside the branch that needs a draft to render. -->
+    <p v-else-if="error" class="error" role="alert">{{ error }}</p>
   </div>
 </template>
 

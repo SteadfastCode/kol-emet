@@ -17,13 +17,33 @@ export function useDraftReview() {
 
   const items = computed(() => draft.value?.items ?? []);
 
+  /**
+   * A draft by id — since KOL-160 an id the drafts list supplied as often as
+   * one a stream just produced, which changes what a failed read means. A
+   * stream-supplied id named a draft created a second earlier; a row's id names
+   * a draft that may have been discarded in another tab since the list was
+   * fetched, or that belongs to a session that has expired. So the refusals get
+   * sentences rather than the API's own `Not found`, and a different id drops
+   * what is on screen before the read: the review that renders belongs to the
+   * draft that was asked for, never to the one before it. The same id — the
+   * refetch after an apply or a bulk accept — keeps it, so a 30-item review
+   * does not blink back to "Loading draft…".
+   */
   async function load(draftId) {
+    const id = String(draftId);
+    if (String(draft.value?._id ?? '') !== id) draft.value = null;
     loading.value = true;
     error.value = '';
     try {
-      draft.value = await getDraft(draftId);
+      draft.value = await getDraft(id);
     } catch (err) {
-      error.value = err.message;
+      if (err.status === 404) {
+        error.value = 'That draft is no longer here — it may have been discarded in another session.';
+      } else if (err.status === 401) {
+        error.value = 'Your session has expired. Sign in again to open this draft.';
+      } else {
+        error.value = err.message;
+      }
     } finally {
       loading.value = false;
     }
