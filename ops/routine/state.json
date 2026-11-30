@@ -57,31 +57,13 @@
       "priority": false,
       "distribute": null,
       "coldReview": false,
-      "notBefore": "2026-12-02",
+      "notBefore": null,
       "claimedAtUtc": null,
       "runId": null,
       "lastFail": null
     },
-    "KOL-163": {
-      "order": 4,
-      "title": "A workspace with collaborators has no way to see what they changed",
-      "status": "done",
-      "attempts": 1,
-      "cluster": null,
-      "branch": "routine/item/KOL-163",
-      "dependsOn": [],
-      "needsHuman": false,
-      "proposed": false,
-      "priority": false,
-      "distribute": null,
-      "coldReview": false,
-      "notBefore": null,
-      "claimedAtUtc": "2026-11-30T20:26:40.864Z",
-      "runId": "2026-11-30T20:25:33.137Z",
-      "lastFail": null
-    },
     "KOL-014": {
-      "order": 5,
+      "order": 4,
       "title": "Per-user MCP identity instead of the global Settings.mcpUserId singleton",
       "status": "pending",
       "attempts": 0,
@@ -99,7 +81,7 @@
       "lastFail": null
     },
     "KOL-018": {
-      "order": 6,
+      "order": 5,
       "title": "Post-trial self-hosted fallback",
       "status": "pending",
       "attempts": 0,
@@ -117,7 +99,7 @@
       "lastFail": null
     },
     "KOL-019": {
-      "order": 7,
+      "order": 6,
       "title": "Lift the ChangeLog 30-day TTL for versioned workspaces",
       "status": "pending",
       "attempts": 0,
@@ -135,7 +117,7 @@
       "lastFail": null
     },
     "KOL-125": {
-      "order": 8,
+      "order": 7,
       "title": "A local model is configured by a URL, not an API key: Ollama as a first-class provider",
       "status": "pending",
       "attempts": 0,
@@ -150,6 +132,24 @@
       "notBefore": null,
       "claimedAtUtc": null,
       "runId": null,
+      "lastFail": null
+    },
+    "KOL-163": {
+      "order": null,
+      "title": "A workspace with collaborators has no way to see what they changed",
+      "status": "done",
+      "attempts": 1,
+      "cluster": null,
+      "branch": "routine/item/KOL-163",
+      "dependsOn": [],
+      "needsHuman": false,
+      "proposed": false,
+      "priority": false,
+      "distribute": null,
+      "coldReview": false,
+      "notBefore": null,
+      "claimedAtUtc": "2026-11-30T20:26:40.864Z",
+      "runId": "2026-11-30T20:25:33.137Z",
       "lastFail": null
     },
     "KOL-162": {
