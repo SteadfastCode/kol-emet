@@ -65,7 +65,7 @@
     "KOL-161": {
       "order": 4,
       "title": "A write to a subgroup leaves the parent group's panels stale: entityIds flattens downward only",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-161",

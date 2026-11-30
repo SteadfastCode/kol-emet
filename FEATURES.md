@@ -63,35 +63,6 @@ registration, or removes a feature.
   for `diff-policy`).
 
 
-- [x] **(KOL-161) A write to a subgroup leaves the parent group's panels stale: entityIds flattens downward only**
-  The third finding of the KOL-149 review (`ops/routine/reviews/KOL-149.graded.json`), unfixed.
-  `flattenEntityIds` walks a group's subgroups downward and stops (`server/src/lib/relationshipEvents.js:149-176`);
-  its contract is "every entity reachable through `group`", but the entities a write changes a *panel* for are not
-  only the ones below it. `resolveGroupLabels` traverses upward (`server/src/lib/relationshipResolver.js:186-188`,
-  `:201-224`): an entity that is a direct member of a parent group P is shown P's labeled subgroup S expanded
-  inline, members and all (`processGroup`'s `expandedSubGroups`, `:150-170`). Add, relabel or remove a member of S
-  and the frame's `entityIds` names S's members and never that entity; `groupTouchesPanel`
-  (`client/src/components/WikiLayout.vue:1786-1792`) then matches the frame's group id against the top-level
-  `_id`s in `shown.relationships`, which hold P and not S — so the open panel goes on rendering S's old member list
-  under P, with nothing on screen to say it is stale. That is precisely the case the frame exists for.
-  Build: walk upward as well as down — the groups holding this group as a member, transitively, each contributing
-  its own entity members — on the three rules the downward walk already states and for the same reasons:
-  workspace-scoped, so a parent outside the workspace contributes nothing; one query per level, so a group with no
-  parents costs no query; cycle-guarded by the visited set, because the model permits A → B → A; and bounded by
-  `MAX_SUBGROUP_DEPTH` (`:86`), with the existing light-tier line saying when a walk stopped short and `entityIds`
-  is therefore incomplete. The alternative — teaching the client to match `expandedSubGroups` ids too — is worse:
-  the frame's documented contract is the entities whose panels the write changes, and three listeners would each
-  have to re-derive it.
-  Files: `server/src/lib/relationshipEvents.js`, `server/tests/http/relationshipEvents.test.js`, `docs/api.md`
-  (the `entityIds` description in the frame list).
-  Verify: `cd server && yarn test` with cases for: a member added to S naming P's own entity members in
-  `entityIds`; two levels up (P nested in a grandparent) reaching the grandparent's members; a cycle P → S → P
-  terminating with each entity named once; a parent in another workspace contributing nothing; a group with no
-  parents producing exactly today's set, so the downward behaviour is unchanged; and the depth cap logging a short
-  `entityIds` instead of looping. Then `cd server && node --check src/index.js`. `cd client && yarn test --run`
-  and `cd client && yarn build` unchanged — no client file is touched.
-  Out of scope: that review's other two findings, both closed by KOL-157; a `ChangeLog` trail for relationship
-  writes; `Last-Event-ID` resumption; and any change to the three frame names.
 
 - [ ] **(KOL-162) The role gate stops at the entity panel: the generator, Tags, Recently deleted and Import still show every control**
   KOL-150 derived `canWrite` from this session's workspace role and gated the entity panel with it, leaving the
@@ -213,6 +184,35 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-161) A write to a subgroup leaves the parent group's panels stale: entityIds flattens downward only** (routine 2026-11-30, fb8438f)
+  The third finding of the KOL-149 review (`ops/routine/reviews/KOL-149.graded.json`), unfixed.
+  `flattenEntityIds` walks a group's subgroups downward and stops (`server/src/lib/relationshipEvents.js:149-176`);
+  its contract is "every entity reachable through `group`", but the entities a write changes a *panel* for are not
+  only the ones below it. `resolveGroupLabels` traverses upward (`server/src/lib/relationshipResolver.js:186-188`,
+  `:201-224`): an entity that is a direct member of a parent group P is shown P's labeled subgroup S expanded
+  inline, members and all (`processGroup`'s `expandedSubGroups`, `:150-170`). Add, relabel or remove a member of S
+  and the frame's `entityIds` names S's members and never that entity; `groupTouchesPanel`
+  (`client/src/components/WikiLayout.vue:1786-1792`) then matches the frame's group id against the top-level
+  `_id`s in `shown.relationships`, which hold P and not S — so the open panel goes on rendering S's old member list
+  under P, with nothing on screen to say it is stale. That is precisely the case the frame exists for.
+  Build: walk upward as well as down — the groups holding this group as a member, transitively, each contributing
+  its own entity members — on the three rules the downward walk already states and for the same reasons:
+  workspace-scoped, so a parent outside the workspace contributes nothing; one query per level, so a group with no
+  parents costs no query; cycle-guarded by the visited set, because the model permits A → B → A; and bounded by
+  `MAX_SUBGROUP_DEPTH` (`:86`), with the existing light-tier line saying when a walk stopped short and `entityIds`
+  is therefore incomplete. The alternative — teaching the client to match `expandedSubGroups` ids too — is worse:
+  the frame's documented contract is the entities whose panels the write changes, and three listeners would each
+  have to re-derive it.
+  Files: `server/src/lib/relationshipEvents.js`, `server/tests/http/relationshipEvents.test.js`, `docs/api.md`
+  (the `entityIds` description in the frame list).
+  Verify: `cd server && yarn test` with cases for: a member added to S naming P's own entity members in
+  `entityIds`; two levels up (P nested in a grandparent) reaching the grandparent's members; a cycle P → S → P
+  terminating with each entity named once; a parent in another workspace contributing nothing; a group with no
+  parents producing exactly today's set, so the downward behaviour is unchanged; and the depth cap logging a short
+  `entityIds` instead of looping. Then `cd server && node --check src/index.js`. `cd client && yarn test --run`
+  and `cd client && yarn build` unchanged — no client file is touched.
+  Out of scope: that review's other two findings, both closed by KOL-157; a `ChangeLog` trail for relationship
+  writes; `Last-Event-ID` resumption; and any change to the three frame names.
 - [x] **(KOL-160) The generator promises a draft list and a way back into a draft; neither exists** (routine 2026-11-30, 5796df4)
   The generating screen tells the user "Closing this panel won't cancel it — the draft will be waiting in your
   list" (`client/src/components/generator/GeneratorOverlay.vue:32-34`), and the applied screen tells them "{n}
