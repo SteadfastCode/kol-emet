@@ -2422,6 +2422,130 @@ describe('WikiLayout write gate', () => {
 });
 
 /**
+ * The role gate past the entity panel (KOL-162).
+ *
+ * KOL-150 stopped at the sidebar and the detail panel, leaving the settings panels out of scope
+ * because each had its own role story. Every one of them was a control a viewer or a non-owner was
+ * shown and then refused: Tags offers a rename and a remove, both behind `requireWriteRole`;
+ * Recently deleted's Restore posts to the rollback route, which carries the same gate on the route
+ * itself; and Import is `requireWorkspaceRole('owner')` on the server while its own note *said*
+ * "Only the workspace owner can import" under a control offered to every member.
+ *
+ * What is pinned here is the layout's half — `canWrite` reaches both groups, and the owner test
+ * decides Import — plus the sentence that takes a hidden control's place. What each group renders
+ * for a false `can-write` is pinned where it lives (TagSettings.test.js, RecentlyDeleted.test.js).
+ *
+ * Export is deliberately not gated: it is a read, and a viewer may take their copy.
+ *
+ * Falsification: drop either `:can-write` and the first case hands the group `true` for a viewer;
+ * gate Import on `canWrite` instead of `isOwner` and the editor case finds a file input; make an
+ * unknown role restrictive and the last case loses all three.
+ */
+describe('WikiLayout settings role gate', () => {
+  const WORKSPACE = { _id: 'w1', name: 'Alice’s Bible', createdAt: '2026-10-10T00:00:00.000Z' };
+  const asRole = (role) => getWorkspace.mockResolvedValue({ ...WORKSPACE, role });
+
+  beforeEach(() => {
+    getWorkspace.mockReset();
+    asRole('owner');
+  });
+
+  // The hoisted default, back for anything that runs after this group.
+  afterEach(() => {
+    getWorkspace.mockReset();
+    asRole('owner');
+  });
+
+  async function openSettings() {
+    const wrapper = shallowMount(WikiLayout);
+    await flushPromises();
+    await settingsTab(wrapper).trigger('click');
+    await flushPromises();
+    return wrapper;
+  }
+
+  const groupTitled = (wrapper, title) =>
+    wrapper.findAll('.mobile-settings-panel .settings-group')
+      .find((g) => g.get('.settings-group-title').text() === title);
+
+  const importFileInput = (wrapper) => groupTitled(wrapper, 'Import workspace').find('input[type="file"]');
+  const exportRowOf = (wrapper) =>
+    groupTitled(wrapper, 'Export workspace').findAll('.settings-row')
+      .find((b) => b.text().startsWith('Download workspace'));
+
+  it('hands the Tags and Recently deleted groups the role it read', async () => {
+    for (const [role, expected] of [['owner', true], ['editor', true], ['viewer', false]]) {
+      asRole(role);
+      const wrapper = await openSettings();
+
+      expect(wrapper.findComponent(TagSettings).props('canWrite'), `Tags for ${role}`).toBe(expected);
+      expect(wrapper.findComponent(RecentlyDeleted).props('canWrite'), `Recently deleted for ${role}`).toBe(expected);
+      wrapper.unmount();
+    }
+  });
+
+  it('offers the Import control to an owner alone, and says why where it was', async () => {
+    const owner = await openSettings();
+    expect(importFileInput(owner).exists()).toBe(true);
+    // The sentence belongs where a hidden control is, so it is not under a live one.
+    expect(groupTitled(owner, 'Import workspace').text()).not.toContain('Only the workspace owner');
+    owner.unmount();
+
+    for (const role of ['editor', 'viewer']) {
+      asRole(role);
+      const wrapper = await openSettings();
+      const group = groupTitled(wrapper, 'Import workspace');
+
+      expect(importFileInput(wrapper).exists(), `file input for ${role}`).toBe(false);
+      expect(group.text()).toContain('Only the workspace owner can import');
+      expect(group.text()).toContain(`Your role here is ${role}`);
+      wrapper.unmount();
+    }
+  });
+
+  it('leaves Export to every role — it is a read, and a viewer may take their copy', async () => {
+    for (const role of ['owner', 'editor', 'viewer']) {
+      asRole(role);
+      const wrapper = await openSettings();
+
+      expect(exportRowOf(wrapper), `Export for ${role}`).toBeTruthy();
+      wrapper.unmount();
+    }
+  });
+
+  it('keeps every one of them while the role is unknown: in flight, a failed read, a role this version does not know', async () => {
+    // Still in flight. Not an edge: it is every user's first paint, and Settings can be opened in it.
+    getWorkspace.mockReturnValue(new Promise(() => {}));
+    const inFlight = shallowMount(WikiLayout);
+    await settingsTab(inFlight).trigger('click');
+    await inFlight.vm.$nextTick();
+
+    expect(inFlight.findComponent(TagSettings).props('canWrite')).toBe(true);
+    expect(inFlight.findComponent(RecentlyDeleted).props('canWrite')).toBe(true);
+    expect(importFileInput(inFlight).exists()).toBe(true);
+    inFlight.unmount();
+
+    // The read failed, which is not a refusal.
+    getWorkspace.mockReset();
+    getWorkspace.mockRejectedValue(Object.assign(new Error('500'), { status: 500 }));
+    const failed = await openSettings();
+
+    expect(failed.findComponent(TagSettings).props('canWrite')).toBe(true);
+    expect(failed.findComponent(RecentlyDeleted).props('canWrite')).toBe(true);
+    expect(importFileInput(failed).exists()).toBe(true);
+    failed.unmount();
+
+    // A role string this client version has never heard of.
+    asRole('auditor');
+    const unknown = await openSettings();
+
+    expect(unknown.findComponent(TagSettings).props('canWrite')).toBe(true);
+    expect(unknown.findComponent(RecentlyDeleted).props('canWrite')).toBe(true);
+    expect(importFileInput(unknown).exists()).toBe(true);
+  });
+});
+
+/**
  * A refused entity write says so (KOL-150).
  *
  * `onEntitySaved`, `onEntityUpdated` and `onEntityDeleted` awaited the API with no `catch`, while

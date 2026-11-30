@@ -233,6 +233,11 @@ describe('EntitySidebar failed load', () => {
  * editor whose Save could not land. `WikiLayout` derives `can-write` from the role and hands it
  * here; the default is true, so a caller that does not know the role shows them.
  *
+ * `Draft` joined them (KOL-162). It sat two lines under `+ New` and was ungated, while `/drafts` is
+ * mounted behind `requireWriteRole` — so a viewer opened the generator, pasted a document, waited
+ * out a minute of generation and was refused at the Apply. The list behind that button is a read,
+ * but nothing a viewer can reach puts a draft in it.
+ *
  * Nothing that *reads* is gated: the search box, the pills, the count and every card stay, and so
  * does the retry on a failed load.
  *
@@ -261,6 +266,30 @@ describe('EntitySidebar write controls', () => {
     expect(wrapper.find('.search-input').exists()).toBe(true);
     expect(wrapper.findAll('.cat-pills .pill').map((p) => p.text())).toEqual(['All', 'Worlds', 'Characters', 'Starships']);
     expect(wrapper.findAll('.sidebar-card')).toHaveLength(ENTITIES.length);
+  });
+
+  const draft = (wrapper) => wrapper.findAll('.header-actions button').find((b) => b.text() === 'Draft');
+
+  it('offers Draft by default, and to an editor or an owner', async () => {
+    for (const props of [{}, { canWrite: true }]) {
+      const wrapper = mountSidebar(props);
+      await flushPromises();
+
+      expect(draft(wrapper)).toBeTruthy();
+      await draft(wrapper).trigger('click');
+      expect(wrapper.emitted('generate')).toHaveLength(1);
+      wrapper.unmount();
+    }
+  });
+
+  it('offers no Draft to a viewer, and leaves every header button that reads', async () => {
+    const wrapper = mountSidebar({ canWrite: false });
+    await flushPromises();
+
+    expect(draft(wrapper)).toBeUndefined();
+    // The graph button carries an SVG and no text, hence the filter; everything else stays.
+    expect(wrapper.findAll('.header-actions button').map((b) => b.text()).filter(Boolean))
+      .toEqual(['Questions', 'AI', 'Settings', 'Sign out']);
   });
 
   it('tells a viewer why an empty workspace is empty instead of offering to fill it', async () => {

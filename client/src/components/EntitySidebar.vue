@@ -33,7 +33,12 @@
             title="Open questions in this workspace ( q )"
             @click="$emit('questions')"
           >Questions</button>
-          <button class="btn-sm" title="Generate a draft from notes" @click="$emit('generate')">Draft</button>
+          <!-- Hidden for a viewer too (KOL-162), two lines under the `+ New` KOL-150 gated:
+               `/drafts` is mounted behind `requireWriteRole`, so a generation is a 403 and so is
+               the Apply at the end of one — and the generator is a long way to find that out, a
+               pasted document and a minute of waiting first. The list behind this button is a
+               read, but nothing a viewer can reach puts a draft in it. -->
+          <button v-if="canWrite" class="btn-sm" title="Generate a draft from notes" @click="$emit('generate')">Draft</button>
           <button class="btn-sm" title="AI Chat" @click="$emit('chat')">AI</button>
           <button class="btn-sm" @click="$emit('settings')">Settings</button>
           <button class="btn-sm" @click="$emit('logout')">Sign out</button>
@@ -198,8 +203,9 @@ const props = defineProps({
    * Whether this session may write in the workspace (KOL-150). `WikiLayout`
    * derives it from the role on `GET /workspace`; true while that is still
    * unknown, false for a `viewer`. It gates the two ways in to a new entity —
-   * `+ New` and the empty state's "Create your first entity" — and nothing
-   * that reads: the search, the pills and every card stay.
+   * `+ New` and the empty state's "Create your first entity" — the generator's
+   * entry point beside them (`Draft`, KOL-162), and nothing that reads: the
+   * search, the pills and every card stay.
    *
    * Default true, so a caller that does not know the role shows the controls
    * rather than hiding them; the server is the gate either way.
