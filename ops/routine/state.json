@@ -65,7 +65,7 @@
     "KOL-160": {
       "order": 4,
       "title": "The generator promises a draft list and a way back into a draft; neither exists",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-160",

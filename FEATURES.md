@@ -62,38 +62,6 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [x] **(KOL-160) The generator promises a draft list and a way back into a draft; neither exists**
-  The generating screen tells the user "Closing this panel won't cancel it — the draft will be waiting in your
-  list" (`client/src/components/generator/GeneratorOverlay.vue:32-34`), and the applied screen tells them "{n}
-  failed. Reopen the draft to see why." (`:55`). There is no list and no way to reopen. `GET /drafts` is finished —
-  newest first, `discarded` filtered out, items and raw text projected away because "the list view only needs
-  counts", and a lazy sweep that marks an abandoned `generating` row failed before it answers
-  (`server/src/routes/drafts.js:102-118`, `expireStuckGenerations` at `:83`) — and `DELETE /drafts/:id` is a
-  deliberate soft discard, "the row is the training corpus" (`:869-884`). `client/src/api/drafts.js` wraps both
-  (`listDrafts` `:24`, `discardDraft` `:27`) and **nothing calls either**: the drafts API's only callers are
-  `useDraftReview.js`, which loads one draft by the id the stream just produced, and the overlay itself. A review
-  interrupted by a closed tab, a reload, or a generation that outlives its connection — the case the copy
-  describes — is unreachable; a half-reviewed draft can never be finished; and nothing can discard one.
-  Build: a drafts list as the generator overlay's own first stage (`stage` already switches
-  `input | generating | review | applied | failed`, `GeneratorOverlay.vue:83`), rendering what `GET /drafts`
-  returns — created date, source filename or producer, status, and the item counts the route is projected for —
-  with a row opening the existing `DraftReview` by id, a discard per row behind a confirm, and `generating` and
-  `failed` rows shown as what they are rather than as reviewable. The allowance line stays where it is. Tiered
-  client logging (`DRAFT_LOG_LEVEL`, default light) naming which draft was opened or discarded and from which row,
-  because this is the one surface whose entire content is a session that has already ended.
-  Files: new `client/src/components/generator/DraftList.vue`,
-  `client/src/components/generator/GeneratorOverlay.vue`, `client/src/composables/useDraftReview.js` (opening by
-  an id the list supplies rather than one a stream just produced), new
-  `client/src/components/generator/DraftList.test.js`, `client/src/components/WikiLayout.test.js`, `docs/api.md`
-  (the `/drafts` list contract), `docs/generator-v1-plan.md` ("Remaining work"), the Decision Log.
-  Verify: `cd client && yarn test --run` with cases for: rows newest-first from `listDrafts` with their counts and
-  status; a row opening `DraftReview` with that draft's id; a discard removing that row and no other; a refused
-  discard leaving the row with the reason beside it; a `generating` row offering no review; the empty state for a
-  workspace that has never generated; and no discard control where `canWrite` is false. `cd client && yarn build`;
-  `cd server && yarn test` unchanged — no server file is touched.
-  Out of scope: paging the list (the route caps at 50 and documents it); resuming a generation whose stream is
-  gone, since the sweep marking it failed is the honest answer; `GET /drafts/:id/export`, which is the
-  training-data path and not a user one; and any change to what `GET /drafts` returns.
 
 - [ ] **(KOL-161) A write to a subgroup leaves the parent group's panels stale: entityIds flattens downward only**
   The third finding of the KOL-149 review (`ops/routine/reviews/KOL-149.graded.json`), unfixed.
@@ -245,6 +213,38 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-160) The generator promises a draft list and a way back into a draft; neither exists** (routine 2026-11-30, 5796df4)
+  The generating screen tells the user "Closing this panel won't cancel it — the draft will be waiting in your
+  list" (`client/src/components/generator/GeneratorOverlay.vue:32-34`), and the applied screen tells them "{n}
+  failed. Reopen the draft to see why." (`:55`). There is no list and no way to reopen. `GET /drafts` is finished —
+  newest first, `discarded` filtered out, items and raw text projected away because "the list view only needs
+  counts", and a lazy sweep that marks an abandoned `generating` row failed before it answers
+  (`server/src/routes/drafts.js:102-118`, `expireStuckGenerations` at `:83`) — and `DELETE /drafts/:id` is a
+  deliberate soft discard, "the row is the training corpus" (`:869-884`). `client/src/api/drafts.js` wraps both
+  (`listDrafts` `:24`, `discardDraft` `:27`) and **nothing calls either**: the drafts API's only callers are
+  `useDraftReview.js`, which loads one draft by the id the stream just produced, and the overlay itself. A review
+  interrupted by a closed tab, a reload, or a generation that outlives its connection — the case the copy
+  describes — is unreachable; a half-reviewed draft can never be finished; and nothing can discard one.
+  Build: a drafts list as the generator overlay's own first stage (`stage` already switches
+  `input | generating | review | applied | failed`, `GeneratorOverlay.vue:83`), rendering what `GET /drafts`
+  returns — created date, source filename or producer, status, and the item counts the route is projected for —
+  with a row opening the existing `DraftReview` by id, a discard per row behind a confirm, and `generating` and
+  `failed` rows shown as what they are rather than as reviewable. The allowance line stays where it is. Tiered
+  client logging (`DRAFT_LOG_LEVEL`, default light) naming which draft was opened or discarded and from which row,
+  because this is the one surface whose entire content is a session that has already ended.
+  Files: new `client/src/components/generator/DraftList.vue`,
+  `client/src/components/generator/GeneratorOverlay.vue`, `client/src/composables/useDraftReview.js` (opening by
+  an id the list supplies rather than one a stream just produced), new
+  `client/src/components/generator/DraftList.test.js`, `client/src/components/WikiLayout.test.js`, `docs/api.md`
+  (the `/drafts` list contract), `docs/generator-v1-plan.md` ("Remaining work"), the Decision Log.
+  Verify: `cd client && yarn test --run` with cases for: rows newest-first from `listDrafts` with their counts and
+  status; a row opening `DraftReview` with that draft's id; a discard removing that row and no other; a refused
+  discard leaving the row with the reason beside it; a `generating` row offering no review; the empty state for a
+  workspace that has never generated; and no discard control where `canWrite` is false. `cd client && yarn build`;
+  `cd server && yarn test` unchanged — no server file is touched.
+  Out of scope: paging the list (the route caps at 50 and documents it); resuming a generation whose stream is
+  gone, since the sweep marking it failed is the honest answer; `GET /drafts/:id/export`, which is the
+  training-data path and not a user one; and any change to what `GET /drafts` returns.
 - [x] **(KOL-165) PUT /relationship-types/:id has no exact-name check, so the new Settings screen's Rename can sile…** (routine 2026-11-28, c5d4ec9)
   Found by the grader of KOL-159 (medium, server/src/routes/relationshipTypes.js:162). PUT
   /relationship-types/:id has no exact-name check, so the new Settings screen's Rename can
