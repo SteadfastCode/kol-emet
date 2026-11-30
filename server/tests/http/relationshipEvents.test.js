@@ -31,6 +31,16 @@
  *   gives for `entry_ids`: a listener that had to branch on which of the nine
  *   writes a frame came from would be reading the server's internals.
  *
+ *   **And it flattens upward too (KOL-161).** The entities a write changes a
+ *   panel for are not only the ones below the group: `resolveGroupLabels`
+ *   traverses upward, and an entity that is a direct member of a parent group P
+ *   is shown P's labeled subgroup S expanded inline, members and all. A write
+ *   to S is a change to their panels, and a downward-only frame named S's
+ *   members and never theirs — while the client matches the frame's group id
+ *   against the panel's top-level groups, which are P and not S. So the panel
+ *   went on rendering S's old member list under P, with nothing on screen to
+ *   say it was stale.
+ *
  *   **A removal still names the member that left.** It is no longer in the row
  *   the frame is built from, and its panel is as affected as the ones that
  *   stayed.
@@ -48,7 +58,8 @@
  * drop `workspaceId` from the options and every case fails (the broadcaster
  * delivers to nobody); drop `excludeClientId` and the writer's-own-tab
  * assertions fail; stop walking subgroups in `lib/relationshipEvents.js` and the
- * nested cases lose their entities; drop `alsoTouched` and the two removal cases
+ * nested cases lose their entities; stop walking parents and every case in
+ * *what entityIds carries upward* fails; drop `alsoTouched` and the two removal cases
  * stop naming the member that left; emit `group:updated` from the orphaning
  * removal and that case fails on the frame name.
  *
@@ -65,6 +76,7 @@
 import { describe, test, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
+import mongoose from 'mongoose';
 import session from 'express-session';
 
 // Every session write is checked against CLIENT_ORIGIN (src/middleware/originGuard.js),
@@ -104,6 +116,9 @@ const { createApp } = await import('../../src/app.js');
 // sockets and `tests/unit/broadcaster.test.js` the fan-out's; the subject here
 // is the route: whether it broadcasts at all, with what payload, scoped to whom.
 const { addClient, removeClient } = await import('../../src/lib/broadcaster.js');
+// The bound the two walks share, read from the module rather than restated, so
+// the depth-cap case below follows it if it ever moves.
+const { MAX_SUBGROUP_DEPTH } = await import('../../src/lib/relationshipEvents.js');
 
 const LEVELS = { off: 0, light: 1, normal: 2, verbose: 3 };
 
@@ -278,6 +293,58 @@ function entityIdsOf(frame) {
 }
 
 const sorted = (ids) => [...ids].sort();
+
+/**
+ * Runs `run` with `RELATIONSHIP_SSE_LOG_LEVEL` at `level`, collecting the lines
+ * the module logged. The level is read per call inside the module, so setting
+ * it here really does take effect for this one write; the previous value is put
+ * back whatever happens.
+ */
+async function capturingLogs(level, run) {
+  const previous = process.env.RELATIONSHIP_SSE_LOG_LEVEL;
+  process.env.RELATIONSHIP_SSE_LOG_LEVEL = level;
+  const lines = [];
+  const realLog = console.log;
+  console.log = (...args) => { lines.push(args.map(String).join(' ')); };
+  try {
+    const result = await run();
+    return { result, lines };
+  } finally {
+    console.log = realLog;
+    if (previous === undefined) delete process.env.RELATIONSHIP_SSE_LOG_LEVEL;
+    else process.env.RELATIONSHIP_SSE_LOG_LEVEL = previous;
+  }
+}
+
+/**
+ * Builds `levels` groups in `who`'s workspace, each holding the previous one as
+ * a sub-group plus one entity member of its own, and returns them bottom-up
+ * with that entity id alongside.
+ *
+ * Written straight to the collection rather than through the route: the route
+ * refuses a group with fewer than two entity members, and what is under test is
+ * the walk's bound, not the nesting rules. The entity ids are bare ObjectIds —
+ * `entityIds` is read off the members and never populated.
+ */
+async function ancestorChain(who, bottomGroupId, levels) {
+  const chain = [];
+  let childId = bottomGroupId;
+  for (let i = 0; i < levels; i += 1) {
+    const entityId = new mongoose.Types.ObjectId();
+    const created = await RelationshipGroup.create({
+      workspaceId: who.workspaceId,
+      label: `Ancestor ${i + 1}`,
+      members: [
+        { refId: entityId, refModel: 'Entity', label: null, notes: null },
+        { refId: childId, refModel: 'RelationshipGroup', label: 'Within', notes: null },
+      ],
+    });
+    log('light', `created ancestor ${i + 1} ${created._id} over group ${childId} (source: RelationshipGroup.create)`);
+    chain.push({ groupId: String(created._id), entityId: String(entityId) });
+    childId = created._id;
+  }
+  return chain;
+}
 
 describe('the frame each of the nine writes broadcasts', () => {
   test('POST /relationship-groups sends one group:created, carrying the group and its members', async () => {
@@ -529,6 +596,185 @@ describe('what entityIds carries', () => {
     { status: 200 });
 
     assert.deepEqual(entityIdsOf(frame), sorted([a, b, c, d]));
+  });
+});
+
+describe('what entityIds carries upward (KOL-161)', () => {
+  /**
+   * The walk used to go downward only, and `entityIds`' contract is the
+   * entities whose panels the write changes — which is not only the ones below
+   * it. `resolveGroupLabels` traverses upward: an entity that is a direct
+   * member of a parent group P is shown P's labeled sub-group S *expanded
+   * inline*, members and all (`processGroup`'s `expandedSubGroups`). So a write
+   * to S changes what P's own members see, and a downward-only frame named S's
+   * members and never theirs — while the client matches the frame's group id
+   * against the top-level groups the panel holds, which are P and not S. The
+   * panel went on rendering S's old member list under P with nothing on screen
+   * to say so.
+   *
+   * Falsification: delete the upward walk from `lib/relationshipEvents.js` and
+   * the first two cases and the depth-bound case fail on a short `entityIds`
+   * (the other three are the guards — they must hold with the walk and without
+   * it); drop its `workspaceId` filter and the cross-workspace case leaks
+   * another tenant's ids; start the walk from every group the downward one
+   * passed through and the parentless case picks up the other parent's members;
+   * drop the shared `visited` set and the cycle case runs to the depth bound
+   * and reports a short frame; drop the `MAX_SUBGROUP_DEPTH` check and the last
+   * case never returns.
+   */
+  test("a write to a sub-group names the parent group's own entity members", async () => {
+    // P ⊃ { p1, p2, S }, S ⊃ { s1, s2 }. p1 and p2 are shown S expanded
+    // inline, so the member added to S is a change to their panels too.
+    const [p1, p2, s1, s2, s3] = await entities(alice, 'Parent 1', 'Parent 2', 'Sub 1', 'Sub 2', 'Sub 3');
+    const sub = await createGroup(alice, 'Crew of', [s1, s2]);
+    const parent = await createGroup(alice, 'Parent', [p1, p2]);
+    await linkSubGroup(alice, parent._id, sub._id, 'Crewed by');
+
+    const { frame } = await writeUnderListeners('group:updated', (clientId) =>
+      alice.agent
+        .post(`/relationship-groups/${sub._id}/members`)
+        .set('X-SSE-Client-Id', clientId)
+        .send({ members: [{ entityId: s3 }] }),
+    { status: 201 });
+
+    assert.equal(frame.group._id, String(sub._id), 'the frame is about the group that was written');
+    assert.deepEqual(entityIdsOf(frame), sorted([s1, s2, s3, p1, p2]),
+      "the parent's own members render this sub-group, so the frame has to name them");
+  });
+
+  test('it reaches two levels up, to a grandparent group', async () => {
+    // G ⊃ { g1, g2, P }, P ⊃ { p1, p2, S }, S ⊃ { s1, s2 }: nesting is
+    // unbounded in the model, so one level up would be an arbitrary stop.
+    const [g1, g2, p1, p2, s1, s2] = await entities(alice, 'Grand 1', 'Grand 2', 'Parent 1', 'Parent 2', 'Sub 1', 'Sub 2');
+    const sub = await createGroup(alice, 'Sub', [s1, s2]);
+    const parent = await createGroup(alice, 'Parent', [p1, p2]);
+    const grand = await createGroup(alice, 'Grandparent', [g1, g2]);
+    await linkSubGroup(alice, parent._id, sub._id, 'Within');
+    await linkSubGroup(alice, grand._id, parent._id, 'Within');
+
+    const { frame } = await writeUnderListeners('group:updated', (clientId) =>
+      alice.agent
+        .patch(`/relationship-groups/${sub._id}`)
+        .set('X-SSE-Client-Id', clientId)
+        .send({ label: 'Sub, renamed' }),
+    { status: 200 });
+
+    assert.deepEqual(entityIdsOf(frame), sorted([s1, s2, p1, p2, g1, g2]),
+      'the walk upward stopped before the grandparent');
+  });
+
+  test('a cycle P → S → P terminates, with each entity named once', async () => {
+    // The route refuses a group as its own direct sub-group and nothing refuses
+    // this, so both walks share one visited set: whichever direction reaches a
+    // group first is the one that counts its members.
+    const [p1, p2, s1, s2] = await entities(alice, 'Cycle P1', 'Cycle P2', 'Cycle S1', 'Cycle S2');
+    const parent = await createGroup(alice, 'Cycle parent', [p1, p2]);
+    const sub = await createGroup(alice, 'Cycle sub', [s1, s2]);
+    await linkSubGroup(alice, parent._id, sub._id, 'Within');
+    await linkSubGroup(alice, sub._id, parent._id, 'Within');
+
+    const { result: { frame }, lines } = await capturingLogs('light', () =>
+      writeUnderListeners('group:updated', (clientId) =>
+        alice.agent
+          .patch(`/relationship-groups/${sub._id}`)
+          .set('X-SSE-Client-Id', clientId)
+          .send({ label: 'Cycle sub, renamed' }),
+      { status: 200 }));
+
+    assert.deepEqual(entityIdsOf(frame), sorted([p1, p2, s1, s2]));
+    assert.equal(frame.entityIds.length, new Set(frame.entityIds).size,
+      `an entity reachable both up and down was named twice: ${JSON.stringify(frame.entityIds)}`);
+    // Terminated by the guard, not by the bound: a walk that went round the
+    // cycle until MAX_SUBGROUP_DEPTH would reach the same set and say nothing
+    // about it except this one line, which is the only way to tell from outside.
+    assert.ok(
+      !lines.some((line) => line.includes('stopped at depth')),
+      `a two-group cycle ran to the depth bound instead of stopping at the visited set: ${JSON.stringify(lines)}`,
+    );
+  });
+
+  test('a parent group in another workspace contributes nothing', async () => {
+    // The upward walk is workspace-scoped for the reason the downward one is: a
+    // frame must not carry another tenant's entity ids even by accident.
+    const [a, b] = await entities(alice, 'Mine', 'Also mine');
+    const [x, y] = await entities(bob, 'Theirs', 'Also theirs');
+    const mine = await createGroup(alice, 'Mine', [a, b]);
+    const foreign = await createGroup(bob, 'Foreign', [x, y]);
+
+    // The route refuses to link across workspaces, so the dangling reference is
+    // written straight in — which is the state the walk has to survive.
+    await RelationshipGroup.updateOne(
+      { _id: foreign._id },
+      { $push: { members: { refId: mine._id, refModel: 'RelationshipGroup', label: 'Within', notes: null } } },
+    );
+
+    const { frame } = await writeUnderListeners('group:updated', (clientId) =>
+      alice.agent
+        .patch(`/relationship-groups/${mine._id}`)
+        .set('X-SSE-Client-Id', clientId)
+        .send({ label: 'Mine, renamed' }),
+    { status: 200 });
+
+    assert.deepEqual(entityIdsOf(frame), sorted([a, b]),
+      `a foreign workspace's entities reached the frame through a parent: ${JSON.stringify(frame.entityIds)}`);
+  });
+
+  test('a group with no parents carries exactly what it reaches downward', async () => {
+    // P ⊃ { a, b, S }, S ⊃ { c, d } — and O ⊃ S too, so O is a parent of the
+    // *sub-group* and not of P. A write to P does not change what O's members
+    // see, and the walk goes up from the group that was written, never from
+    // every group it passed through on the way down.
+    const [a, b, c, d, o1, o2] = await entities(alice, 'Top 1', 'Top 2', 'Nested 1', 'Nested 2', 'Other 1', 'Other 2');
+    const sub = await createGroup(alice, 'Shared sub', [c, d]);
+    const parent = await createGroup(alice, 'Parent', [a, b]);
+    const other = await createGroup(alice, 'Other parent', [o1, o2]);
+    await linkSubGroup(alice, parent._id, sub._id, 'Within');
+    await linkSubGroup(alice, other._id, sub._id, 'Within');
+
+    const { frame } = await writeUnderListeners('group:updated', (clientId) =>
+      alice.agent
+        .patch(`/relationship-groups/${parent._id}`)
+        .set('X-SSE-Client-Id', clientId)
+        .send({ label: 'Parent, renamed' }),
+    { status: 200 });
+
+    assert.deepEqual(entityIdsOf(frame), sorted([a, b, c, d]),
+      `the downward set is what a parentless group carried before and should carry now: ${JSON.stringify(frame.entityIds)}`);
+  });
+
+  test('the depth bound stops the upward walk and says the frame is short', async () => {
+    // Nesting is unbounded in the model, so the bound is what keeps one write
+    // off the single event loop every tenant shares — and a short `entityIds`
+    // is indistinguishable from a complete one from the other tab, which is why
+    // the light tier has to name it.
+    const [a, b] = await entities(alice, 'Bottom 1', 'Bottom 2');
+    const bottom = await createGroup(alice, 'Bottom', [a, b]);
+    const chain = await ancestorChain(alice, bottom._id, MAX_SUBGROUP_DEPTH + 2);
+
+    const { result: { frame }, lines } = await capturingLogs('light', () =>
+      writeUnderListeners('group:updated', (clientId) =>
+        alice.agent
+          .patch(`/relationship-groups/${bottom._id}`)
+          .set('X-SSE-Client-Id', clientId)
+          .send({ label: 'Bottom, renamed' }),
+      { status: 200 }));
+
+    const ids = entityIdsOf(frame);
+    assert.ok(ids.includes(a) && ids.includes(b), "the group's own members are always named");
+    chain.slice(0, MAX_SUBGROUP_DEPTH).forEach((level, i) => {
+      assert.ok(ids.includes(level.entityId),
+        `ancestor ${i + 1} is within the bound and should be named: ${JSON.stringify(ids)}`);
+    });
+    chain.slice(MAX_SUBGROUP_DEPTH).forEach((level, i) => {
+      assert.ok(!ids.includes(level.entityId),
+        `ancestor ${MAX_SUBGROUP_DEPTH + i + 1} is past the bound and should not be named`);
+    });
+
+    assert.ok(
+      lines.some((line) => line.includes(`parent walk stopped at depth ${MAX_SUBGROUP_DEPTH}`)
+        && line.includes(String(bottom._id))),
+      `the light tier should say the walk stopped short, naming the group it started from: ${JSON.stringify(lines)}`,
+    );
   });
 });
 
