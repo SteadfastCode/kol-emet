@@ -65,7 +65,7 @@
     "KOL-163": {
       "order": 4,
       "title": "A workspace with collaborators has no way to see what they changed",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-163",

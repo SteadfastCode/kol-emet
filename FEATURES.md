@@ -65,40 +65,6 @@ registration, or removes a feature.
 
 
 
-- [x] **(KOL-163) A workspace with collaborators has no way to see what they changed**
-  Invites shipped (KOL-124), so a workspace holds an owner, editors and viewers — and the only history any of them
-  can read is one entity at a time (`GET /entities/:id/history`, `server/src/routes/changelog.js:99`) plus the
-  restorable-deletions list (`GET /deleted`, `:131`). Every entity write already records who made it and how:
-  `ChangeLog` carries `actorId`, `actorType` ∈ `user` | `mcp` | `generator`, `actorLabel`, the fields and blocks
-  that changed, and an `origin` naming the draft, item and producer a generated write came from
-  (`server/src/models/ChangeLog.js:11-27`). None of it is readable across a workspace, so "what happened here
-  since Tuesday" means opening entities one at a time and guessing which ones — and a graph an agent maintains,
-  which is the product's whole positioning, has no page that shows what the agent did.
-  Build: `GET /activity` on the changelog router, which is mounted at `/` so a new **GET** needs nothing beyond
-  the mount's `requireAuth` + `resolveWorkspace` (the router's header records why a *write* added there has to
-  repeat `requireWriteRole`): workspace-scoped, newest first, projected without `snapshot` — a snapshot is a whole
-  entity and a page of 50 would carry 50 of them, which is why `GET /deleted` already projects — paged on the
-  `_id` cursor `idCursor` reads for the two paged routes (`server/src/lib/searchFilter.js`, KOL-092), with
-  `boundedInteger` on `?limit=` and `?actorType=` / `?changeType=` typed at the edge the same way, so a value
-  nobody wrote is no filter rather than a filter the caller wrote. The client half goes beside Recently deleted:
-  rows naming the actor, what changed, the entity and when; a row opening that entity; a generated row saying
-  which producer and draft it came from; and the 30-day horizon stated in the panel rather than discovered, since
-  the TTL is still 30 days and lifting it is its own decision (KOL-019).
-  Files: `server/src/routes/changelog.js`, new `client/src/api/activity.js`, new
-  `client/src/components/ActivityFeed.vue`, `client/src/components/WikiLayout.vue`, new
-  `server/tests/http/activity.test.js`, new `client/src/components/ActivityFeed.test.js`, `docs/api.md`,
-  `docs/data-model.md`, the Decision Log.
-  Verify: `cd server && yarn test` with cases for: a page newest-first with no `snapshot` on any row; a second
-  page continuing on the cursor with no row repeated or dropped across the boundary; another workspace's entries
-  absent for a user who is a member of both; `?actorType=generator` returning only generated writes and
-  `?changeType=deleted` only deletions; an array or object `?limit=` / `?after=` read as no filter; and a viewer
-  able to read it, because it is a read. `cd client && yarn test --run` with cases for the rows and their actor
-  labels, a generated row naming its producer and draft, a row opening its entity, the empty state, and a page
-  boundary that repeats nothing. `cd client && yarn build`.
-  Out of scope: a compound index on `{ workspaceId, _id }` — the `_id` cursor is what bounds a page, and an index
-  on the deployed cluster is not this item's to change; relationship-group and open-question writes, which have no
-  `ChangeLog` row at all (KOL-149's and KOL-104's out-of-scope record why); lifting the 30-day TTL (KOL-019);
-  live-updating the feed on `entity:*` frames; and rollback from the feed, which already exists per entity.
 
 ## Proposed
 
@@ -150,6 +116,40 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-163) A workspace with collaborators has no way to see what they changed** (routine 2026-11-30, b7cf91c)
+  Invites shipped (KOL-124), so a workspace holds an owner, editors and viewers — and the only history any of them
+  can read is one entity at a time (`GET /entities/:id/history`, `server/src/routes/changelog.js:99`) plus the
+  restorable-deletions list (`GET /deleted`, `:131`). Every entity write already records who made it and how:
+  `ChangeLog` carries `actorId`, `actorType` ∈ `user` | `mcp` | `generator`, `actorLabel`, the fields and blocks
+  that changed, and an `origin` naming the draft, item and producer a generated write came from
+  (`server/src/models/ChangeLog.js:11-27`). None of it is readable across a workspace, so "what happened here
+  since Tuesday" means opening entities one at a time and guessing which ones — and a graph an agent maintains,
+  which is the product's whole positioning, has no page that shows what the agent did.
+  Build: `GET /activity` on the changelog router, which is mounted at `/` so a new **GET** needs nothing beyond
+  the mount's `requireAuth` + `resolveWorkspace` (the router's header records why a *write* added there has to
+  repeat `requireWriteRole`): workspace-scoped, newest first, projected without `snapshot` — a snapshot is a whole
+  entity and a page of 50 would carry 50 of them, which is why `GET /deleted` already projects — paged on the
+  `_id` cursor `idCursor` reads for the two paged routes (`server/src/lib/searchFilter.js`, KOL-092), with
+  `boundedInteger` on `?limit=` and `?actorType=` / `?changeType=` typed at the edge the same way, so a value
+  nobody wrote is no filter rather than a filter the caller wrote. The client half goes beside Recently deleted:
+  rows naming the actor, what changed, the entity and when; a row opening that entity; a generated row saying
+  which producer and draft it came from; and the 30-day horizon stated in the panel rather than discovered, since
+  the TTL is still 30 days and lifting it is its own decision (KOL-019).
+  Files: `server/src/routes/changelog.js`, new `client/src/api/activity.js`, new
+  `client/src/components/ActivityFeed.vue`, `client/src/components/WikiLayout.vue`, new
+  `server/tests/http/activity.test.js`, new `client/src/components/ActivityFeed.test.js`, `docs/api.md`,
+  `docs/data-model.md`, the Decision Log.
+  Verify: `cd server && yarn test` with cases for: a page newest-first with no `snapshot` on any row; a second
+  page continuing on the cursor with no row repeated or dropped across the boundary; another workspace's entries
+  absent for a user who is a member of both; `?actorType=generator` returning only generated writes and
+  `?changeType=deleted` only deletions; an array or object `?limit=` / `?after=` read as no filter; and a viewer
+  able to read it, because it is a read. `cd client && yarn test --run` with cases for the rows and their actor
+  labels, a generated row naming its producer and draft, a row opening its entity, the empty state, and a page
+  boundary that repeats nothing. `cd client && yarn build`.
+  Out of scope: a compound index on `{ workspaceId, _id }` — the `_id` cursor is what bounds a page, and an index
+  on the deployed cluster is not this item's to change; relationship-group and open-question writes, which have no
+  `ChangeLog` row at all (KOL-149's and KOL-104's out-of-scope record why); lifting the 30-day TTL (KOL-019);
+  live-updating the feed on `entity:*` frames; and rollback from the feed, which already exists per entity.
 - [x] **(KOL-162) The role gate stops at the entity panel: the generator, Tags, Recently deleted and Import still show every control** (routine 2026-11-30, 0d271cd)
   KOL-150 derived `canWrite` from this session's workspace role and gated the entity panel with it, leaving the
   settings panels out of scope because "each has its own role story and its own refusals". These are those
