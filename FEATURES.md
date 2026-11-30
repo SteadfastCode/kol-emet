@@ -63,7 +63,7 @@ registration, or removes a feature.
   for `diff-policy`).
 
 
-- [ ] **(KOL-161) A write to a subgroup leaves the parent group's panels stale: entityIds flattens downward only**
+- [x] **(KOL-161) A write to a subgroup leaves the parent group's panels stale: entityIds flattens downward only**
   The third finding of the KOL-149 review (`ops/routine/reviews/KOL-149.graded.json`), unfixed.
   `flattenEntityIds` walks a group's subgroups downward and stops (`server/src/lib/relationshipEvents.js:149-176`);
   its contract is "every entity reachable through `group`", but the entities a write changes a *panel* for are not
