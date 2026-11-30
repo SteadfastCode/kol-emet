@@ -1,0 +1,232 @@
+/**
+ * The "Activity" group in Settings (KOL-163), over the real client API module. fetch is stubbed
+ * rather than api/activity.js mocked, so what is pinned here is the route the group calls — method,
+ * path and query string — and what it does with the answers. The server's own rules (the ordering,
+ * the cursor, the projection without snapshots, the tenancy, the filters) are in
+ * server/tests/http/activity.test.js; where the group sits in Settings is in WikiLayout.test.js.
+ *
+ * What these cases pin, and why each is here rather than taken on trust:
+ *
+ *   A row says who, what, which entity and when. `actorLabel` is the only name the trail has —
+ *   `actorId` is an id — and a generated write's label reads "… via Generator", which is exactly
+ *   the row a reader is looking for and the one a summary built from `changeType` alone would lose.
+ *   `changes` has no names for blocks, only orders, so blocks are counted and fields are named.
+ *
+ *   A generated row names its producer and its draft. That back-reference is the difference
+ *   between "an agent changed this" and "this agent run, which somebody approved, changed this",
+ *   and it is the product's whole positioning.
+ *
+ *   A row opens its entity — except a `deleted` one, which has nothing to open and sits one group
+ *   above the Recently deleted list that does put it back.
+ *
+ *   `Load older changes` sends the previous page's `nextAfter` verbatim and appends, so nothing is
+ *   served twice across the boundary and the cursor cannot be re-sent once it is spent.
+ *
+ *   The 30-day horizon is stated, both before the first page lands and from whatever the server
+ *   says on it — an empty feed in a quiet workspace and an empty feed in an old one are otherwise
+ *   the same screen.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mount, flushPromises } from '@vue/test-utils';
+import ActivityFeed from './ActivityFeed.vue';
+import { ACTIVITY_HORIZON_DAYS } from '../api/activity.js';
+
+const BOILER_UPDATE = {
+  _id: 'log-boiler', entityId: 'ent-boiler', entityTitle: 'Boiler Room',
+  changeType: 'updated', actorLabel: 'rider@example.test', actorType: 'user',
+  changes: { fieldsChanged: ['summary'], blocksAdded: [{ type: 'text', order: 0 }], blocksUpdated: [], blocksDeleted: [] },
+  createdAt: '2026-11-28T09:30:00.000Z',
+};
+const COUPLING_CREATE = {
+  _id: 'log-coupling', entityId: 'ent-coupling', entityTitle: 'Coupling Rod',
+  changeType: 'created', actorLabel: 'rider@example.test via AI', actorType: 'mcp',
+  changes: { fieldsChanged: [], blocksAdded: [], blocksUpdated: [], blocksDeleted: [] },
+  createdAt: '2026-11-27T11:00:00.000Z',
+};
+const SIGNAL_DELETE = {
+  _id: 'log-signal', entityId: 'ent-signal', entityTitle: 'Signal Box',
+  changeType: 'deleted', actorLabel: 'owner@example.test', actorType: 'user',
+  changes: { fieldsChanged: [], blocksAdded: [], blocksUpdated: [], blocksDeleted: [] },
+  createdAt: '2026-11-26T08:00:00.000Z',
+};
+const STOKER_GENERATED = {
+  _id: 'log-stoker', entityId: 'ent-stoker', entityTitle: 'The Night Stoker',
+  changeType: 'updated', actorLabel: 'rider@example.test via Generator', actorType: 'generator',
+  origin: { kind: 'draft', draftId: '6b0ddd51d9195d9ad4365752', itemId: 'item-1', producer: 'braindump' },
+  changes: { fieldsChanged: ['tags'], blocksAdded: [], blocksUpdated: [{ type: 'text', order: 1 }], blocksDeleted: [{ type: 'quote', order: 2 }] },
+  createdAt: '2026-11-25T14:00:00.000Z',
+};
+
+const when = (iso) => new Date(iso).toLocaleString();
+
+/** `{ 'GET /activity?<query>': () => [status, body] }`, answered by the stubbed fetch. */
+let routes;
+/** Every request made, as `'METHOD /path?query'`. */
+let calls;
+
+beforeEach(() => {
+  localStorage.setItem('ACTIVITY_LOG_LEVEL', 'off');
+  calls = [];
+  routes = {};
+  vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+    const parsed = new URL(url, 'http://localhost');
+    const key = `${init.method ?? 'GET'} ${parsed.pathname}${parsed.search}`;
+    calls.push(key);
+    if (!routes[key]) throw new Error(`unexpected request: ${key} (known: ${Object.keys(routes).join(' | ')})`);
+    const [status, body] = routes[key]();
+    return { ok: status >= 200 && status < 300, status, statusText: '', json: async () => body };
+  }));
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+const button = (wrapper, text) => {
+  const found = wrapper.findAll('button').find((b) => b.text() === text);
+  if (!found) throw new Error(`no "${text}" button; have ${wrapper.findAll('button').map((b) => b.text()).join(' | ')}`);
+  return found;
+};
+
+const titles = (wrapper) =>
+  wrapper.findAll('.activity-item').map((li) => li.find('.activity-entity').exists()
+    ? li.get('.activity-entity').text()
+    : li.get('.activity-entity-gone').text());
+
+/** The first page, with `nextAfter` and `horizonDays` as the server sends them. */
+async function mountFeed(items, { nextAfter = null, horizonDays = 30 } = {}) {
+  routes['GET /activity?limit=50'] = () => [200, { items, nextAfter, horizonDays }];
+  const wrapper = mount(ActivityFeed);
+  await flushPromises();
+  return wrapper;
+}
+
+describe('ActivityFeed', () => {
+  it('asks for one page of the workspace trail and lists it in the order it was served', async () => {
+    const wrapper = await mountFeed([BOILER_UPDATE, COUPLING_CREATE, SIGNAL_DELETE]);
+
+    expect(calls).toEqual(['GET /activity?limit=50']);
+    expect(titles(wrapper)).toEqual(['Boiler Room', 'Coupling Rod', 'Signal Box']);
+  });
+
+  it('names the actor, what changed and when on each row', async () => {
+    const wrapper = await mountFeed([BOILER_UPDATE, COUPLING_CREATE]);
+    const [first, second] = wrapper.findAll('.activity-item');
+
+    // Fields by name, blocks by count: `changes` records a block's order, which is
+    // nothing a reader can act on.
+    expect(first.get('.activity-what').text()).toBe('Changed summary, 1 block added');
+    expect(first.get('.activity-meta').text()).toContain('rider@example.test');
+    expect(first.get('.activity-meta').text()).toContain(when(BOILER_UPDATE.createdAt));
+
+    expect(second.get('.activity-what').text()).toBe('Created');
+    // The label is the only name the trail has, and for an MCP write it is the
+    // one that says a human's account was used by an AI client.
+    expect(second.get('.activity-meta').text()).toContain('rider@example.test via AI');
+    expect(second.get('.activity-actor-type').text()).toBe('mcp');
+  });
+
+  it('a generated row says which producer and which draft it came from', async () => {
+    const wrapper = await mountFeed([STOKER_GENERATED]);
+    const row = wrapper.get('.activity-item');
+
+    expect(row.get('.activity-what').text()).toBe('Changed tags, 1 block edited, 1 block removed');
+    const origin = row.get('.activity-origin').text();
+    expect(origin).toContain('braindump');
+    // Shortened, not truncated away: both ends of the id, so a reader can match it.
+    expect(origin).toContain('6b0ddd');
+    expect(origin).toContain('5752');
+    expect(row.get('.activity-actor-type').text()).toBe('generator');
+  });
+
+  it('a row opens its entity', async () => {
+    const wrapper = await mountFeed([BOILER_UPDATE, COUPLING_CREATE]);
+
+    await button(wrapper, 'Coupling Rod').trigger('click');
+
+    expect(wrapper.emitted('open')).toEqual([['ent-coupling', 'Coupling Rod']]);
+  });
+
+  it('a deleted row names its entity without offering to open one that is gone', async () => {
+    const wrapper = await mountFeed([SIGNAL_DELETE]);
+    const row = wrapper.get('.activity-item');
+
+    expect(row.get('.activity-what').text()).toBe('Deleted');
+    expect(row.get('.activity-entity-gone').text()).toBe('Signal Box');
+    expect(row.find('.activity-entity').exists()).toBe(false);
+    expect(wrapper.emitted('open')).toBeUndefined();
+  });
+
+  it('loads older changes on the cursor the page came with, appending and repeating nothing', async () => {
+    const wrapper = await mountFeed([BOILER_UPDATE, COUPLING_CREATE], { nextAfter: 'log-coupling' });
+    routes['GET /activity?limit=50&after=log-coupling'] = () =>
+      [200, { items: [SIGNAL_DELETE, STOKER_GENERATED], nextAfter: null, horizonDays: 30 }];
+
+    await button(wrapper, 'Load older changes').trigger('click');
+    await flushPromises();
+
+    expect(calls).toEqual(['GET /activity?limit=50', 'GET /activity?limit=50&after=log-coupling']);
+    expect(titles(wrapper)).toEqual(['Boiler Room', 'Coupling Rod', 'Signal Box', 'The Night Stoker']);
+    expect(new Set(titles(wrapper)).size).toBe(4);
+    // The cursor is spent: the server said there is no next page, so the control goes.
+    expect(wrapper.findAll('button').map((b) => b.text())).not.toContain('Load older changes');
+  });
+
+  it('offers nothing to load when the first page is the whole trail', async () => {
+    const wrapper = await mountFeed([BOILER_UPDATE], { nextAfter: null });
+
+    expect(wrapper.findAll('button').map((b) => b.text())).not.toContain('Load older changes');
+  });
+
+  it('says the trail is empty rather than showing a bare panel', async () => {
+    const wrapper = await mountFeed([]);
+
+    expect(wrapper.findAll('.activity-item')).toHaveLength(0);
+    expect(wrapper.text()).toContain('Nothing has changed here in the last 30 days');
+  });
+
+  it('states the horizon the server reports, not a number of its own', async () => {
+    const wrapper = await mountFeed([], { horizonDays: 7 });
+
+    expect(wrapper.text()).toContain('The trail reaches back 7 days');
+    // And the module's constant is what it says before any page has landed.
+    expect(ACTIVITY_HORIZON_DAYS).toBe(30);
+  });
+
+  it('a failed load says so instead of looking like an empty workspace', async () => {
+    routes['GET /activity?limit=50'] = () => [500, { error: 'nope' }];
+    const wrapper = mount(ActivityFeed);
+    await flushPromises();
+
+    expect(wrapper.get('.activity-error').text()).toBe('Could not load what changed in this workspace.');
+    expect(wrapper.text()).not.toContain('Nothing has changed here');
+  });
+
+  it('an expired session says to sign in again, on the page as well as the first load', async () => {
+    const wrapper = await mountFeed([BOILER_UPDATE], { nextAfter: 'log-boiler' });
+    routes['GET /activity?limit=50&after=log-boiler'] = () => [401, { error: 'Unauthorized' }];
+
+    await button(wrapper, 'Load older changes').trigger('click');
+    await flushPromises();
+
+    expect(wrapper.get('.activity-error').text()).toContain('session has expired');
+    // The rows already read stay on screen: the failure is the next page's.
+    expect(titles(wrapper)).toEqual(['Boiler Room']);
+  });
+
+  it('logs every page at the light tier, naming the cursor and where it came from', async () => {
+    localStorage.setItem('ACTIVITY_LOG_LEVEL', 'light');
+    const spy = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    const wrapper = await mountFeed([BOILER_UPDATE], { nextAfter: 'log-boiler' });
+    routes['GET /activity?limit=50&after=log-boiler'] = () => [200, { items: [SIGNAL_DELETE], nextAfter: null, horizonDays: 30 }];
+    await button(wrapper, 'Load older changes').trigger('click');
+    await flushPromises();
+
+    const lines = spy.mock.calls.map((c) => c.join(' '));
+    expect(lines.some((l) => l.includes('[activity:light]') && l.includes('no cursor'))).toBe(true);
+    expect(lines.some((l) => l.includes('[activity:light]') && l.includes("after log-boiler") && l.includes("previous page's nextAfter"))).toBe(true);
+    spy.mockRestore();
+  });
+});

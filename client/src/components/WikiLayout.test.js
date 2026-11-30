@@ -22,6 +22,7 @@ import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { enableAutoUnmount, flushPromises, mount, shallowMount } from '@vue/test-utils';
 import WikiLayout from './WikiLayout.vue';
 import PasskeySettings from './PasskeySettings.vue';
+import ActivityFeed from './ActivityFeed.vue';
 import RecentlyDeleted from './RecentlyDeleted.vue';
 import TagSettings from './TagSettings.vue';
 import EntitySidebar from './EntitySidebar.vue';
@@ -262,13 +263,15 @@ describe('WikiLayout settings', () => {
     // Import sits directly under Export: they are the two halves of one file format (KOL-077).
     // Collaborators follows Workspace, because it is about the same workspace (KOL-124).
     // "Invitations for you" would sit between them, and is absent here: this account has none.
+    // Activity sits directly above Recently deleted (KOL-163): the two read the same 30-day
+    // change log from opposite ends — what happened, and what can be put back.
     // Entity types sits directly above Tags: both are the workspace's own vocabulary (KOL-158).
     // Relationship types went between them for the same reason (KOL-159): one vocabulary for what
     // a thing is, one for how two of them are related, one for what they are filed under.
     expect(titles).toEqual([
-      'Workspace', 'Collaborators', 'Account', 'Password', 'Passkeys', 'Recently deleted',
-      'Export workspace', 'Import workspace', 'Entity types', 'Relationship types', 'Tags',
-      'Delete account',
+      'Workspace', 'Collaborators', 'Account', 'Password', 'Passkeys', 'Activity',
+      'Recently deleted', 'Export workspace', 'Import workspace', 'Entity types',
+      'Relationship types', 'Tags', 'Delete account',
     ]);
   });
 
@@ -316,6 +319,25 @@ describe('WikiLayout settings', () => {
     group.vm.$emit('changed');
     await wrapper.vm.$nextTick();
     expect(loadEntities.mock.calls.length).toBe(beforeChange + 1);
+  });
+
+  it('opens the entity an Activity row names, leaving Settings behind it', async () => {
+    // The feed is in Settings and the entity panel is under it, so an open has to close the
+    // overlay as well as select the entity — otherwise the row appears to do nothing.
+    selectEntity.mockClear();
+    const wrapper = shallowMount(WikiLayout);
+    expect(wrapper.findComponent(ActivityFeed).exists()).toBe(false);
+
+    await settingsTab(wrapper).trigger('click');
+    const group = wrapper.findComponent(ActivityFeed);
+    expect(group.exists()).toBe(true);
+
+    group.vm.$emit('open', 'ent-boiler', 'Boiler Room');
+    await wrapper.vm.$nextTick();
+
+    expect(selectEntity).toHaveBeenCalledWith('ent-boiler');
+    expect(wrapper.findComponent(ActivityFeed).exists()).toBe(false);
+    expect(wrapper.find('.detail-panel').exists()).toBe(true);
   });
 
   it('refetches the entity list when the Recently deleted group restores one', async () => {
@@ -1732,7 +1754,7 @@ const SHELL_STUBS = {
   VirtualList: VirtualListStub,
   EntityDetail: true, EntityEditor: true, ChatPanel: true, GraphView: true,
   GeneratorOverlay: true, ToastNotification: true, AccountDeletion: true,
-  PasskeySettings: true, RecentlyDeleted: true, TagSettings: true,
+  PasskeySettings: true, RecentlyDeleted: true, TagSettings: true, ActivityFeed: true,
   OpenQuestionPanel: true,
 };
 
