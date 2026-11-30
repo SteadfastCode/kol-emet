@@ -64,7 +64,7 @@ registration, or removes a feature.
 
 
 
-- [ ] **(KOL-162) The role gate stops at the entity panel: the generator, Tags, Recently deleted and Import still show every control**
+- [x] **(KOL-162) The role gate stops at the entity panel: the generator, Tags, Recently deleted and Import still show every control**
   KOL-150 derived `canWrite` from this session's workspace role and gated the entity panel with it, leaving the
   settings panels out of scope because "each has its own role story and its own refusals". These are those
   stories, and every one of them is a control a viewer or a non-owner is shown and then refused. The sidebar's
