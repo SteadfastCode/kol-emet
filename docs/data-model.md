@@ -285,6 +285,23 @@ has: the entry records the name the rename just retired. Snapshots are never rew
 (Decision Log, KOL-059), so the rollback route asks the caller for a category instead — see
 [Changelog / history](api.md#changelog--history).
 
+**The collection is read two ways, and only one of them carries `snapshot`.** Per entity it is
+`GET /entities/:id/history` — the list inside an entity panel, where a snapshot is what a rollback
+restores from. Across the workspace it is
+[`GET /activity`](api.md#the-workspaces-whole-trail) (KOL-163), the trail a workspace with
+collaborators reads: `workspaceId` scoped, sorted by `_id` descending (newest first over a field
+that is unique and already indexed, unlike `createdAt`), paged on a bare `_id` cursor, and
+**projected without `snapshot`** — a snapshot is a whole entity, so a page of 50 would otherwise
+carry 50 of them. `actorLabel`, `actorType`, `changes` and `origin` are what make such a row
+readable without one: who, how, what moved, and for a generated write, which draft and producer it
+came from. The **30-day TTL is therefore also the feed's horizon**, which the route states on every
+page (`horizonDays`) rather than leaving it to be discovered; lifting it is its own decision
+(KOL-019).
+
+Relationship-group and open-question writes have **no `ChangeLog` row at all**, so neither appears
+in either read. That is recorded rather than fixed here: see the out-of-scope notes on KOL-149 and
+KOL-104.
+
 ---
 
 ## Draft

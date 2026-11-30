@@ -55,6 +55,44 @@
  * `deleted` entries, newest first, skipping ids that are live again — what the
  * "Recently deleted" group in Settings lists.
  *
+ * ─── The workspace's whole trail, not one entity at a time (KOL-163) ───────
+ *
+ * Invites shipped (KOL-124), so a workspace holds an owner, editors and viewers
+ * — and until `GET /activity` the only history any of them could read was one
+ * entity at a time (the history route above) plus the restorable-deletions list
+ * (`GET /deleted`). Every entity write already recorded who made it and how:
+ * `actorId`, `actorType`, `actorLabel`, the fields and blocks that changed, and
+ * an `origin` naming the draft, item and producer a generated write came from.
+ * None of it was readable across a workspace, so "what happened here since
+ * Tuesday" meant opening entities one at a time and guessing which ones.
+ *
+ * `GET /activity` is that read: this workspace's entries, newest first, paged on
+ * the bare `_id` cursor `idCursor` reads for the other two paged routes
+ * (lib/searchFilter.js, KOL-092), with `?actorType=` and `?changeType=` typed at
+ * the same edge — a value the enum does not have is *no filter* rather than a
+ * filter the caller wrote.
+ *
+ * Two things about its shape are deliberate:
+ *
+ *   **No `snapshot` on any row.** A snapshot is a whole entity, blocks and all,
+ *   and a page of 50 would carry 50 of them — which is why `GET /deleted` above
+ *   already projects. The projection here is positive (the fields a row *is*)
+ *   rather than `-snapshot`, so a field added to the model later cannot leak
+ *   into a feed by default.
+ *
+ *   **It always answers a page.** The two routes KOL-092 capped answer a bare
+ *   array without `?limit=` because that is the shape they had always answered;
+ *   this route has no such history, and a 30-day trail of a busy workspace is
+ *   not something to serve unbounded. No usable `?limit=` means
+ *   `ACTIVITY_LIMIT_DEFAULT`, not everything. `?after=` keeps `idCursor`'s own
+ *   contract: a present-but-unusable cursor is 400, because dropping it would
+ *   answer page 1 to a request for page 2 and a client that pages until
+ *   `nextAfter` is null would never stop.
+ *
+ * It is a **GET**, so it needs nothing beyond the mount's `requireAuth` +
+ * `resolveWorkspace` — a viewer reads it, because reading is what a viewer is
+ * for. The note on the rollback route below is about a *write* added here.
+ *
  * ─── Tiered debug logging ────────────────────────────────────────────────────
  * CHANGELOG_LOG_LEVEL = off | light | normal | verbose (default light)
  *   off     — nothing
@@ -64,7 +102,13 @@
  *             decision came from
  *   normal  — light, plus each rollback that needed no choice, each history page
  *             that flagged an entry, and each GET /deleted
- *   verbose — normal, plus every history page read
+ *   verbose — normal, plus every history page read, and the ids an activity page
+ *             came back with
+ *
+ * An activity page logs at **light** rather than normal: unlike a history read
+ * it is the one route whose answer depends on values the caller supplied and
+ * the route may have discarded, so every line names where each filter came from
+ * — the query string, or the default the route fell back to.
  */
 
 import { Router } from 'express';
@@ -76,6 +120,7 @@ import { logCreate, logUpdate } from '../lib/changeLogger.js';
 import { openQuestionsIn } from '../lib/scopedPopulate.js';
 import { registeredCategories } from '../lib/entityTypeRegistry.js';
 import { objectIdParam } from '../middleware/objectId.js';
+import { boundedInteger, idCursor } from '../lib/searchFilter.js';
 
 const router = Router({ mergeParams: true });
 
@@ -94,6 +139,60 @@ function log(level, msg) {
 
 /** How many deleted entities `GET /deleted` offers at once. */
 const DELETED_LIMIT = 50;
+
+/**
+ * The page `GET /activity` serves when the caller named no usable `?limit=`,
+ * and the most it will serve for one that asks for more. Both are this route's
+ * own, not `DELETED_LIMIT`'s: that one is a whole list in a settings group,
+ * this one is a page of a feed the caller walks.
+ */
+export const ACTIVITY_LIMIT_DEFAULT = 50;
+export const ACTIVITY_LIMIT_MIN = 1;
+export const ACTIVITY_LIMIT_MAX = 200;
+
+/**
+ * How far back the feed can possibly reach, for the client to state rather than
+ * leave to be discovered. It is the `ChangeLog` TTL (models/ChangeLog.js) and
+ * nothing else: an entry older than this is gone, not hidden. Lifting it is its
+ * own decision (KOL-019).
+ */
+export const ACTIVITY_HORIZON_DAYS = 30;
+
+/**
+ * The two filters, read off the model rather than retyped, so a value the enum
+ * gains later is accepted here without a second edit — the same derivation
+ * `SCOPES` uses in routes/relationshipTypes.js.
+ */
+export const ACTOR_TYPES = ChangeLog.schema.path('actorType').enumValues;
+export const CHANGE_TYPES = ChangeLog.schema.path('changeType').enumValues;
+
+/**
+ * A caller-supplied query-string value normalized into one of `allowed`, on the
+ * typing rule `searchTerm` and `boundedInteger` apply (lib/searchFilter.js,
+ * KOL-044/KOL-067): the extended query parser hands `?actorType[$ne]=user` to
+ * the route as an object and `?actorType=user&actorType=mcp` as an array, and
+ * either reaching the filter is a query the caller wrote rather than the one
+ * the route meant. Anything that is not one of `allowed` answers null, and null
+ * means *no filter* — the unfiltered feed the caller would have got without the
+ * parameter, not a refusal and not a filter nobody asked for.
+ *
+ * Refusing it with a 400 was the alternative and is the wrong one here: these
+ * are a feed's facets, a client builds them from a row it is looking at, and a
+ * stale one should show the caller everything rather than an error.
+ */
+export function enumFilter(raw, allowed) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return allowed.includes(trimmed) ? trimmed : null;
+}
+
+/**
+ * The fields a feed row *is* — positive, so `snapshot` (and anything added to
+ * the model later) cannot ride along. `changes` and `origin` are what make a
+ * row readable: what moved, and for a generated write, which draft and producer
+ * it came from.
+ */
+const ACTIVITY_FIELDS = 'entityId entityTitle changeType actorId actorType actorLabel origin changes createdAt';
 
 // GET /entities/:id/history — list change log for an entity, newest first
 router.get('/entities/:id/history', async (req, res, next) => {
@@ -181,6 +280,61 @@ router.get('/deleted', async (req, res, next) => {
 
     log('normal', `GET /deleted → ${deleted.length} restorable of ${entries.length} deleted entr${entries.length === 1 ? 'y' : 'ies'} in workspace ${req.workspaceId} (source: ${live.size} id(s) live again, ${deleted.filter(d => d.snapshotCategoryMissing).length} with a snapshot category the workspace no longer has)`);
     res.json(deleted);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /activity — this workspace's whole change trail, newest first, a page at
+// a time. See the header: no snapshots, always a page, and a read every role
+// can make.
+router.get('/activity', async (req, res, next) => {
+  try {
+    const source = req.originalUrl.includes('?')
+      ? `?${req.originalUrl.split('?').slice(1).join('?')}`
+      : '(no query string)';
+
+    const cursor = idCursor(req.query.after);
+    if (cursor.error) {
+      log('light', `GET /activity refused 400 — ${cursor.error} (source: ${source}, after=${JSON.stringify(req.query.after)})`);
+      return res.status(400).json({ error: cursor.error });
+    }
+    const after = cursor.after;
+
+    // Null from either of these is *no limit* to `boundedInteger`'s callers;
+    // here it is the default page, because this route always answers a page.
+    const asked = boundedInteger(req.query.limit, { min: ACTIVITY_LIMIT_MIN, max: ACTIVITY_LIMIT_MAX });
+    const limit = asked ?? ACTIVITY_LIMIT_DEFAULT;
+
+    const actorType = enumFilter(req.query.actorType, ACTOR_TYPES);
+    const changeType = enumFilter(req.query.changeType, CHANGE_TYPES);
+
+    const filter = { workspaceId: req.workspaceId };
+    if (actorType) filter.actorType = actorType;
+    if (changeType) filter.changeType = changeType;
+    // `$lt`, not `$gt`: the sort is descending, so the next page is the rows
+    // *below* the cursor. An ObjectId leads with its creation timestamp, so
+    // descending `_id` is descending creation order — and unlike `createdAt` it
+    // is unique, so two writes in the same millisecond cannot straddle a page
+    // boundary and lose one of themselves.
+    if (after) filter._id = { $lt: after };
+
+    const rows = await ChangeLog.find(filter)
+      .sort({ _id: -1 })
+      // One row past the page, so whether a next page exists is a fact about
+      // what came back rather than a second count query.
+      .limit(limit + 1)
+      .select(ACTIVITY_FIELDS)
+      .lean();
+
+    const items = rows.slice(0, limit);
+    const last = items[items.length - 1];
+    const nextAfter = rows.length > limit && last ? String(last._id) : null;
+
+    log('light', `GET /activity → ${items.length} entr${items.length === 1 ? 'y' : 'ies'} in workspace ${req.workspaceId}, next ${nextAfter ?? '(none)'} (source: ${source}; limit ${limit} from ${asked === null ? `the default, the caller named none usable` : 'the query string'}, actorType ${actorType ?? '(any)'} ${actorType ? 'from the query string' : 'because the caller named none usable'}, changeType ${changeType ?? '(any)'} ${changeType ? 'from the query string' : 'because the caller named none usable'}, after ${after ?? '(none)'})`);
+    log('verbose', `GET /activity page ids: ${items.length ? `${items[0]._id} … ${last._id}` : '(empty)'}`);
+
+    res.json({ items, nextAfter, horizonDays: ACTIVITY_HORIZON_DAYS });
   } catch (err) {
     next(err);
   }

@@ -170,7 +170,7 @@ Mount points and their guards:
 | `/entity-types` | `requireAuth` + `resolveWorkspace` | `editor` to write | Gates the category names entities and relationship types can hold |
 | `/tags` | `requireAuth` + `resolveWorkspace` | `editor` to write | Writes use `requireActor` |
 | `/open-questions` | `requireAuth` + `resolveWorkspace` | `editor` to write | |
-| `/` (changelog) | `requireAuth` + `resolveWorkspace` | `editor` to roll back | History + rollback under `/entities/:id/...`, and `/deleted` |
+| `/` (changelog) | `requireAuth` + `resolveWorkspace` | `editor` to roll back | History + rollback under `/entities/:id/...`, plus `/deleted` and `/activity` (both reads, every role) |
 | `/chat` | per-route | any member | AI chat (SSE streaming). `GET /providers`: `requireAuth`; `POST /`: `requireAuth` + `resolveWorkspace` |
 | `/conversations` | `requireAuth` + `resolveWorkspace` | any member | Saved AI conversations |
 | `/drafts` | `requireAuth` + `resolveWorkspace` | `editor` to write | Generated drafts; `POST /:id/apply` uses `requireActor` |
@@ -460,6 +460,7 @@ an open question's history is not recorded and a deleted one cannot be rolled ba
 | GET | `/entities/:id/history` | Recent changes for an entity (newest first, ≤50, ≤30 days; TTL). An entry whose `snapshot.category` names an entity type the workspace no longer has also carries `snapshotCategoryMissing: true` — see below |
 | POST | `/entities/:id/rollback/:logId` | Restore the entity from a log entry's snapshot (`requireActor`). Body `{ category? }`. **200** with the entity for a live one; **201** when the entry is a `deleted` one and the entity had to be recreated — see below |
 | GET | `/deleted` | The deleted entities this workspace can still put back — see below |
+| GET | `/activity` | The workspace's whole change trail, newest first, a page at a time. `?limit=`, `?after=`, `?actorType=`, `?changeType=` — see below |
 
 A snapshot records the category name as it was spelled then, and a type rename
 moves every entity that held the old name — so a snapshot can name a type the
@@ -522,6 +523,46 @@ is gone carries `snapshotCategoryMissing: true`, from one registry read for the
 page. The "Recently deleted" group in Settings
 (`client/src/components/RecentlyDeleted.vue`) is this list plus a Restore per
 row; the reasoning is the KOL-060 Decision Log entry in `kol_emet_spec.md`.
+
+### The workspace's whole trail
+
+`GET /activity` is the read a workspace with collaborators needs (KOL-163): until it existed, the
+only history any member could read was one entity at a time (`/entities/:id/history`) plus the
+restorable-deletions list above, so "what happened here since Tuesday" meant opening entities one at
+a time and guessing which ones.
+
+| Parameter | Meaning |
+|-----------|---------|
+| `limit` | Page size, 1–200. Absent or unusable → **50**, the route's default; above the cap → the cap |
+| `after` | The previous page's `nextAfter`, verbatim. A present-but-unusable cursor is **400**, exactly as on [`/open-questions`](#open-questions) and [`/relationship-groups`](#relationship-groups) — dropping it would answer page 1 to a request for page 2, and a client that pages until `nextAfter` is null would never stop. An *empty* `?after=` is no cursor |
+| `actorType` | One of `user`, `mcp`, `generator`. Anything else — a name the enum does not have, an operator object, a repeated parameter — is **no filter**, not a refusal |
+| `changeType` | One of `created`, `updated`, `deleted`, on the same terms. Both filters together intersect |
+
+The response is always the envelope `{ items, nextAfter, horizonDays }` — this route has no unpaged
+bare-array shape to preserve, and a 30-day trail of a busy workspace is not something to serve
+unbounded. `horizonDays` is the `ChangeLog` TTL (30), so a client can *state* how far back the trail
+reaches instead of leaving an empty feed to be read as a quiet workspace; lifting the TTL is its own
+decision (KOL-019).
+
+Each row is `{ _id, entityId, entityTitle, changeType, actorId, actorType, actorLabel, origin,
+changes, createdAt }` — **no `snapshot`**, because a snapshot is a whole entity and a page of 50
+would carry 50 of them (the same reason `GET /deleted` projects). The projection is a positive field
+list rather than `-snapshot`, so a field added to the model later cannot leak into a feed by
+default. `changes` is what moved (`fieldsChanged` by name, blocks by `{ type, order }`) and `origin`
+names the draft, item and producer a generated write came from, which is how a change an agent made
+is told apart from a hand edit.
+
+Sorted by `_id` descending, which is newest-first over a field that is unique and already indexed —
+unlike `createdAt`, two writes in the same millisecond cannot straddle a page boundary and lose one
+of themselves. The cursor is `$lt` of that `_id`, so a keyset names a position: a write that lands
+mid-walk belongs to the next walk, not this one.
+
+It is a **GET**, so it carries nothing beyond the `/` mount's `requireAuth` + `resolveWorkspace`:
+**every role reads it**, including a `viewer`, because reading is what a viewer is for. The
+"Activity" group in Settings (`client/src/components/ActivityFeed.vue`) is this list plus
+`Load older changes`; a row opens its entity, except a `deleted` one, which has nothing to open and
+sits one group above the Recently deleted list that puts it back. The reasoning is the KOL-163
+Decision Log entry in `kol_emet_spec.md`.
 
 ## Auth
 

@@ -461,6 +461,15 @@
           <PasskeySettings v-if="settingsVisible" />
         </div>
         <div class="settings-group">
+          <div class="settings-group-title">Activity</div>
+          <!-- What everyone in this workspace changed (KOL-163). Beside Recently deleted
+               because the two read the same 30-day change log from opposite ends: this is
+               what happened, that is what can be put back. Mounted only while Settings
+               shows, so the first page is fetched fresh on each open. No role gate — it is
+               a read, and the route carries nothing beyond requireAuth + resolveWorkspace. -->
+          <ActivityFeed v-if="settingsVisible" @open="onActivityOpen" />
+        </div>
+        <div class="settings-group">
           <div class="settings-group-title">Recently deleted</div>
           <!-- The way back to a deleted entity once its toast is gone (KOL-060): mounted only
                while settings shows, so the list is fetched fresh on each open. The restored
@@ -620,6 +629,7 @@ import GeneratorOverlay from './generator/GeneratorOverlay.vue';
 import ShortcutCheatsheet from './ShortcutCheatsheet.vue';
 import AccountDeletion from './AccountDeletion.vue';
 import PasskeySettings from './PasskeySettings.vue';
+import ActivityFeed from './ActivityFeed.vue';
 import RecentlyDeleted from './RecentlyDeleted.vue';
 import TagSettings from './TagSettings.vue';
 import EntityTypeSettings from './EntityTypeSettings.vue';
@@ -742,6 +752,17 @@ function openSettings() {
 function closeSettings() {
   settingsOpen.value = false;
   if (mobileTab.value === 'settings') mobileTab.value = activePanelId.value ? 'detail' : 'list';
+}
+
+/**
+ * A row in the Activity feed was pressed (KOL-163). Settings is closed first and
+ * the panel opened second: `openEntry` puts the mobile tab on 'detail', and
+ * `closeSettings` would then move it straight back to 'list' or 'detail' on its
+ * own reckoning — so the order is what decides whether the entity is on screen.
+ */
+function onActivityOpen(entityId, title) {
+  closeSettings();
+  openEntry(entityId, title);
 }
 
 /**
