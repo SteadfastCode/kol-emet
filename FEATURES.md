@@ -62,7 +62,7 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [ ] **(KOL-160) The generator promises a draft list and a way back into a draft; neither exists**
+- [x] **(KOL-160) The generator promises a draft list and a way back into a draft; neither exists**
   The generating screen tells the user "Closing this panel won't cancel it — the draft will be waiting in your
   list" (`client/src/components/generator/GeneratorOverlay.vue:32-34`), and the applied screen tells them "{n}
   failed. Reopen the draft to see why." (`:55`). There is no list and no way to reopen. `GET /drafts` is finished —

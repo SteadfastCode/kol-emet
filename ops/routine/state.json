@@ -65,10 +65,10 @@
     "KOL-160": {
       "order": 4,
       "title": "The generator promises a draft list and a way back into a draft; neither exists",
-      "status": "pending",
-      "attempts": 0,
+      "status": "claimed",
+      "attempts": 1,
       "cluster": null,
-      "branch": null,
+      "branch": "routine/item/KOL-160",
       "dependsOn": [],
       "needsHuman": false,
       "proposed": false,
@@ -76,8 +76,8 @@
       "distribute": null,
       "coldReview": false,
       "notBefore": null,
-      "claimedAtUtc": null,
-      "runId": null,
+      "claimedAtUtc": "2026-11-30T17:40:53.926Z",
+      "runId": "2026-11-30T17:39:43.124Z",
       "lastFail": null
     },
     "KOL-161": {
