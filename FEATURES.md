@@ -64,40 +64,6 @@ registration, or removes a feature.
 
 
 
-- [x] **(KOL-162) The role gate stops at the entity panel: the generator, Tags, Recently deleted and Import still show every control**
-  KOL-150 derived `canWrite` from this session's workspace role and gated the entity panel with it, leaving the
-  settings panels out of scope because "each has its own role story and its own refusals". These are those
-  stories, and every one of them is a control a viewer or a non-owner is shown and then refused. The sidebar's
-  `Draft` button (`client/src/components/EntitySidebar.vue:36`) sits two lines below the `+ New` KOL-150 gated
-  (`:12`) and is ungated, while `/drafts` is mounted behind `requireWriteRole` (`server/src/app.js:206`) — so a
-  viewer opens the generator, pastes a document, and is refused 403 at the end of it. `TagSettings`
-  (`client/src/components/WikiLayout.vue:506-509`) takes no role at all and offers rename, merge and delete, all
-  behind `requireWriteRole` (`app.js:176`). `RecentlyDeleted`'s restore
-  (`client/src/components/RecentlyDeleted.vue:46`, `:54`) posts to the rollback route, which carries
-  `requireWriteRole` on the route itself (`server/src/routes/changelog.js:197`). And Import
-  (`WikiLayout.vue:483-500`) is owner-only on the server (`requireWorkspaceRole('owner')`,
-  `server/src/routes/import.js:102`) while the control is shown to every member — its own note already says "Only
-  the workspace owner can import", which is a sentence that belongs where a hidden control was.
-  Build: pass `canWrite` to the generator entry point, `TagSettings` and `RecentlyDeleted`, and gate Import on the
-  owner test the Workspace and Collaborators groups already make (`workspace?.role === 'owner'`,
-  `WikiLayout.vue:157`, `:239`, `:293`), hoisted into one `isOwner` computed beside `canWrite` (`:820`) rather
-  than a fifth inline comparison. An unknown role stays permissive, exactly as `canWrite` already decides and for
-  the same reason. Export stays open to every role: it is a read. Each hidden group keeps a one-line reason in its
-  place, the way the Workspace group already says "Only an owner can rename this workspace. Your role here is
-  {{ role }}" (`:173`) — a control that silently vanishes is a product that looks broken.
-  Files: `client/src/components/EntitySidebar.vue`, `client/src/components/WikiLayout.vue`,
-  `client/src/components/TagSettings.vue`, `client/src/components/RecentlyDeleted.vue`,
-  `client/src/components/EntitySidebar.test.js`, `client/src/components/WikiLayout.test.js`,
-  `client/src/components/TagSettings.test.js`, `client/src/components/RecentlyDeleted.test.js`, `docs/api.md` (the
-  client half of the role column).
-  Verify: `cd client && yarn test --run` with cases for: a viewer rendering no `Draft` button, no tag
-  rename/merge/delete, no restore and no Import row; an editor rendering the first three and not Import; an owner
-  rendering all four; the explanatory line present wherever a group is hidden; every control still rendered while
-  the role is unknown; and KOL-150's existing cases unchanged. `cd client && yarn build`; `cd server && yarn test`
-  unchanged — no server file is touched.
-  Out of scope: the server's codes and copy; Export, a read every role may do; the groups that are already
-  owner-gated; `POST /chat`, left ungated on purpose by KOL-113; and client-side validation of anything the server
-  refuses for a reason other than a role.
 
 - [ ] **(KOL-163) A workspace with collaborators has no way to see what they changed**
   Invites shipped (KOL-124), so a workspace holds an owner, editors and viewers — and the only history any of them
@@ -184,6 +150,40 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-162) The role gate stops at the entity panel: the generator, Tags, Recently deleted and Import still show every control** (routine 2026-11-30, 0d271cd)
+  KOL-150 derived `canWrite` from this session's workspace role and gated the entity panel with it, leaving the
+  settings panels out of scope because "each has its own role story and its own refusals". These are those
+  stories, and every one of them is a control a viewer or a non-owner is shown and then refused. The sidebar's
+  `Draft` button (`client/src/components/EntitySidebar.vue:36`) sits two lines below the `+ New` KOL-150 gated
+  (`:12`) and is ungated, while `/drafts` is mounted behind `requireWriteRole` (`server/src/app.js:206`) — so a
+  viewer opens the generator, pastes a document, and is refused 403 at the end of it. `TagSettings`
+  (`client/src/components/WikiLayout.vue:506-509`) takes no role at all and offers rename, merge and delete, all
+  behind `requireWriteRole` (`app.js:176`). `RecentlyDeleted`'s restore
+  (`client/src/components/RecentlyDeleted.vue:46`, `:54`) posts to the rollback route, which carries
+  `requireWriteRole` on the route itself (`server/src/routes/changelog.js:197`). And Import
+  (`WikiLayout.vue:483-500`) is owner-only on the server (`requireWorkspaceRole('owner')`,
+  `server/src/routes/import.js:102`) while the control is shown to every member — its own note already says "Only
+  the workspace owner can import", which is a sentence that belongs where a hidden control was.
+  Build: pass `canWrite` to the generator entry point, `TagSettings` and `RecentlyDeleted`, and gate Import on the
+  owner test the Workspace and Collaborators groups already make (`workspace?.role === 'owner'`,
+  `WikiLayout.vue:157`, `:239`, `:293`), hoisted into one `isOwner` computed beside `canWrite` (`:820`) rather
+  than a fifth inline comparison. An unknown role stays permissive, exactly as `canWrite` already decides and for
+  the same reason. Export stays open to every role: it is a read. Each hidden group keeps a one-line reason in its
+  place, the way the Workspace group already says "Only an owner can rename this workspace. Your role here is
+  {{ role }}" (`:173`) — a control that silently vanishes is a product that looks broken.
+  Files: `client/src/components/EntitySidebar.vue`, `client/src/components/WikiLayout.vue`,
+  `client/src/components/TagSettings.vue`, `client/src/components/RecentlyDeleted.vue`,
+  `client/src/components/EntitySidebar.test.js`, `client/src/components/WikiLayout.test.js`,
+  `client/src/components/TagSettings.test.js`, `client/src/components/RecentlyDeleted.test.js`, `docs/api.md` (the
+  client half of the role column).
+  Verify: `cd client && yarn test --run` with cases for: a viewer rendering no `Draft` button, no tag
+  rename/merge/delete, no restore and no Import row; an editor rendering the first three and not Import; an owner
+  rendering all four; the explanatory line present wherever a group is hidden; every control still rendered while
+  the role is unknown; and KOL-150's existing cases unchanged. `cd client && yarn build`; `cd server && yarn test`
+  unchanged — no server file is touched.
+  Out of scope: the server's codes and copy; Export, a read every role may do; the groups that are already
+  owner-gated; `POST /chat`, left ungated on purpose by KOL-113; and client-side validation of anything the server
+  refuses for a reason other than a role.
 - [x] **(KOL-161) A write to a subgroup leaves the parent group's panels stale: entityIds flattens downward only** (routine 2026-11-30, fb8438f)
   The third finding of the KOL-149 review (`ops/routine/reviews/KOL-149.graded.json`), unfixed.
   `flattenEntityIds` walks a group's subgroups downward and stops (`server/src/lib/relationshipEvents.js:149-176`);

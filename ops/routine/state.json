@@ -65,7 +65,7 @@
     "KOL-162": {
       "order": 4,
       "title": "The role gate stops at the entity panel: the generator, Tags, Recently deleted and Import still show every control",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-162",
