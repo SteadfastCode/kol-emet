@@ -47,10 +47,10 @@
     "KOL-164": {
       "order": 3,
       "title": "Backlog audit: file new candidates under Proposed",
-      "status": "pending",
-      "attempts": 0,
+      "status": "claimed",
+      "attempts": 1,
       "cluster": null,
-      "branch": null,
+      "branch": "routine/item/KOL-164",
       "dependsOn": [],
       "needsHuman": false,
       "proposed": false,
@@ -58,8 +58,8 @@
       "distribute": null,
       "coldReview": false,
       "notBefore": null,
-      "claimedAtUtc": null,
-      "runId": null,
+      "claimedAtUtc": "2026-11-30T21:21:50.291Z",
+      "runId": "2026-11-30T21:20:43.285Z",
       "lastFail": null
     },
     "KOL-014": {
