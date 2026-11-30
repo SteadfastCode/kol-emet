@@ -28,6 +28,7 @@ import EntitySidebar from './EntitySidebar.vue';
 import EntityDetail from './EntityDetail.vue';
 import EntityEditor from './EntityEditor.vue';
 import ChatPanel from './ChatPanel.vue';
+import GeneratorOverlay from './generator/GeneratorOverlay.vue';
 import GraphView from './GraphView.vue';
 import OpenQuestionPanel from './OpenQuestionPanel.vue';
 import ShortcutCheatsheet from './ShortcutCheatsheet.vue';
@@ -1950,8 +1951,13 @@ describe('WikiLayout keyboard shortcuts', () => {
     expect(wrapper.findComponent(ChatPanel).props('open')).toBe(true);
     expect(wrapper.find('.detail-panel').exists()).toBe(true);
 
-    // The braindump textarea takes focus as the overlay opens, so that is where the press really
-    // comes from — a text field, which keeps every key but this one.
+    // The overlay opens on the drafts list since KOL-160, so the braindump is one press of
+    // "New draft" away. The textarea is still where this case needs the press to come from.
+    await wrapper.findAll('.gen-overlay button').find((b) => b.text() === 'New draft').trigger('click');
+    await flushPromises();
+
+    // The braindump textarea takes focus as the input stage opens, so that is where the press
+    // really comes from — a text field, which keeps every key but this one.
     const composer = wrapper.get('.gen-overlay textarea').element;
     expect(document.activeElement).toBe(composer);
 
@@ -2377,6 +2383,22 @@ describe('WikiLayout write gate', () => {
 
     expect(newEntityButton(wrapper)).toBeTruthy();
     expect(wrapper.findComponent(EntityDetail).props('canWrite')).toBe(true);
+  });
+
+  // KOL-160. The drafts list carries a Discard per row, and `/drafts` refuses every unsafe method
+  // from a viewer, so the overlay has to be told the role the layout already read rather than
+  // defaulting to writable. Stubbed here — what the list does with the flag is pinned in
+  // DraftList.test.js; what is pinned here is that the flag arrives.
+  it('hands the generator overlay the role it read', async () => {
+    for (const [role, expected] of [['owner', true], ['editor', true], ['viewer', false]]) {
+      asRole(role);
+      const wrapper = mountList();
+      wrapper.findComponent(EntitySidebar).vm.$emit('generate');
+      await flushPromises();
+
+      expect(wrapper.findComponent(GeneratorOverlay).props('canWrite'), `can-write for ${role}`).toBe(expected);
+      wrapper.unmount();
+    }
   });
 
   it('refuses the "n" shortcut for a viewer — the one way in that cannot be hidden', async () => {

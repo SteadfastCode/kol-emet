@@ -8,14 +8,33 @@
        it is gone rather than stopped. The ✕ below still emits `close`. -->
   <div class="gen-overlay">
     <div class="gen-chrome">
-      <span class="gen-title">{{ titleFor(stage) }}</span>
+      <div class="gen-lead">
+        <!-- Every other stage has a way back to the list, including `generating`:
+             that is what "the draft will be waiting in your list" below means. -->
+        <button
+          v-if="stage !== 'list'"
+          class="icon-btn gen-back"
+          title="Back to drafts"
+          @click="toList"
+        >←</button>
+        <span class="gen-title">{{ titleFor(stage) }}</span>
+      </div>
       <button class="icon-btn" title="Close" @click="tryClose">✕</button>
     </div>
 
     <div class="gen-body">
+      <!-- the drafts list: what this overlay opens on -->
+      <DraftList
+        v-if="stage === 'list'"
+        :key="listNonce"
+        :can-write="canWrite"
+        @open="openDraft"
+        @new-draft="reset"
+      />
+
       <!-- input -->
       <BraindumpInput
-        v-if="stage === 'input'"
+        v-else-if="stage === 'input'"
         :max-chars="maxChars"
         :allowance="allowance"
         :busy="false"
@@ -55,6 +74,10 @@
           {{ result.failed }} failed. Reopen the draft to see why.
         </p>
         <div class="actions">
+          <!-- The sentence above is only true if this is here: the draft is
+               still loaded, so reopening it is the same id going back to the
+               same review, where each failed item carries its own applyError. -->
+          <button v-if="result.failed && draftId" class="btn-sm" @click="stage = 'review'">Reopen draft</button>
           <button class="btn-sm" @click="reset">New draft</button>
           <button class="btn-sm primary" @click="tryClose">Done</button>
         </div>
@@ -64,6 +87,7 @@
       <div v-else-if="stage === 'failed'" class="landed">
         <p class="error">{{ error || 'Generation failed.' }}</p>
         <div class="actions">
+          <button class="btn-sm" @click="toList">Drafts</button>
           <button class="btn-sm primary" @click="reset">Try again</button>
         </div>
       </div>
@@ -74,19 +98,39 @@
 <script setup>
 import { ref, onMounted } from 'vue';
 import BraindumpInput from './BraindumpInput.vue';
+import DraftList from './DraftList.vue';
 import DraftReview from './DraftReview.vue';
 import { streamDraft, getAllowance } from '../../api/drafts.js';
+
+/**
+ * `canWrite` is the workspace role WikiLayout already read (KOL-150), passed in
+ * rather than re-derived: `/drafts` lets a `viewer` read and refuses every
+ * unsafe method, so the list's Discard is theirs to hide.
+ */
+defineProps({
+  canWrite: { type: Boolean, default: true },
+});
 
 const emit = defineEmits(['close', 'generated', 'applied']);
 
 const maxChars  = 25000;
-const stage     = ref('input');      // input | generating | review | applied | failed
+// The overlay opens on the LIST (KOL-160), not the input: a draft whose review
+// was interrupted — a closed tab, a reload, a generation that outlived its
+// connection — was otherwise unreachable, which is what two of the screens
+// below already promised was not the case.
+const stage     = ref('list');       // list | input | generating | review | applied | failed
 const error     = ref('');
 const stageLabel = ref('');
 const counts    = ref({ proposed: 0, dropped: 0 });
 const allowance = ref(null);
 const draftId   = ref(null);
 const result    = ref({ applied: 0, failed: 0, blocked: 0, skipped: 0 });
+/**
+ * Bumped to remount the list, which is the only way it refetches. A run that
+ * ends while the list is on screen has to arrive there as a row — that is what
+ * the generating screen's "waiting in your list" promises.
+ */
+const listNonce = ref(0);
 
 onMounted(async () => {
   // Surfaced before the first keystroke so an exhausted allowance is visible
@@ -95,6 +139,7 @@ onMounted(async () => {
 });
 
 const titleFor = s => ({
+  list: 'Drafts',
   input: 'New draft',
   generating: 'Reading your notes',
   review: 'Review draft',
@@ -127,11 +172,19 @@ async function start(text) {
       else if (ev.type === 'done') {
         counts.value = ev.counts ?? { proposed: 0, dropped: 0 };
         if (ev.budget) allowance.value = ev.budget;
-        stage.value = 'review';
+        // Only from `generating`. Somebody who went back to the list while this
+        // ran chose to be there, and yanking them into a review is the opposite
+        // of what that screen offered them; the finished draft arrives as a row
+        // instead.
+        if (stage.value === 'generating') stage.value = 'review';
+        else listNonce.value += 1;
         emit('generated', { draftId: draftId.value, counts: counts.value });
       } else if (ev.type === 'error') {
         error.value = ev.message;
-        stage.value = 'failed';
+        // Same rule, and the server has already written why onto the draft, so
+        // the row the refetch brings back carries the reason.
+        if (stage.value === 'generating') stage.value = 'failed';
+        else listNonce.value += 1;
       }
     }
     // The stream can end without a terminal event if the connection drops
@@ -173,6 +226,26 @@ function reset() {
   result.value = { applied: 0, failed: 0, blocked: 0, skipped: 0 };
 }
 
+/**
+ * Back to the list, which remounts it and so refetches — the row for whatever
+ * just happened is the point of coming back here.
+ *
+ * Deliberately does NOT clear `draftId`: leaving `generating` for the list and
+ * returning to the row is the same run, and the stream is still writing to this
+ * component.
+ */
+function toList() {
+  stage.value = 'list';
+  error.value = '';
+}
+
+/** A row's Review: the id comes from the list rather than from a stream. */
+function openDraft(id) {
+  error.value = '';
+  draftId.value = String(id);
+  stage.value = 'review';
+}
+
 function tryClose() {
   // Closing mid-run is allowed — the server finishes regardless — but say so
   // rather than letting it look like a cancel.
@@ -198,7 +271,9 @@ function tryClose() {
   padding: 10px 16px;
   border-bottom: 1px solid #1e1e1e;
 }
+.gen-lead { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .gen-title { font-size: 13px; font-weight: 600; color: #ccc; }
+.gen-back { font-size: 14px; line-height: 1; }
 
 .gen-body { flex: 1; overflow-y: auto; padding: 20px 24px 24px; }
 
