@@ -62,13 +62,13 @@
       "runId": null,
       "lastFail": null
     },
-    "KOL-162": {
+    "KOL-163": {
       "order": 4,
-      "title": "The role gate stops at the entity panel: the generator, Tags, Recently deleted and Import still show every control",
-      "status": "done",
+      "title": "A workspace with collaborators has no way to see what they changed",
+      "status": "claimed",
       "attempts": 1,
       "cluster": null,
-      "branch": "routine/item/KOL-162",
+      "branch": "routine/item/KOL-163",
       "dependsOn": [],
       "needsHuman": false,
       "proposed": false,
@@ -76,30 +76,12 @@
       "distribute": null,
       "coldReview": false,
       "notBefore": null,
-      "claimedAtUtc": "2026-11-30T18:09:01.961Z",
-      "runId": "2026-11-30T17:39:43.124Z",
-      "lastFail": null
-    },
-    "KOL-163": {
-      "order": 5,
-      "title": "A workspace with collaborators has no way to see what they changed",
-      "status": "pending",
-      "attempts": 0,
-      "cluster": null,
-      "branch": null,
-      "dependsOn": [],
-      "needsHuman": false,
-      "proposed": false,
-      "priority": false,
-      "distribute": null,
-      "coldReview": false,
-      "notBefore": null,
-      "claimedAtUtc": null,
-      "runId": null,
+      "claimedAtUtc": "2026-11-30T20:26:40.864Z",
+      "runId": "2026-11-30T20:25:33.137Z",
       "lastFail": null
     },
     "KOL-014": {
-      "order": 6,
+      "order": 5,
       "title": "Per-user MCP identity instead of the global Settings.mcpUserId singleton",
       "status": "pending",
       "attempts": 0,
@@ -117,7 +99,7 @@
       "lastFail": null
     },
     "KOL-018": {
-      "order": 7,
+      "order": 6,
       "title": "Post-trial self-hosted fallback",
       "status": "pending",
       "attempts": 0,
@@ -135,7 +117,7 @@
       "lastFail": null
     },
     "KOL-019": {
-      "order": 8,
+      "order": 7,
       "title": "Lift the ChangeLog 30-day TTL for versioned workspaces",
       "status": "pending",
       "attempts": 0,
@@ -153,7 +135,7 @@
       "lastFail": null
     },
     "KOL-125": {
-      "order": 9,
+      "order": 8,
       "title": "A local model is configured by a URL, not an API key: Ollama as a first-class provider",
       "status": "pending",
       "attempts": 0,
@@ -168,6 +150,24 @@
       "notBefore": null,
       "claimedAtUtc": null,
       "runId": null,
+      "lastFail": null
+    },
+    "KOL-162": {
+      "order": null,
+      "title": "The role gate stops at the entity panel: the generator, Tags, Recently deleted and Import still show every control",
+      "status": "done",
+      "attempts": 1,
+      "cluster": null,
+      "branch": "routine/item/KOL-162",
+      "dependsOn": [],
+      "needsHuman": false,
+      "proposed": false,
+      "priority": false,
+      "distribute": null,
+      "coldReview": false,
+      "notBefore": null,
+      "claimedAtUtc": "2026-11-30T18:09:01.961Z",
+      "runId": "2026-11-30T17:39:43.124Z",
       "lastFail": null
     },
     "KOL-161": {

@@ -65,7 +65,7 @@ registration, or removes a feature.
 
 
 
-- [ ] **(KOL-163) A workspace with collaborators has no way to see what they changed**
+- [x] **(KOL-163) A workspace with collaborators has no way to see what they changed**
   Invites shipped (KOL-124), so a workspace holds an owner, editors and viewers — and the only history any of them
   can read is one entity at a time (`GET /entities/:id/history`, `server/src/routes/changelog.js:99`) plus the
   restorable-deletions list (`GET /deleted`, `:131`). Every entity write already records who made it and how:
