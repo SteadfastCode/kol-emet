@@ -127,3 +127,41 @@ describe('TagSettings', () => {
     expect(calls.map((c) => c.key)).toEqual(['DELETE /tags/rolling%2Fstock']);
   });
 });
+
+/**
+ * The role gate (KOL-162). `/tags` is mounted behind `requireWriteRole`, so both writes this group
+ * makes — `PUT /tags/:tag` and `DELETE /tags/:tag` — are `403 NOT_WORKSPACE_EDITOR` for a viewer,
+ * and until this item the group took no role at all: it offered a rename and a remove on every row
+ * and let the refusal do the explaining. The list is a read and stays, counts and all.
+ *
+ * Falsification: drop any one of the `canWrite` guards and the viewer case finds the control it
+ * still renders; default `canWrite` to false and the first case loses both controls.
+ */
+describe('TagSettings under the role gate', () => {
+  const actions = (wrapper) => wrapper.findAll('.tag-actions button').map((b) => b.text());
+
+  it('offers Rename and Remove per row by default, and to an editor or an owner', () => {
+    for (const extra of [{}, { canWrite: true }]) {
+      const wrapper = mount(TagSettings, { props: { entities: ENTITIES, ...extra } });
+      expect(actions(wrapper)).toEqual(['Rename', 'Remove', 'Rename', 'Remove']);
+      wrapper.unmount();
+    }
+  });
+
+  it('offers a viewer no control at all, and still lists every tag with its count', () => {
+    const wrapper = mount(TagSettings, { props: { entities: ENTITIES, canWrite: false } });
+
+    expect(wrapper.findAll('button')).toHaveLength(0);
+    expect(wrapper.findAll('.tag-item').map((li) => [li.get('.tag-name').text(), li.get('.tag-count').text()]))
+      .toEqual([['steam', '1 entity'], ['train', '2 entities']]);
+    expect(calls).toEqual([]);
+  });
+
+  it('says why the controls are gone, rather than leaving a list that looks broken', () => {
+    const wrapper = mount(TagSettings, { props: { entities: ENTITIES, canWrite: false } });
+
+    expect(wrapper.get('.tag-note').text()).toContain('read-only access');
+    // And the sentence about what a rename does goes with the rename.
+    expect(wrapper.text()).not.toContain('Each change is recorded');
+  });
+});

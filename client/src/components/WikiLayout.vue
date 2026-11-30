@@ -155,7 +155,7 @@
           <div class="settings-group-title">Workspace</div>
           <p v-if="workspace" class="workspace-name">{{ workspace.name }}</p>
           <!-- The rename is an owner's; everyone else reads the name above and is told why. -->
-          <form v-if="workspace?.role === 'owner'" class="workspace-rename" @submit.prevent="saveWorkspaceName">
+          <form v-if="isOwner" class="workspace-rename" @submit.prevent="saveWorkspaceName">
             <input
               v-model="workspaceDraft"
               class="workspace-input"
@@ -237,7 +237,7 @@
                tenancy verb the product never had. Owner-only, because the server refuses anyone
                else (403 NOT_WORKSPACE_OWNER), and two presses rather than one: the delete is hard
                and there is no undo, so the first press is the only warning there is. -->
-          <div v-if="workspace?.role === 'owner'" class="workspace-delete">
+          <div v-if="isOwner" class="workspace-delete">
             <button
               v-if="!workspaceDeleteArmed"
               class="btn-sm danger"
@@ -248,8 +248,9 @@
             </button>
             <template v-else>
               <p class="settings-note">
-                Deleting {{ workspace.name }} removes its entities, types, relationships, drafts,
-                chats and pending invites — for every member, not just you. There is no undo.
+                Deleting {{ workspace?.name ?? 'this workspace' }} removes its entities, types,
+                relationships, drafts, chats and pending invites — for every member, not just
+                you. There is no undo.
               </p>
               <button class="btn-sm danger" :disabled="workspaceDeleting" @click="confirmWorkspaceDelete">
                 {{ workspaceDeleting ? 'Deleting…' : 'Delete it permanently' }}
@@ -291,7 +292,7 @@
           <div class="settings-group-title">Collaborators</div>
           <div v-for="member in members" :key="member.userId" class="member-row">
             <span class="member-email">{{ member.email ?? 'an account that no longer exists' }}</span>
-            <template v-if="workspace?.role === 'owner'">
+            <template v-if="isOwner">
               <select
                 class="workspace-input member-role"
                 :aria-label="`Role of ${member.email ?? member.userId}`"
@@ -305,7 +306,7 @@
             </template>
             <span v-else class="member-role-label">{{ member.role }}</span>
           </div>
-          <form v-if="workspace?.role === 'owner'" class="invite-form" @submit.prevent="sendInvite">
+          <form v-if="isOwner" class="invite-form" @submit.prevent="sendInvite">
             <label class="workspace-switcher-label" for="invite-email">Invite by email</label>
             <input
               id="invite-email"
@@ -341,7 +342,7 @@
             <div v-for="invite in pendingInvites" :key="invite._id" class="invite-row">
               <span class="invite-label">{{ invite.email }} — {{ invite.role }}</span>
               <button
-                v-if="workspace?.role === 'owner'"
+                v-if="isOwner"
                 class="btn-sm"
                 :disabled="inviting"
                 @click="withdraw(invite)"
@@ -464,7 +465,7 @@
           <!-- The way back to a deleted entity once its toast is gone (KOL-060): mounted only
                while settings shows, so the list is fetched fresh on each open. The restored
                entity arrives in every OTHER tab over SSE; this one refetches the list. -->
-          <RecentlyDeleted v-if="settingsVisible" @restored="onEntityRestored" />
+          <RecentlyDeleted v-if="settingsVisible" :can-write="canWrite" @restored="onEntityRestored" />
         </div>
         <div class="settings-group">
           <div class="settings-group-title">Export workspace</div>
@@ -484,24 +485,35 @@
           <div class="settings-group-title">Import workspace</div>
           <!-- The way back in (KOL-077): one exported file into an empty workspace. The file is
                read here and posted as the request body; the server refuses anything but an empty
-               workspace (409 WORKSPACE_NOT_EMPTY), which is the message below. -->
-          <label class="settings-row" :class="{ busy: importing }">
-            {{ importing ? 'Importing…' : 'Import workspace from JSON' }}
-            <input
-              type="file"
-              class="settings-file-input"
-              accept="application/json,.json"
-              :disabled="importing"
-              @change="importWorkspace"
-            />
-          </label>
-          <p class="settings-note">
-            Reads a file from Export workspace back into this one. It has to be empty first —
-            no entities, relationships or open questions — so nothing can be overwritten. Only
-            the workspace owner can import.
+               workspace (409 WORKSPACE_NOT_EMPTY), which is the message below.
+               Owner-only on screen since KOL-162, because `POST /import` is owner-only on the
+               server (requireWorkspaceRole('owner')): the note under the control already *said*
+               "Only the workspace owner can import" while the control itself was offered to every
+               member, and that is a sentence which belongs where a hidden control was. Export,
+               directly above, stays open to every role — it is a read. -->
+          <template v-if="isOwner">
+            <label class="settings-row" :class="{ busy: importing }">
+              {{ importing ? 'Importing…' : 'Import workspace from JSON' }}
+              <input
+                type="file"
+                class="settings-file-input"
+                accept="application/json,.json"
+                :disabled="importing"
+                @change="importWorkspace"
+              />
+            </label>
+            <p class="settings-note">
+              Reads a file from Export workspace back into this one. It has to be empty first —
+              no entities, relationships or open questions — so nothing can be overwritten.
+            </p>
+            <p v-if="importSummary" class="settings-note">{{ importSummary }}</p>
+            <p v-if="importError" class="settings-error" role="alert">{{ importError }}</p>
+          </template>
+          <p v-else class="settings-note">
+            Only the workspace owner can import a file into this workspace. Your role here is
+            {{ workspace.role }}. You can still download everything in it from Export workspace
+            above.
           </p>
-          <p v-if="importSummary" class="settings-note">{{ importSummary }}</p>
-          <p v-if="importError" class="settings-error" role="alert">{{ importError }}</p>
         </div>
         <div class="settings-group">
           <div class="settings-group-title">Entity types</div>
@@ -528,7 +540,12 @@
           <div class="settings-group-title">Tags</div>
           <!-- Counts come from the entity list already loaded here, not a route of their own;
                a rename or removal touches many entities, so the list is refetched after one. -->
-          <TagSettings v-if="settingsVisible" :entities="entities" @changed="loadEntities('Settings → Tags changed')" />
+          <TagSettings
+            v-if="settingsVisible"
+            :can-write="canWrite"
+            :entities="entities"
+            @changed="loadEntities('Settings → Tags changed')"
+          />
         </div>
         <!-- Last on purpose: the irreversible action sits at the bottom of settings. -->
         <div class="settings-group">
@@ -860,6 +877,28 @@ const workspaceRenameReady = computed(() => {
 const canWrite = computed(() => {
   const role = workspace.value?.role;
   return !isRole(role) || roleCanWrite(role);
+});
+
+/**
+ * The owner test, hoisted (KOL-162).
+ *
+ * Four routes ask for `owner` rather than the `editor` floor above —
+ * `PATCH /workspace`, the membership writes of Collaborators,
+ * `DELETE /workspaces/:id` and `POST /import` — and the comparison was written
+ * out inline at each control that fronts one of the first three. Import was
+ * about to be the fifth, so it is one computed instead.
+ *
+ * **An unknown role is permissive here too**, for the same reason as
+ * `canWrite`: not read yet, a failed `GET /workspace`, or a role string this
+ * client version does not know all leave the controls on screen, and the
+ * server refuses either way. That is a change for the three groups that were
+ * hoisted — they used to hide an owner's controls until the read answered —
+ * and it is only ever visible in the in-flight window, because all three live
+ * behind `settingsVisible` and Settings opens long after mount.
+ */
+const isOwner = computed(() => {
+  const role = workspace.value?.role;
+  return !isRole(role) || role === 'owner';
 });
 
 /**

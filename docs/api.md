@@ -76,19 +76,39 @@ than per route, so a route added to one of them later inherits the gate; the one
 changelog router, which is mounted at `/` (a gate there would judge every request on its way to a
 later mount), so its single write carries the gate on the route itself.
 
-**The client's half of that refusal (KOL-150).** The browser reads the role from `GET /workspace`
-**once, on mount**, and `WikiLayout` derives a single `canWrite` from it that every write control is
-behind: `+ New`, the header's Edit, the block editor, Delete entity, Restore, the open-question form
-and all nine relationship controls. An `editor` and an `owner` pass (the floor is hierarchical here
-too); a `viewer` sees the same page with the controls gone and nothing else taken away. **An unknown
-role is permissive** — not yet answered, a failed `GET /workspace`, or a role string that client
-version does not know — because a blank panel on a slow read is indistinguishable from being locked
-out and would be every user's first paint, while the server refuses the write either way. That copy
-is a *hint*, never the gate: it can be stale the moment an owner changes a role in another tab, so
-the three entity writes also report what the server said rather than swallowing it — a refused
-`POST`/`PUT`/`DELETE /entities` raises one toast carrying `error` from the body verbatim (the block
-validator's "gallery block: data.images[0].url is not a URL" is its own best explanation) and leaves
-the editor open with the user's input.
+**The client's half of that refusal (KOL-150, KOL-162).** The browser reads the role from
+`GET /workspace` **once, on mount**, and `WikiLayout` derives a single `canWrite` from it that every
+write control is behind: `+ New`, the header's Edit, the block editor, Delete entity, the version
+Restore, the open-question form and all nine relationship controls. An `editor` and an `owner` pass
+(the floor is hierarchical here too); a `viewer` sees the same page with the controls gone and
+nothing else taken away. **An unknown role is permissive** — not yet answered, a failed
+`GET /workspace`, or a role string that client version does not know — because a blank panel on a
+slow read is indistinguishable from being locked out and would be every user's first paint, while
+the server refuses the write either way. That copy is a *hint*, never the gate: it can be stale the
+moment an owner changes a role in another tab, so the three entity writes also report what the
+server said rather than swallowing it — a refused `POST`/`PUT`/`DELETE /entities` raises one toast
+carrying `error` from the body verbatim (the block validator's "gallery block:
+data.images[0].url is not a URL" is its own best explanation) and leaves the editor open with the
+user's input.
+
+KOL-150 stopped at the entity panel; KOL-162 carried the same `canWrite` to the four controls past
+it, which were each shown and then refused:
+
+| Control | Route it fronts | Hidden for |
+|---------|-----------------|-----------|
+| The sidebar's `Draft` — the generator's entry point | `/drafts` (whole router behind `requireWriteRole`) | a `viewer` |
+| Tags: Rename, merge, Remove | `PUT`/`DELETE /tags/:tag` | a `viewer` |
+| Recently deleted: Restore, and the entity-type picker that feeds it | `POST /entities/:id/rollback/:logId` | a `viewer` |
+| Import workspace | `POST /import` (`requireWorkspaceRole('owner')`) | anyone but the `owner` |
+
+Import is the one gated on `owner` rather than the write floor, through an `isOwner` computed beside
+`canWrite` that the Workspace rename, the workspace delete and the Collaborators controls share —
+permissive on an unknown role for the same reason, so an owner's controls paint on the first frame
+rather than a request later. **Export stays open to every role**: it is a read, and a viewer may
+take their copy. Each hidden group keeps a one-line reason in its place, the way the Workspace group
+already says "Only an owner can rename this workspace. Your role here is …" — a control that
+silently vanishes is a product that looks broken. What is *not* client-side is the server's codes and
+copy: a role the client guessed wrong about still costs a 403 and nothing more.
 
 The membership writes of [Collaborators](#collaborators) ask for `owner` too, and so do `PATCH /workspace` and
 `POST /import`. Three content routes deliberately have no write gate — `GET /export` (a read),

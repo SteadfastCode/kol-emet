@@ -176,3 +176,39 @@ describe('RecentlyDeleted', () => {
     expect(wrapper.text()).not.toContain('Nothing deleted in the last 30 days.');
   });
 });
+
+/**
+ * The role gate (KOL-162). The restore posts to the rollback route, which carries
+ * `requireWriteRole` on the route itself (`routes/changelog.js`), so for a viewer it is
+ * `403 NOT_WORKSPACE_EDITOR` — and until this item the group took no role at all. `GET /deleted` is
+ * a read, so what goes is Restore and the picker that only exists to feed one; the list stays.
+ *
+ * Falsification: drop either guard and the viewer case finds the control it still renders; default
+ * `canWrite` to false and the first case loses Restore.
+ */
+describe('RecentlyDeleted under the role gate', () => {
+  it('offers Restore by default, and to an editor or an owner', async () => {
+    for (const props of [{}, { canWrite: true }]) {
+      routes['GET /deleted'] = () => [200, [{ ...BRAKEMAN }]];
+      const wrapper = mount(RecentlyDeleted, { props });
+      await flushPromises();
+
+      expect(button(wrapper, 'Restore')).toBeTruthy();
+      wrapper.unmount();
+    }
+  });
+
+  it('offers a viewer no Restore and no picker, and still lists what went', async () => {
+    routes['GET /deleted'] = () => [200, [{ ...BRAKEMAN, snapshotCategoryMissing: true }, { ...CABOOSE }]];
+    const wrapper = mount(RecentlyDeleted, { props: { canWrite: false } });
+    await flushPromises();
+
+    expect(wrapper.findAll('button')).toHaveLength(0);
+    expect(wrapper.find('select').exists()).toBe(false);
+    expect(wrapper.findAll('.deleted-item').map((r) => r.get('.deleted-title').text()))
+      .toEqual(['The Brakeman', 'The Caboose']);
+    // The reason, where Restore was: a row that silently loses its button looks broken.
+    expect(wrapper.text()).toContain('read-only access');
+    expect(calls.map((c) => c.key)).toEqual(['GET /deleted']);
+  });
+});

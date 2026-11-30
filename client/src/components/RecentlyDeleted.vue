@@ -5,6 +5,12 @@
       It comes back at the same id, with its blocks, tags and open questions — but its links to
       other entities are not rebuilt, because the delete removed the relationship groups it was in.
     </p>
+    <!-- The reason, where Restore was (KOL-162). The list stays: `GET /deleted` is a read, and
+         knowing what went is worth having even when putting it back is someone else's to do. -->
+    <p v-if="!canWrite" class="deleted-note">
+      Putting one back is a write, and you have read-only access to this workspace — so this is the
+      list, and whoever invited you is the one to ask.
+    </p>
 
     <p v-if="loading" class="deleted-note">Loading…</p>
     <p v-else-if="loadError" class="deleted-error" role="alert">{{ loadError }}</p>
@@ -25,7 +31,7 @@
 
           <!-- Saved under an entity type the workspace no longer has, so the row
                asks which type to restore it under before the click. -->
-          <div v-if="entry.snapshotCategoryMissing" class="deleted-choice">
+          <div v-if="canWrite && entry.snapshotCategoryMissing" class="deleted-choice">
             <p class="deleted-stale">
               Saved under “{{ entry.category }}”, which is no longer an entity type here.
               Choose one to restore it under:
@@ -47,7 +53,7 @@
             >{{ busy === entry._id ? 'Restoring…' : 'Restore' }}</button>
           </div>
           <button
-            v-else
+            v-else-if="canWrite"
             type="button"
             class="mini"
             :disabled="busy === entry._id"
@@ -86,6 +92,11 @@ import { useEntityTypes } from '../composables/useEntityTypes.js';
  * Mounted only while Settings shows, so the list is fetched fresh on each open
  * and never on page load.
  *
+ * Gated on `canWrite` (KOL-162): the restore goes through the rollback route,
+ * which carries `requireWriteRole` on the route itself, so for a viewer it is
+ * a 403 — and the picker exists only to feed one, so it goes with it. The list
+ * and its reason line stay.
+ *
  * Tiered debug logging: set localStorage.DELETED_LOG_LEVEL to
  * off | light | normal | verbose (default light). The server logs its side on
  * its own CHANGELOG_LOG_LEVEL.
@@ -94,6 +105,15 @@ import { useEntityTypes } from '../composables/useEntityTypes.js';
  *   normal  — light, plus each list load and how many rows needed a choice
  *   verbose — normal, plus every row listed
  */
+
+/**
+ * The write gate, derived once in WikiLayout (KOL-150, KOL-162). Default true,
+ * so a caller that does not know the role shows Restore rather than hiding it;
+ * the server is the gate either way.
+ */
+defineProps({
+  canWrite: { type: Boolean, default: true },
+});
 
 const emit = defineEmits(['restored']);
 

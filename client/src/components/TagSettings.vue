@@ -1,14 +1,22 @@
 <template>
   <div class="tag-settings">
-    <p class="tag-note">
+    <p v-if="canWrite" class="tag-note">
       Renaming a tag changes it on every entity that carries it, and merges it into the new name
       when one already has both. Each change is recorded in that entity's history.
+    </p>
+    <!-- The reason, where the two controls were (KOL-162): a list that silently loses its Rename
+         and Remove is a product that looks broken. The list itself stays — the counts are read
+         off entities already on screen, and reading is what a viewer is for. -->
+    <p v-else class="tag-note">
+      Every tag in this workspace, and what carries it. Renaming or removing one rewrites every
+      entity that has it, and you have read-only access here — so this is the list, and whoever
+      invited you is the one to ask.
     </p>
 
     <p v-if="!tags.length" class="tag-note">No tags yet.</p>
     <ul v-else class="tag-list">
       <li v-for="t in tags" :key="t.name" class="tag-item">
-        <form v-if="renamingTag === t.name" class="tag-rename" @submit.prevent="rename(t)">
+        <form v-if="canWrite && renamingTag === t.name" class="tag-rename" @submit.prevent="rename(t)">
           <input
             v-model="renameTo"
             class="tag-input"
@@ -26,13 +34,13 @@
             <span class="tag-name">{{ t.name }}</span>
             <span class="tag-count">{{ t.count }} {{ t.count === 1 ? 'entity' : 'entities' }}</span>
           </div>
-          <div v-if="confirmingTag === t.name" class="tag-actions">
+          <div v-if="canWrite && confirmingTag === t.name" class="tag-actions">
             <button type="button" class="mini danger" :disabled="!!busy" @click="remove(t)">
               {{ busy === t.name ? 'Removing…' : 'Remove' }}
             </button>
             <button type="button" class="mini" :disabled="!!busy" @click="reset">Keep</button>
           </div>
-          <div v-else class="tag-actions">
+          <div v-else-if="canWrite" class="tag-actions">
             <button type="button" class="mini" :disabled="!!busy" @click="startRename(t)">Rename</button>
             <button type="button" class="mini" :disabled="!!busy" @click="startRemove(t)">Remove</button>
           </div>
@@ -57,6 +65,11 @@ import { renameTag, removeTag } from '../api/tags.js';
  * list is loaded before Settings can be opened. After a change the parent
  * refetches (`changed`), which is what moves the counts.
  *
+ * Gated on `canWrite` (KOL-162): a viewer gets the list, the counts and a
+ * sentence saying why, and no control at all — `/tags` is mounted behind
+ * `requireWriteRole`, so both the rename (`PUT /tags/:tag`) and the removal
+ * (`DELETE /tags/:tag`) are a 403 for them.
+ *
  * Tiered debug logging: set localStorage.TAG_LOG_LEVEL to
  * off | light | normal | verbose (default light). The server logs the same
  * operations on its own TAG_LOG_LEVEL.
@@ -69,6 +82,12 @@ import { renameTag, removeTag } from '../api/tags.js';
 const props = defineProps({
   /** The workspace's entities, as `useEntities` holds them. */
   entities: { type: Array, default: () => [] },
+  /**
+   * The write gate, derived once in WikiLayout (KOL-150, KOL-162). Default
+   * true, so a caller that does not know the role shows the controls rather
+   * than hiding them; the server is the gate either way.
+   */
+  canWrite: { type: Boolean, default: true },
 });
 
 const emit = defineEmits(['changed']);
