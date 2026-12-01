@@ -843,3 +843,4 @@
 {"event":"note","text":"resupply: unparked KOL-164 (was not-before 2026-12-02) so the next fire files new proposals","source":"auto","command":"auto.resupply","item":"KOL-164","atUtc":"2026-11-30T20:53:09.518Z"}
 {"event":"claim","runId":"2026-11-30T21:20:43.285Z","item":"KOL-164","model":"claude-opus-5","effort":"xhigh","attempt":1,"atUtc":"2026-11-30T21:21:50.291Z"}
 {"event":"complete","runId":"2026-11-30T21:20:43.285Z","item":"KOL-164","mergeSha":"eb1ec24b931d1115ea831fdf147f2384519a8d27","durationMin":11,"costUsd":null,"model":"claude-opus-5","effort":"xhigh","atUtc":"2026-11-30T21:33:06.582Z"}
+{"event":"ack","items":["KOL-158"],"by":"routine","source":"auto","atUtc":"2026-12-01T02:52:21.839Z"}
