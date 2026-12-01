@@ -69,7 +69,7 @@ registration, or removes a feature.
 
 ## Proposed
 
-- [ ] **(KOL-175) A row's entity button is suppressed only for changeType === 'deleted' rows, but a created/updated…**
+- [x] **(KOL-175) A row's entity button is suppressed only for changeType === 'deleted' rows, but a created/updated…**
   Found by the grader of KOL-163 (medium, client/src/components/ActivityFeed.vue:20). A row's
   entity button is suppressed only for `changeType === 'deleted'` rows, but a `created`/`updated`
   row for an entity that was deleted *later* in the same 30-day trail is still clickable — and

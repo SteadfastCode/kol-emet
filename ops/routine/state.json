@@ -65,10 +65,10 @@
     "KOL-175": {
       "order": 4,
       "title": "A row's entity button is suppressed only for changeType === 'deleted' rows, but a created/updated…",
-      "status": "pending",
-      "attempts": 0,
+      "status": "claimed",
+      "attempts": 1,
       "cluster": null,
-      "branch": null,
+      "branch": "routine/item/KOL-175",
       "dependsOn": [],
       "needsHuman": false,
       "proposed": false,
@@ -76,8 +76,8 @@
       "distribute": null,
       "coldReview": false,
       "notBefore": null,
-      "claimedAtUtc": null,
-      "runId": null,
+      "claimedAtUtc": "2026-12-01T08:49:06.152Z",
+      "runId": "2026-12-01T08:48:43.582Z",
       "lastFail": null
     },
     "KOL-014": {
