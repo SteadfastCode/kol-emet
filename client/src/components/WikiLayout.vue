@@ -22,7 +22,7 @@
         @clear-tag="clearTag"
         @reset-filters="resetFilters"
         @retry-load="loadEntities('Sidebar → retry after a failed load')"
-        @select="openEntry"
+        @select="(id, title) => openEntry(id, title, 'a card in the sidebar')"
         @new-entry="openEditor"
         @logout="$emit('logout')"
         @settings="openSettings"
@@ -75,8 +75,24 @@
             @set-tag="setTag"
             @saved="onEntityUpdated"
             @deleted="onEntityDeleted"
-            @refresh="selectEntity(activePanelId)"
+            @refresh="selectEntity(activePanelId, 'the detail panel’s refresh')"
           />
+          <!-- The entity did not load (KOL-175). Before this, a failed open left the
+               panel on "Loading…" for ever at best, and at worst showed the entity that
+               was on screen before under this panel's title — an Activity row for an
+               entity deleted later in the trail is exactly that click. The panel says
+               which it was and offers the two things that can follow. -->
+          <div v-else-if="detailError" class="panel-failed">
+            <p class="panel-failed-title">This entity did not open</p>
+            <p class="panel-failed-body">{{ detailError.message }}</p>
+            <div class="panel-failed-actions">
+              <button
+                class="panel-failed-btn"
+                @click="selectEntity(activePanelId, 'the detail panel’s retry after a failed open')"
+              >Try again</button>
+              <button class="panel-failed-btn" @click="closePanel(activePanelId)">Close</button>
+            </div>
+          </div>
           <div v-else class="panel-loading">Loading…</div>
         </div>
       </div>
@@ -663,7 +679,7 @@ const EDITOR_ID = '__new_entity__';
 const emit = defineEmits(['logout', 'account-deleted']);
 
 const {
-  entities, selectedEntity, sidebarLoading, detailLoading, loadError,
+  entities, selectedEntity, sidebarLoading, detailLoading, loadError, detailError,
   loadEntities, selectEntity, addEntity, editEntity, removeEntity,
 } = useEntities();
 
@@ -762,7 +778,7 @@ function closeSettings() {
  */
 function onActivityOpen(entityId, title) {
   closeSettings();
-  openEntry(entityId, title);
+  openEntry(entityId, title, 'a row in Settings → Activity');
 }
 
 /**
@@ -1581,7 +1597,7 @@ function onChatClose() {
 
 function onGraphOpenEntry(id, title) {
   graphOpen.value = false;
-  openEntry(id, title);
+  openEntry(id, title, 'a node in the graph overlay');
 }
 
 /**
@@ -1591,7 +1607,7 @@ function onGraphOpenEntry(id, title) {
  */
 function onQuestionOpenEntry(id, title) {
   questionsOpen.value = false;
-  openEntry(id, title);
+  openEntry(id, title, 'a row in the open-questions overlay');
 }
 
 const activePanel = computed(() =>
@@ -1611,7 +1627,19 @@ onMounted(() => {
   loadRole('WikiLayout mount');
 });
 
-function openEntry(id, title) {
+/**
+ * A panel for an entity, by id.
+ *
+ * `title` is the caller's copy of the name — a sidebar card's, an Activity
+ * row's, a toast's — and it is what the chrome shows while the entity itself is
+ * in flight. It can be stale, and the entity can be *gone*: `selectEntity`
+ * records a failed open rather than rejecting into nothing, so the panel says
+ * the entity did not open instead of keeping whatever was on screen before
+ * under this title (KOL-175).
+ *
+ * @param {string} source names where the open came from, for the select's log
+ */
+function openEntry(id, title, source = 'a card, link or toast') {
   const existing = panels.value.find(p => p.id === id);
   if (!existing) {
     panels.value.push({ id, title, mode: 'entity' });
@@ -1621,7 +1649,7 @@ function openEntry(id, title) {
   activePanelId.value = id;
   mobileTab.value = 'detail';
   startNavigation(id, title);
-  selectEntity(id);
+  selectEntity(id, source);
 }
 
 function openSnapshot(snapshot) {
@@ -1659,10 +1687,14 @@ function minimizePanel() {
 
 function closePanel(id) {
   panels.value = panels.value.filter(p => p.id !== id);
+  // A failed open belongs to the panel it failed in (KOL-175): closing that
+  // panel is the reader dismissing it, and leaving it set would put the message
+  // under the next panel that has nothing else to render.
+  if (detailError.value?.id === id) detailError.value = null;
   if (activePanelId.value === id) {
     activePanelId.value = panels.value.at(-1)?.id ?? null;
     if (activePanelId.value && activePanel.value?.mode === 'entity') {
-      selectEntity(activePanelId.value);
+      selectEntity(activePanelId.value, 'the panel underneath, after the one above it was closed');
     } else if (!activePanelId.value) {
       mobileTab.value = 'list';
     }
@@ -1672,21 +1704,21 @@ function closePanel(id) {
 function restorePanel(id) {
   activePanelId.value = id;
   const panel = panels.value.find(p => p.id === id);
-  if (panel?.mode === 'entity') selectEntity(id);
+  if (panel?.mode === 'entity') selectEntity(id, 'a minimized panel restored from the taskbar');
 }
 
 function followLink(id, title) {
   pushCrumb(id, title);
   const panel = panels.value.find(p => p.id === activePanelId.value);
   if (panel) panel.title = title;
-  selectEntity(id);
+  selectEntity(id, 'a link followed inside the detail panel');
 }
 
 function onCrumbClick(index) {
   const crumb = navigateToIndex(index);
   const panel = panels.value.find(p => p.id === activePanelId.value);
   if (panel) panel.title = crumb.title;
-  selectEntity(crumb.id);
+  selectEntity(crumb.id, 'a breadcrumb in the detail panel');
 }
 
 /**
@@ -1714,7 +1746,7 @@ async function onEntitySaved(data) {
   }
   writeLog('normal', `created ${entity._id} "${entity.title}" (source: the editor’s Save)`);
   closePanel(EDITOR_ID);
-  openEntry(entity._id, entity.title);
+  openEntry(entity._id, entity.title, 'the editor’s Save, which just created it');
 }
 
 /**
@@ -1860,7 +1892,7 @@ function questionTouchesPanel({ question, questionId, entry_ids }) {
 function refreshQuestions(payload, message) {
   if (!questionTouchesPanel(payload)) return;
   const shown = selectedEntity.value;
-  selectEntity(shown._id);
+  selectEntity(shown._id, 'a question:* frame touching the open panel');
   addToast({
     actorLabel:  'Open questions',
     actorType:   'system',
@@ -1912,7 +1944,7 @@ function refreshRelationships(payload, frame, message) {
 
   if (!groupTouchesPanel(payload)) return;
   const shown = selectedEntity.value;
-  selectEntity(shown._id);
+  selectEntity(shown._id, `a ${frame} frame touching the open panel`);
   addToast({
     actorLabel:  'Relationships',
     actorType:   'system',
@@ -2113,7 +2145,9 @@ useEvents({
 
 provide('entities', entities);
 provide('followLink', followLink);
-provide('openEntry', openEntry);
+// The toast's entity link (ToastNotification.vue). Wrapped rather than handed
+// over bare, so the select it starts names where it came from in the log.
+provide('openEntry', (id, title) => openEntry(id, title, 'the entity link on a live-sync toast'));
 provide('openSnapshot', openSnapshot);
 </script>
 
@@ -2202,6 +2236,28 @@ provide('openSnapshot', openSnapshot);
   color: #444;
   font-size: 13px;
 }
+
+.panel-failed {
+  padding: 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+.panel-failed-title { margin: 0; font-size: 15px; color: #ccc; }
+.panel-failed-body { margin: 0; font-size: 13px; color: #888; line-height: 1.5; }
+.panel-failed-actions { display: flex; gap: 8px; margin-top: 4px; }
+.panel-failed-btn {
+  padding: 6px 10px;
+  background: none;
+  border: 1px solid #2a2a2a;
+  border-radius: 6px;
+  color: #aaa;
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.panel-failed-btn:hover { background: #1a1a1a; }
 
 /* Panel slide transition */
 .panel-enter-active,

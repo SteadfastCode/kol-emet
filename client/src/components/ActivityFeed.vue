@@ -14,15 +14,17 @@
         <li v-for="entry in entries" :key="entry._id" class="activity-item">
           <div class="activity-line">
             <span class="activity-what">{{ changeSummary(entry) }}</span>
-            <!-- A `deleted` row names the entity as text: there is nothing to open, and
-                 putting it back is the Recently deleted group directly below. -->
+            <!-- A row for an entity that is not there any more names it as text: there is
+                 nothing to open, and putting it back is the Recently deleted group directly
+                 below. A `deleted` row is the obvious one; a `created` or `updated` row for
+                 an entity deleted *later* in the trail is the same dead end (KOL-175). -->
             <button
-              v-if="entry.changeType !== 'deleted'"
+              v-if="!isGone(entry)"
               type="button"
               class="activity-entity"
               @click="open(entry)"
             >{{ entry.entityTitle }}</button>
-            <span v-else class="activity-entity-gone">{{ entry.entityTitle }}</span>
+            <span v-else class="activity-entity-gone" :title="goneReason(entry)">{{ entry.entityTitle }}</span>
           </div>
           <span class="activity-meta">
             {{ entry.actorLabel }}<span v-if="entry.actorType !== 'user'" class="activity-actor-type">{{ entry.actorType }}</span>
@@ -49,7 +51,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue';
+import { computed, ref, onMounted } from 'vue';
 import { getActivity, ACTIVITY_HORIZON_DAYS } from '../api/activity.js';
 
 /**
@@ -66,9 +68,10 @@ import { getActivity, ACTIVITY_HORIZON_DAYS } from '../api/activity.js';
  *
  * `GET /activity` is the read, and this is the panel: a page of rows naming the
  * actor, what moved, the entity and when, with `Load older changes` walking the
- * server's `nextAfter` cursor. A row opens its entity, except a `deleted` one —
- * there is nothing to open, and putting it back is the Recently deleted group
- * directly below.
+ * server's `nextAfter` cursor. A row opens its entity, unless the trail says
+ * that entity is gone — there is nothing to open, and putting it back is the
+ * Recently deleted group directly below. See `goneEntityIds`: a `deleted` row
+ * is not the only row of a deleted entity.
  *
  * **No role gate.** It is a read, and reading is what a viewer is for — the
  * route carries nothing beyond `requireAuth` + `resolveWorkspace` for the same
@@ -90,7 +93,8 @@ import { getActivity, ACTIVITY_HORIZON_DAYS } from '../api/activity.js';
  * off | light | normal | verbose (default light). The server logs its side on
  * CHANGELOG_LOG_LEVEL.
  *   light   — every page requested and what came back, naming the cursor it was
- *             asked for and where that cursor came from, plus a failed load
+ *             asked for and where that cursor came from, plus a failed load,
+ *             plus the rows a page left unopenable and which delete said so
  *   normal  — light, plus each row opened and the entity it opened
  *   verbose — normal, plus every row listed with its actor and change type
  */
@@ -153,11 +157,78 @@ function changeSummary(entry) {
   return parts.length ? `Changed ${parts.join(', ')}` : 'Changed';
 }
 
+/**
+ * The entities the loaded trail says are **not there any more** (KOL-175), as
+ * the ids of their rows.
+ *
+ * A `deleted` row was the only row this panel treated as a dead end, and it is
+ * not the only row a deleted entity has: the delete that removed "Signal Box"
+ * sits above the `created` row that made it and every `updated` row between,
+ * and those rows stayed clickable. Opening one pushed a panel titled for an
+ * entity the server answers 404 for — which used to leave the previous entity's
+ * content under that title with nothing to say so (see `selectEntity` in
+ * composables/useEntities.js, which now reports it either way).
+ *
+ * The rule is the *newest* loaded row per entity, not whether a delete exists:
+ * a restore recreates the entity at its original id and records a `created` row
+ * (POST /entities/:id/rollback/:logId), so an entity deleted and put back is
+ * live, and its rows — the delete included — belong to something openable
+ * again. A `deleted` row still offers nothing to open even then: putting it
+ * back is Recently deleted's job, and the restore case is the one where that
+ * has already happened.
+ *
+ * It needs no second request and has no page-boundary hole. The feed holds a
+ * newest-first *prefix* of the trail, so if any row of an entity is loaded its
+ * newest row is loaded too — a delete can only ever be above the rows it kills,
+ * never on a page that has not been asked for. What it cannot see is a delete
+ * made after this page was served; the panel does not live-update on purpose,
+ * and that click is the one `detailError` catches.
+ */
+const goneEntityIds = computed(() => {
+  const newestType = new Map();
+  for (const row of entries.value) {
+    const id = String(row.entityId);
+    if (!newestType.has(id)) newestType.set(id, row.changeType);
+  }
+  const gone = new Set();
+  for (const [id, changeType] of newestType) if (changeType === 'deleted') gone.add(id);
+  return gone;
+});
+
+/** Whether this row's entity can be opened at all. */
+function isGone(entry) {
+  return entry.changeType === 'deleted' || goneEntityIds.value.has(String(entry.entityId));
+}
+
+/**
+ * Why a row names its entity as text. A `deleted` row says it in its own
+ * summary ("Deleted"), so the hint is for the other kind — a row whose entity
+ * was alive when the change was made and is not now.
+ */
+function goneReason(entry) {
+  return entry.changeType === 'deleted'
+    ? null
+    : 'This entity has been deleted since this change, so there is nothing to open.';
+}
+
 function readPage(body) {
   const page = body ?? {};
   if (typeof page.horizonDays === 'number') horizonDays.value = page.horizonDays;
   nextAfter.value = page.nextAfter ?? null;
   return Array.isArray(page.items) ? page.items : [];
+}
+
+/**
+ * The rows the page just landed left unopenable, and which delete decided it —
+ * a row that looks like every other row and does nothing when pressed is worth
+ * a line naming the reason rather than the symptom.
+ */
+function logGone(source) {
+  const gone = goneEntityIds.value;
+  if (!gone.size) return;
+  const suppressed = entries.value.filter(row => row.changeType !== 'deleted' && gone.has(String(row.entityId)));
+  if (!suppressed.length) return;
+  log('light', `${suppressed.length} row(s) are not openable (source: ${source}; the newest loaded row of ${[...gone].join(', ')} is a delete, so the entity is gone)`);
 }
 
 function logRows(rows) {
@@ -174,6 +245,7 @@ async function load() {
     loadError.value = '';
     pageError.value = '';
     log('light', `${rows.length} change(s) on the first page, next ${nextAfter.value ?? '(none)'} (source: GET /activity on Settings open, no cursor)`);
+    logGone('the first page, GET /activity on Settings open');
     logRows(rows);
   } catch (err) {
     log('light', `loading the activity feed failed: ${err.status ?? ''} ${err.message} (source: GET /activity on Settings open)`);
@@ -194,6 +266,7 @@ async function loadMore() {
     // page cannot contain a row an earlier one served.
     entries.value = [...entries.value, ...rows];
     log('light', `${rows.length} older change(s), next ${nextAfter.value ?? '(none)'} (source: Load older changes, after ${cursor} — the previous page's nextAfter)`);
+    logGone(`Load older changes, after ${cursor}`);
     logRows(rows);
   } catch (err) {
     log('light', `loading older changes failed: ${err.status ?? ''} ${err.message} (source: Load older changes, after ${cursor})`);

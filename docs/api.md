@@ -560,9 +560,12 @@ mid-walk belongs to the next walk, not this one.
 It is a **GET**, so it carries nothing beyond the `/` mount's `requireAuth` + `resolveWorkspace`:
 **every role reads it**, including a `viewer`, because reading is what a viewer is for. The
 "Activity" group in Settings (`client/src/components/ActivityFeed.vue`) is this list plus
-`Load older changes`; a row opens its entity, except a `deleted` one, which has nothing to open and
-sits one group above the Recently deleted list that puts it back. The reasoning is the KOL-163
-Decision Log entry in `kol_emet_spec.md`.
+`Load older changes`; a row opens its entity, unless the loaded trail says that entity is gone —
+the *newest* row per entity decides, so the `created` and `updated` rows of a deleted entity open
+nothing either, while an entity deleted and restored (which records a newer `created`) is openable
+again. A `deleted` row never opens one: there is nothing to open, and it sits one group above the
+Recently deleted list that puts it back. The reasoning is the KOL-163 and KOL-175 Decision Log
+entries in `kol_emet_spec.md`.
 
 ## Auth
 

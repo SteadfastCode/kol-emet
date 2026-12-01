@@ -16,8 +16,11 @@
  *   between "an agent changed this" and "this agent run, which somebody approved, changed this",
  *   and it is the product's whole positioning.
  *
- *   A row opens its entity — except a `deleted` one, which has nothing to open and sits one group
- *   above the Recently deleted list that does put it back.
+ *   A row opens its entity — unless the trail says that entity is gone, which a `deleted` row is
+ *   not the only sign of: the `created` and `updated` rows of a deleted entity are the same dead
+ *   end, and used to be buttons (KOL-175). The rule is the newest loaded row per entity, so an
+ *   entity deleted and restored is openable again, and the `deleted` row stays text either way —
+ *   it sits one group above the Recently deleted list that does put it back.
  *
  *   `Load older changes` sends the previous page's `nextAfter` verbatim and appends, so nothing is
  *   served twice across the boundary and the cursor cannot be re-sent once it is spent.
@@ -48,6 +51,24 @@ const SIGNAL_DELETE = {
   changeType: 'deleted', actorLabel: 'owner@example.test', actorType: 'user',
   changes: { fieldsChanged: [], blocksAdded: [], blocksUpdated: [], blocksDeleted: [] },
   createdAt: '2026-11-26T08:00:00.000Z',
+};
+/**
+ * The rows the delete above kills (KOL-175). The trail keeps every change an entity ever had,
+ * so the entity `SIGNAL_DELETE` removed also has the `created` row that made it — and that row
+ * named a live entity when it was written and names a 404 now.
+ */
+const SIGNAL_CREATE = {
+  _id: 'log-signal-create', entityId: 'ent-signal', entityTitle: 'Signal Box',
+  changeType: 'created', actorLabel: 'owner@example.test', actorType: 'user',
+  changes: { fieldsChanged: [], blocksAdded: [], blocksUpdated: [], blocksDeleted: [] },
+  createdAt: '2026-11-20T08:00:00.000Z',
+};
+/** A restore recreates the entity at its original id and records this, newer than the delete. */
+const SIGNAL_RESTORED = {
+  _id: 'log-signal-restore', entityId: 'ent-signal', entityTitle: 'Signal Box',
+  changeType: 'created', actorLabel: 'owner@example.test', actorType: 'user',
+  changes: { fieldsChanged: [], blocksAdded: [], blocksUpdated: [], blocksDeleted: [] },
+  createdAt: '2026-11-29T08:00:00.000Z',
 };
 const STOKER_GENERATED = {
   _id: 'log-stoker', entityId: 'ent-stoker', entityTitle: 'The Night Stoker',
@@ -156,6 +177,65 @@ describe('ActivityFeed', () => {
     expect(row.get('.activity-entity-gone').text()).toBe('Signal Box');
     expect(row.find('.activity-entity').exists()).toBe(false);
     expect(wrapper.emitted('open')).toBeUndefined();
+  });
+
+  it('does not offer to open an entity a later change deleted, whichever row names it', async () => {
+    // The bug KOL-175 names: only the `deleted` row was a dead end, so the `created` row of the
+    // same entity stayed a button — and pressing it opened a panel titled "Signal Box" over
+    // whatever entity was on screen before, because the 404 went nowhere.
+    const wrapper = await mountFeed([BOILER_UPDATE, SIGNAL_DELETE, SIGNAL_CREATE]);
+
+    expect(titles(wrapper)).toEqual(['Boiler Room', 'Signal Box', 'Signal Box']);
+    // Both Signal Box rows are text; the entity that is still there is still a button.
+    expect(wrapper.findAll('.activity-entity').map((b) => b.text())).toEqual(['Boiler Room']);
+    const created = wrapper.findAll('.activity-item')[2];
+    expect(created.get('.activity-what').text()).toBe('Created');
+    expect(created.get('.activity-entity-gone').attributes('title')).toMatch(/deleted since this change/i);
+  });
+
+  it('a delete read on an earlier page settles the rows a later page brings', async () => {
+    // The feed is a newest-first prefix of the trail, so a delete is always *above* the rows it
+    // kills: the page that carries them cannot arrive without it. Nothing is refetched to know it.
+    const wrapper = await mountFeed([SIGNAL_DELETE], { nextAfter: 'log-signal' });
+    routes['GET /activity?limit=50&after=log-signal'] = () =>
+      [200, { items: [SIGNAL_CREATE], nextAfter: null, horizonDays: 30 }];
+
+    await button(wrapper, 'Load older changes').trigger('click');
+    await flushPromises();
+
+    expect(titles(wrapper)).toEqual(['Signal Box', 'Signal Box']);
+    expect(wrapper.findAll('.activity-entity')).toHaveLength(0);
+    expect(wrapper.emitted('open')).toBeUndefined();
+  });
+
+  it('opens an entity that was deleted and put back, because the newest row says it is there', async () => {
+    // A restore recreates the entity at its original id (POST /entities/:id/rollback/:logId), so
+    // the delete in the middle of the trail is not the last word on whether there is anything to
+    // open. The `deleted` row itself still offers nothing: Recently deleted is what put it back.
+    const wrapper = await mountFeed([SIGNAL_RESTORED, SIGNAL_DELETE, SIGNAL_CREATE]);
+
+    expect(wrapper.findAll('.activity-entity')).toHaveLength(2);
+    const [restored, deleted, created] = wrapper.findAll('.activity-item');
+    expect(deleted.find('.activity-entity').exists()).toBe(false);
+    expect(restored.get('.activity-entity').text()).toBe('Signal Box');
+    expect(created.get('.activity-entity').text()).toBe('Signal Box');
+
+    await restored.get('.activity-entity').trigger('click');
+    expect(wrapper.emitted('open')).toEqual([['ent-signal', 'Signal Box']]);
+  });
+
+  it('says at the light tier which delete left rows unopenable', async () => {
+    localStorage.setItem('ACTIVITY_LOG_LEVEL', 'light');
+    const spy = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await mountFeed([SIGNAL_DELETE, SIGNAL_CREATE]);
+
+    const lines = spy.mock.calls.map((c) => c.join(' '));
+    expect(lines.some((l) => l.includes('[activity:light]')
+      && l.includes('1 row(s) are not openable')
+      && l.includes('ent-signal')
+      && l.includes('the first page'))).toBe(true);
+    spy.mockRestore();
   });
 
   it('loads older changes on the cursor the page came with, appending and repeating nothing', async () => {
