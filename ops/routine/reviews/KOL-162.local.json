@@ -1,0 +1,128 @@
+{
+  "item": "KOL-162",
+  "repo": "kol-emet",
+  "mergeSha": "0d271cdf0935502b4af17e3039279f07d2d3bed9",
+  "completedAtUtc": "2026-11-30T18:22:13.552Z",
+  "completeRunId": "2026-11-30T17:39:43.124Z",
+  "reviewRunId": "2026-12-01T08:00:24.862Z",
+  "reviewedAtUtc": "2026-12-01T08:09:40.145Z",
+  "model": "qwen2.5-coder:14b",
+  "promptVersion": "v6",
+  "diffBytes": 42071,
+  "contextFiles": 9,
+  "excluded": [],
+  "chunks": [
+    {
+      "files": [
+        "client/src/components/EntitySidebar.test.js",
+        "client/src/components/EntitySidebar.vue",
+        "client/src/components/RecentlyDeleted.test.js",
+        "client/src/components/RecentlyDeleted.vue",
+        "client/src/components/TagSettings.test.js"
+      ],
+      "part": null,
+      "bytes": 11935,
+      "contextBytes": 0,
+      "promptTokens": 4509,
+      "completionTokens": 91,
+      "latencyMs": 17720,
+      "findings": 0,
+      "needs": 2,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "client/src/components/TagSettings.vue",
+        "client/src/components/WikiLayout.test.js"
+      ],
+      "part": null,
+      "bytes": 9719,
+      "contextBytes": 0,
+      "promptTokens": 3879,
+      "completionTokens": 73,
+      "latencyMs": 12041,
+      "findings": 0,
+      "needs": 1,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "client/src/components/WikiLayout.vue"
+      ],
+      "part": null,
+      "bytes": 9206,
+      "contextBytes": 0,
+      "promptTokens": 3475,
+      "completionTokens": 69,
+      "latencyMs": 10437,
+      "findings": 0,
+      "needs": 1,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "docs/api.md",
+        "kol_emet_spec.md"
+      ],
+      "part": null,
+      "bytes": 11211,
+      "contextBytes": 0,
+      "promptTokens": 4095,
+      "completionTokens": 91,
+      "latencyMs": 13376,
+      "findings": 0,
+      "needs": 2,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    }
+  ],
+  "findings": [],
+  "triage": {
+    "auth": {
+      "touched": true,
+      "evidence": "client/src/components/EntitySidebar.vue:36"
+    },
+    "secrets": {
+      "touched": false,
+      "evidence": null
+    },
+    "money": {
+      "touched": false,
+      "evidence": null
+    },
+    "destructive": {
+      "touched": true,
+      "evidence": "client/src/components/WikiLayout.vue:248"
+    },
+    "externalApi": {
+      "touched": false,
+      "evidence": null
+    },
+    "release": {
+      "touched": false,
+      "evidence": null
+    }
+  },
+  "summary": "No real defects found in the provided diff. However, additional context is needed to verify the server-side role checks. · No real defects found in the provided diff. However, additional context is needed to fully verify the implementation of `getWorkspace`. · No real defects found. However, the symbol `isRole` is used but not defined in the provided diff. · No real defects found in the provided diff. The changes seem to align with the description and address the issues mentioned.",
+  "errors": [],
+  "usage": {
+    "promptTokens": 31392,
+    "completionTokens": 885
+  },
+  "latencyMs": 118077
+}

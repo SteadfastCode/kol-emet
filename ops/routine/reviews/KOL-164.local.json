@@ -1,0 +1,116 @@
+{
+  "item": "KOL-164",
+  "repo": "kol-emet",
+  "mergeSha": "eb1ec24b931d1115ea831fdf147f2384519a8d27",
+  "completedAtUtc": "2026-11-30T21:33:06.582Z",
+  "completeRunId": "2026-11-30T21:20:43.285Z",
+  "reviewRunId": "2026-12-01T08:00:24.862Z",
+  "reviewedAtUtc": "2026-12-01T08:15:35.311Z",
+  "model": "qwen2.5-coder:14b",
+  "promptVersion": "v6",
+  "diffBytes": 24446,
+  "contextFiles": 0,
+  "excluded": [],
+  "chunks": [
+    {
+      "files": [
+        "FEATURES.md"
+      ],
+      "part": {
+        "index": 1,
+        "total": 3,
+        "oversized": false
+      },
+      "bytes": 1890,
+      "contextBytes": 0,
+      "promptTokens": 1382,
+      "completionTokens": 67,
+      "latencyMs": 6985,
+      "findings": 0,
+      "needs": 1,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "FEATURES.md"
+      ],
+      "part": {
+        "index": 2,
+        "total": 3,
+        "oversized": false
+      },
+      "bytes": 13893,
+      "contextBytes": 0,
+      "promptTokens": 4803,
+      "completionTokens": 161,
+      "latencyMs": 20151,
+      "findings": 0,
+      "needs": 4,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "FEATURES.md"
+      ],
+      "part": {
+        "index": 3,
+        "total": 3,
+        "oversized": false
+      },
+      "bytes": 8928,
+      "contextBytes": 0,
+      "promptTokens": 3285,
+      "completionTokens": 118,
+      "latencyMs": 15337,
+      "findings": 0,
+      "needs": 3,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    }
+  ],
+  "findings": [],
+  "triage": {
+    "auth": {
+      "touched": false,
+      "evidence": null
+    },
+    "secrets": {
+      "touched": false,
+      "evidence": null
+    },
+    "money": {
+      "touched": false,
+      "evidence": null
+    },
+    "destructive": {
+      "touched": false,
+      "evidence": null
+    },
+    "externalApi": {
+      "touched": false,
+      "evidence": null
+    },
+    "release": {
+      "touched": false,
+      "evidence": null
+    }
+  },
+  "summary": "The diff adds a new workqueue item to FEATURES.md, but the `<orchestrator>` placeholder needs to be resolved. · The diff introduces new features and bug fixes, but requires additional information to verify the implementation of `defineEmits` in several components. · The diff introduces new features and updates existing ones, but there are no apparent defects based on the provided information.",
+  "errors": [],
+  "usage": {
+    "promptTokens": 18547,
+    "completionTokens": 724
+  },
+  "latencyMs": 85279
+}

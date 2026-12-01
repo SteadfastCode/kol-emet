@@ -1,0 +1,227 @@
+{
+  "item": "KOL-163",
+  "repo": "kol-emet",
+  "mergeSha": "b7cf91cf307c32dae0bc3e9429fddaf74ac362ac",
+  "completedAtUtc": "2026-11-30T20:40:24.751Z",
+  "completeRunId": "2026-11-30T20:25:33.137Z",
+  "reviewRunId": "2026-12-01T08:00:24.862Z",
+  "reviewedAtUtc": "2026-12-01T08:14:09.969Z",
+  "model": "qwen2.5-coder:14b",
+  "promptVersion": "v6",
+  "diffBytes": 88184,
+  "contextFiles": 9,
+  "excluded": [],
+  "chunks": [
+    {
+      "files": [
+        "client/src/api/activity.js"
+      ],
+      "part": null,
+      "bytes": 2862,
+      "contextBytes": 0,
+      "promptTokens": 2150,
+      "completionTokens": 109,
+      "latencyMs": 11325,
+      "findings": 0,
+      "needs": 2,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "client/src/components/ActivityFeed.test.js"
+      ],
+      "part": null,
+      "bytes": 11957,
+      "contextBytes": 0,
+      "promptTokens": 4658,
+      "completionTokens": 57,
+      "latencyMs": 13163,
+      "findings": 0,
+      "needs": 1,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "client/src/components/ActivityFeed.vue"
+      ],
+      "part": null,
+      "bytes": 11446,
+      "contextBytes": 0,
+      "promptTokens": 4570,
+      "completionTokens": 92,
+      "latencyMs": 15084,
+      "findings": 0,
+      "needs": 2,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "client/src/components/WikiLayout.test.js",
+        "client/src/components/WikiLayout.vue",
+        "docs/api.md"
+      ],
+      "part": null,
+      "bytes": 11624,
+      "contextBytes": 0,
+      "promptTokens": 4366,
+      "completionTokens": 72,
+      "latencyMs": 13464,
+      "findings": 0,
+      "needs": 1,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "docs/data-model.md",
+        "kol_emet_spec.md"
+      ],
+      "part": null,
+      "bytes": 9999,
+      "contextBytes": 1966,
+      "promptTokens": 4353,
+      "completionTokens": 78,
+      "latencyMs": 13756,
+      "findings": 0,
+      "needs": 2,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "server/src/routes/changelog.js"
+      ],
+      "part": null,
+      "bytes": 9957,
+      "contextBytes": 0,
+      "promptTokens": 4042,
+      "completionTokens": 88,
+      "latencyMs": 13102,
+      "findings": 0,
+      "needs": 1,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "server/tests/http/activity.test.js"
+      ],
+      "part": {
+        "index": 1,
+        "total": 3,
+        "oversized": false
+      },
+      "bytes": 12010,
+      "contextBytes": 0,
+      "promptTokens": 4526,
+      "completionTokens": 78,
+      "latencyMs": 14227,
+      "findings": 0,
+      "needs": 1,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "server/tests/http/activity.test.js"
+      ],
+      "part": {
+        "index": 2,
+        "total": 3,
+        "oversized": false
+      },
+      "bytes": 11977,
+      "contextBytes": 0,
+      "promptTokens": 4588,
+      "completionTokens": 162,
+      "latencyMs": 18745,
+      "findings": 0,
+      "needs": 5,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "server/tests/http/activity.test.js"
+      ],
+      "part": {
+        "index": 3,
+        "total": 3,
+        "oversized": false
+      },
+      "bytes": 6758,
+      "contextBytes": 0,
+      "promptTokens": 3119,
+      "completionTokens": 254,
+      "latencyMs": 18281,
+      "findings": 0,
+      "needs": 8,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    }
+  ],
+  "findings": [],
+  "triage": {
+    "auth": {
+      "touched": true,
+      "evidence": "client/src/api/activity.js:14"
+    },
+    "secrets": {
+      "touched": false,
+      "evidence": null
+    },
+    "money": {
+      "touched": false,
+      "evidence": null
+    },
+    "destructive": {
+      "touched": false,
+      "evidence": null
+    },
+    "externalApi": {
+      "touched": false,
+      "evidence": null
+    },
+    "release": {
+      "touched": false,
+      "evidence": null
+    }
+  },
+  "summary": "The diff introduces a new API endpoint for fetching workspace activity. The code looks well-structured and follows the described requirements. However, to fully verify the implementation, additional context from other files is needed. · No real defects found in the provided diff. · No real defects found in the provided diff. However, additional information is needed to fully verify the implementation. · No real defects found in the provided diff. However, additional context is needed to fully understand the implementation of `selectEntity`. · No real defects found in the provided diff. · No real defects found. The change introduces a new endpoint `GET /activity` to provide workspace-wide activity history, but it relies on the definition of `ChangeLog` which is not included in the diff. · No real defects found. However, additional information is needed to verify the implementation of the `walk` function and its interaction with the `ChangeLog` model. · No real defects found in the provided diff. However, additional context is needed to fully understand and verify the implementation. · The diff introduces new tests for the GET /activity endpoint, but some symbols used in the tests are not defined within the provided diff. Additional context is needed to verify the correctness of these tests.",
+  "errors": [],
+  "usage": {
+    "promptTokens": 71565,
+    "completionTokens": 2164
+  },
+  "latencyMs": 269619
+}

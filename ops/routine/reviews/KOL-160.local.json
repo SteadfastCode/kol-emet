@@ -1,0 +1,214 @@
+{
+  "item": "KOL-160",
+  "repo": "kol-emet",
+  "mergeSha": "5796df42eb50a8cd99f777e1901eff817b5ffe17",
+  "completedAtUtc": "2026-11-30T17:54:12.330Z",
+  "completeRunId": "2026-11-30T17:39:43.124Z",
+  "reviewRunId": "2026-12-01T08:00:24.862Z",
+  "reviewedAtUtc": "2026-12-01T08:04:58.218Z",
+  "model": "qwen2.5-coder:14b",
+  "promptVersion": "v6",
+  "diffBytes": 58756,
+  "contextFiles": 9,
+  "excluded": [],
+  "chunks": [
+    {
+      "files": [
+        "client/src/components/WikiLayout.test.js",
+        "client/src/components/WikiLayout.vue"
+      ],
+      "part": null,
+      "bytes": 3232,
+      "contextBytes": 8649,
+      "promptTokens": 4147,
+      "completionTokens": 65,
+      "latencyMs": 32032,
+      "findings": 0,
+      "needs": 1,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "client/src/components/generator/DraftList.test.js"
+      ],
+      "part": {
+        "index": 1,
+        "total": 2,
+        "oversized": false
+      },
+      "bytes": 12185,
+      "contextBytes": 0,
+      "promptTokens": 4712,
+      "completionTokens": 100,
+      "latencyMs": 14809,
+      "findings": 0,
+      "needs": 1,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "client/src/components/generator/DraftList.test.js"
+      ],
+      "part": {
+        "index": 2,
+        "total": 2,
+        "oversized": false
+      },
+      "bytes": 6059,
+      "contextBytes": 6157,
+      "promptTokens": 4494,
+      "completionTokens": 201,
+      "latencyMs": 19214,
+      "findings": 0,
+      "needs": 4,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "client/src/components/generator/DraftList.vue"
+      ],
+      "part": {
+        "index": 1,
+        "total": 2,
+        "oversized": false
+      },
+      "bytes": 12197,
+      "contextBytes": 0,
+      "promptTokens": 4645,
+      "completionTokens": 97,
+      "latencyMs": 15001,
+      "findings": 0,
+      "needs": 1,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "client/src/components/generator/DraftList.vue"
+      ],
+      "part": {
+        "index": 2,
+        "total": 2,
+        "oversized": false
+      },
+      "bytes": 3665,
+      "contextBytes": 5845,
+      "promptTokens": 4385,
+      "completionTokens": 135,
+      "latencyMs": 16406,
+      "findings": 0,
+      "needs": 2,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "client/src/components/generator/DraftReview.vue",
+        "client/src/components/generator/GeneratorOverlay.vue",
+        "client/src/composables/useDraftReview.js"
+      ],
+      "part": null,
+      "bytes": 9290,
+      "contextBytes": 0,
+      "promptTokens": 3838,
+      "completionTokens": 134,
+      "latencyMs": 14518,
+      "findings": 0,
+      "needs": 2,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "docs/api.md",
+        "docs/generator-v1-plan.md"
+      ],
+      "part": null,
+      "bytes": 4958,
+      "contextBytes": 7032,
+      "promptTokens": 4578,
+      "completionTokens": 136,
+      "latencyMs": 17087,
+      "findings": 0,
+      "needs": 2,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "kol_emet_spec.md"
+      ],
+      "part": null,
+      "bytes": 7653,
+      "contextBytes": 0,
+      "promptTokens": 3107,
+      "completionTokens": 65,
+      "latencyMs": 9210,
+      "findings": 0,
+      "needs": 1,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    }
+  ],
+  "findings": [],
+  "triage": {
+    "auth": {
+      "touched": false,
+      "evidence": null
+    },
+    "secrets": {
+      "touched": false,
+      "evidence": null
+    },
+    "money": {
+      "touched": true,
+      "evidence": "client/src/components/generator/DraftList.test.js:250"
+    },
+    "destructive": {
+      "touched": true,
+      "evidence": "client/src/components/generator/DraftList.test.js:130"
+    },
+    "externalApi": {
+      "touched": false,
+      "evidence": null
+    },
+    "release": {
+      "touched": false,
+      "evidence": null
+    }
+  },
+  "summary": "The generator promises a draft list and a way back into a draft; neither exists. · The diff introduces a new test file for the DraftList component, but it does not address the issue of missing functionality as described in the change description. The tests cover various scenarios, but they do not verify that the draft list and reopening drafts work as intended. · The diff introduces a new test file for the DraftList component and adds tests for various scenarios, including handling of drafts when `canWrite` is false, error handling for failed draft loads, logging at different log levels, and navigation within the GeneratorOverlay. The context provides additional tests for similar scenarios. No real defects are identified in the provided diff. · The diff introduces a new component `DraftList.vue` to display a list of drafts, but it does not address the issue of reopening or discarding drafts as promised in the generator overlay. The existing API endpoints and their usage need further investigation. · The diff introduces a new component `DraftList.vue` for listing drafts, but it does not show how this component is used or integrated into the existing application. The description mentions that nothing calls either `listDrafts` or `discardDraft`, and the diff does not provide any evidence of these functions being called. · The diff introduces a new draft list and the ability to reopen drafts, but it does not address the issue of missing functionality for listing and reopening drafts as described in the change description. Further investigation is needed to ensure that the API calls `getDraft` and `listDrafts` are correctly implemented and used. · The diff introduces a new drafts list and the ability to discard drafts, but it does not provide any implementation details for these features. The context suggests that `listDrafts` and `discardDraft` are used in `client/src/components/generator/DraftList.vue`, but their implementations are not provided in the diff. · The generator promises a draft list and a way back into a draft; neither exists.",
+  "errors": [],
+  "usage": {
+    "promptTokens": 66764,
+    "completionTokens": 2011
+  },
+  "latencyMs": 271866
+}
