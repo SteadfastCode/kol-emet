@@ -68,7 +68,7 @@ vi.mock('../composables/useEntities.js', async (importOriginal) => {
       if (realEntities.value) return actual.useEntities();
       const stub = {
         entities: ref(entities), selectedEntity: ref(null), sidebarLoading: ref(false), detailLoading: ref(false),
-        loadError: ref(null),
+        loadError: ref(null), detailError: ref(null),
         loadEntities, selectEntity, addEntity: vi.fn(), editEntity: vi.fn(), removeEntity: vi.fn(),
       };
       stubbedEntities.last = stub;
@@ -335,7 +335,7 @@ describe('WikiLayout settings', () => {
     group.vm.$emit('open', 'ent-boiler', 'Boiler Room');
     await wrapper.vm.$nextTick();
 
-    expect(selectEntity).toHaveBeenCalledWith('ent-boiler');
+    expect(selectEntity).toHaveBeenCalledWith('ent-boiler', expect.stringMatching(/Activity/i));
     expect(wrapper.findComponent(ActivityFeed).exists()).toBe(false);
     expect(wrapper.find('.detail-panel').exists()).toBe(true);
   });
@@ -1472,7 +1472,7 @@ describe('WikiLayout live sync', () => {
     });
     await wrapper.vm.$nextTick();
 
-    expect(selectEntity).toHaveBeenCalledWith('e1');
+    expect(selectEntity).toHaveBeenCalledWith('e1', expect.stringMatching(/question:\*/));
     expect(addToast).toHaveBeenCalledTimes(1);
     expect(addToast.mock.calls[0][0]).toMatchObject({ entityId: 'e1', entityTitle: 'Boiler Room' });
     expect(addToast.mock.calls[0][0].message).toMatch(/question/i);
@@ -1488,7 +1488,7 @@ describe('WikiLayout live sync', () => {
     });
     await wrapper.vm.$nextTick();
 
-    expect(selectEntity).toHaveBeenCalledWith('e1');
+    expect(selectEntity).toHaveBeenCalledWith('e1', expect.stringMatching(/question:\*/));
     expect(addToast).toHaveBeenCalledTimes(1);
   });
 
@@ -1504,7 +1504,7 @@ describe('WikiLayout live sync', () => {
     });
     await wrapper.vm.$nextTick();
 
-    expect(selectEntity).toHaveBeenCalledWith('e1');
+    expect(selectEntity).toHaveBeenCalledWith('e1', expect.stringMatching(/question:\*/));
   });
 
   it('ignores a question frame for another entity, and one with no panel open', async () => {
@@ -1568,7 +1568,7 @@ describe('WikiLayout live sync', () => {
     // In place, not a remount: the viewer keeps their zoom, pan and layout.
     expect(graphReload).toHaveBeenCalledTimes(1);
     expect(graphReload.mock.calls[0][0]).toMatch(/group:updated/);
-    expect(selectEntity).toHaveBeenCalledWith('e1');
+    expect(selectEntity).toHaveBeenCalledWith('e1', expect.stringMatching(/group:updated/));
     expect(addToast).toHaveBeenCalledTimes(1);
     expect(addToast.mock.calls[0][0]).toMatchObject({ entityId: 'e1', entityTitle: 'Boiler Room' });
     expect(addToast.mock.calls[0][0].message).toMatch(/relationship/i);
@@ -1599,7 +1599,7 @@ describe('WikiLayout live sync', () => {
     await wrapper.vm.$nextTick();
 
     expect(graphReload).toHaveBeenCalledTimes(1);
-    expect(selectEntity).toHaveBeenCalledWith('e9');
+    expect(selectEntity).toHaveBeenCalledWith('e9', expect.stringMatching(/group:deleted/));
   });
 
   it('ignores a relationship frame for another entity when the graph is closed', async () => {
@@ -1859,7 +1859,7 @@ describe('WikiLayout list over entities that carry no blocks', () => {
 
     await wrapper.findAll('.sidebar-card')[0].trigger('click');
 
-    expect(selectEntity).toHaveBeenCalledWith('e1');
+    expect(selectEntity).toHaveBeenCalledWith('e1', expect.stringMatching(/sidebar/i));
   });
 });
 
@@ -2668,7 +2668,7 @@ describe('WikiLayout refused entity writes', () => {
 
     expect(wrapper.findComponent(EntityEditor).exists()).toBe(false);
     expect(wrapper.get('.panel-title').text()).toBe('Rolling Stock');
-    expect(selectEntity).toHaveBeenCalledWith('e2');
+    expect(selectEntity).toHaveBeenCalledWith('e2', expect.stringMatching(/editor/i));
     expect(addToast).not.toHaveBeenCalled();
   });
 
@@ -3026,7 +3026,7 @@ describe('WikiLayout open-question panel', () => {
     await wrapper.vm.$nextTick();
 
     // The same way in every other view uses: a panel, by id, with its breadcrumbs started.
-    expect(selectEntity).toHaveBeenCalledWith('e1');
+    expect(selectEntity).toHaveBeenCalledWith('e1', expect.stringMatching(/question/i));
     expect(wrapper.get('.panel-title').text()).toBe('Boiler Room');
     // The overlay closes with the click: the panel it opened is underneath it.
     expect(wrapper.findComponent(OpenQuestionPanel).exists()).toBe(false);
@@ -3039,5 +3039,92 @@ describe('WikiLayout open-question panel', () => {
     await wrapper.vm.$nextTick();
 
     expect(wrapper.findComponent(OpenQuestionPanel).exists()).toBe(false);
+  });
+});
+
+/**
+ * The panel when the entity did not open (KOL-175).
+ *
+ * `selectEntity` used to reject into nothing on a 404 — no call site awaited it — and
+ * `selectedEntity` kept its previous value, so the panel showed *another entity's* content under
+ * the title the caller asked for. An Activity row for an entity deleted later in the trail is
+ * exactly that click: the row is clickable, the entity is gone, and the panel said nothing.
+ *
+ * The composable now records the failure (composables/useEntities.test.js has its rules) and this
+ * is the layout's half: the panel says the open failed instead of sitting on "Loading…" for ever,
+ * and offers the two things that can follow it. A failed *refetch* of the entity on screen is the
+ * other case — the rows stay, because they are the entity the panel is titled for.
+ *
+ * Falsification: drop the `v-else-if="detailError"` branch and the first case shows "Loading…";
+ * put it above the `selectedEntity` branch and the refetch case loses the entity on screen.
+ */
+describe('WikiLayout an entity that did not open', () => {
+  const GONE = {
+    message: 'This entity no longer exists — it was deleted after this view was loaded.',
+    status: 404,
+    id: 'e2',
+    source: 'a row in Settings → Activity',
+    keptOnScreen: false,
+  };
+
+  const failed = (wrapper, record) => {
+    stubbedEntities.last.detailError.value = record;
+    return wrapper.vm.$nextTick();
+  };
+
+  /** A panel open for an entity the stubbed composable never answers with. */
+  async function withPanelFor(id, title) {
+    selectEntity.mockClear();
+    const wrapper = shallowMount(WikiLayout);
+    wrapper.findComponent(EntitySidebar).vm.$emit('select', id, title);
+    await wrapper.vm.$nextTick();
+    return wrapper;
+  }
+
+  it('says the entity did not open instead of waiting on a load that already failed', async () => {
+    const wrapper = await withPanelFor('e2', 'Signal Box');
+    expect(wrapper.get('.panel-loading').text()).toContain('Loading');
+
+    await failed(wrapper, GONE);
+
+    expect(wrapper.find('.panel-loading').exists()).toBe(false);
+    // No EntityDetail at all: the entity that was on screen before is a different one, and
+    // rendering it under this panel's title is the bug.
+    expect(wrapper.findComponent(EntityDetail).exists()).toBe(false);
+    expect(wrapper.get('.panel-failed-body').text()).toMatch(/no longer exists/i);
+    // The title is still the caller's copy of the name, which is what makes the message necessary.
+    expect(wrapper.get('.panel-title').text()).toBe('Signal Box');
+  });
+
+  it('offers the open again, naming the retry as the source', async () => {
+    const wrapper = await withPanelFor('e2', 'Signal Box');
+    await failed(wrapper, GONE);
+    selectEntity.mockClear();
+
+    const retry = wrapper.findAll('button').find((b) => b.text() === 'Try again');
+    await retry.trigger('click');
+
+    expect(selectEntity).toHaveBeenCalledWith('e2', expect.stringMatching(/retry/i));
+  });
+
+  it('closing the panel drops the message with it', async () => {
+    const wrapper = await withPanelFor('e2', 'Signal Box');
+    await failed(wrapper, GONE);
+
+    const close = wrapper.findAll('button').find((b) => b.text() === 'Close');
+    await close.trigger('click');
+
+    expect(wrapper.find('.detail-panel').exists()).toBe(false);
+    // Left set, it would surface under the next panel that has nothing else to render.
+    expect(stubbedEntities.last.detailError.value).toBeNull();
+  });
+
+  it('a failed refetch keeps the entity the reader is reading on screen', async () => {
+    const wrapper = await withPanelFor('e1', 'Boiler Room');
+    stubbedEntities.last.selectedEntity.value = { _id: 'e1', title: 'Boiler Room', blocks: [] };
+    await failed(wrapper, { ...GONE, id: 'e1', status: 503, keptOnScreen: true, message: 'This entity could not be loaded.' });
+
+    expect(wrapper.findComponent(EntityDetail).exists()).toBe(true);
+    expect(wrapper.find('.panel-failed').exists()).toBe(false);
   });
 });

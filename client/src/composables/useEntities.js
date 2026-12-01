@@ -9,9 +9,12 @@ import { getEntityPage, getEntity, createEntity, updateEntity, deleteEntity, ENT
  * a page failed, a page was discarded as stale, or the workspace simply ends
  * there.
  *   light   — every failed page, naming the load's source, which page it was,
- *             and how much of the workspace was already on screen
+ *             and how much of the workspace was already on screen; and every
+ *             failed `selectEntity`, naming where the open came from, the
+ *             status, and whether the panel kept what it was showing
  *   normal  — light, plus each load and page that landed (with its source) and
- *             each page discarded because a newer load took the list
+ *             each page discarded because a newer load took the list; plus each
+ *             entity selected or discarded as stale, with its source
  *   verbose — normal, plus the titles each page brought, in order
  */
 const LEVELS = { off: 0, light: 1, normal: 2, verbose: 3 };
@@ -25,6 +28,17 @@ function log(level, msg) {
 const SESSION_EXPIRED = 'Your session has expired. Sign in again to load the rest of your workspace.';
 const LOAD_FAILED = 'Part of your workspace could not be loaded.';
 
+const SELECT_SESSION_EXPIRED = 'Your session has expired. Sign in again to read this entity.';
+const SELECT_GONE = 'This entity no longer exists — it was deleted after this view was loaded.';
+const SELECT_FAILED = 'This entity could not be loaded.';
+
+/** What to put on screen for a select that did not answer. */
+function selectMessageFor(err) {
+  if (err.status === 401) return SELECT_SESSION_EXPIRED;
+  if (err.status === 404) return SELECT_GONE;
+  return SELECT_FAILED;
+}
+
 export function useEntities() {
   const entities = ref([]);
   const selectedEntity = ref(null);
@@ -37,6 +51,13 @@ export function useEntities() {
    * walked the whole workspace. The sidebar renders it; see `loadEntities`.
    */
   const loadError = ref(null);
+
+  /**
+   * How the last `selectEntity` ended, when it ended badly (KOL-175):
+   * `{ message, status, id, source, keptOnScreen }`, or null after a select
+   * that answered. The detail panel renders it; see `selectEntity`.
+   */
+  const detailError = ref(null);
 
   /**
    * Which `loadEntities` run owns `entities`. A load is several requests now,
@@ -129,13 +150,80 @@ export function useEntities() {
     }
   }
 
-  async function selectEntity(id) {
-    if (!id) { selectedEntity.value = null; return; }
+  /**
+   * Which `selectEntity` run owns `selectedEntity` and `detailError`. The same
+   * token `loadEntities` keeps above, for the same reason and one more: two
+   * selects overlap whenever a reader follows a link while the previous entity
+   * is still in flight, and now that a *failed* select clears the panel, a
+   * stale rejection arriving after a newer select landed would wipe the entity
+   * that reader is looking at. The newest run wins.
+   */
+  let selectToken = 0;
+
+  /**
+   * The entity the detail panel shows (KOL-175 for the failure half).
+   *
+   * It used to let the rejection out: `getEntity` throws on a 404, no call site
+   * caught it — the layout opens panels without awaiting this — so the browser
+   * logged an unhandled rejection and `selectedEntity` kept its *previous*
+   * value. A panel opened for an entity that had since been deleted therefore
+   * showed another entity's content under the title of the one that was asked
+   * for, with nothing on screen to say the open had failed. An Activity row for
+   * an entity deleted later in the trail is exactly that click
+   * (components/ActivityFeed.vue suppresses the ones it can see).
+   *
+   * So the failure is recorded rather than thrown, as `loadEntities` records
+   * its own, and the panel renders it. What is on screen afterwards depends on
+   * which kind of select failed:
+   *
+   *   **A navigation** — a select for an entity other than the one showing —
+   *   clears the panel. Whatever was there belongs to a different entity than
+   *   the panel is titled for, and that is the bug.
+   *
+   *   **A refetch** of the entity already on screen keeps it. These come from
+   *   the live-sync handlers and the panel's own refresh; dropping the rows a
+   *   reader is reading because a refetch timed out would be a worse answer
+   *   than the slightly stale ones.
+   *
+   * @param {string|null} id the entity to show; a falsy id clears the panel
+   * @param {string} source names the caller, for the log and the error record
+   */
+  async function selectEntity(id, source = 'unknown') {
+    if (!id) {
+      // A select in flight must not land on a panel that has been cleared.
+      selectToken += 1;
+      selectedEntity.value = null;
+      detailError.value = null;
+      return;
+    }
+    const token = ++selectToken;
     detailLoading.value = true;
+    detailError.value = null;
     try {
-      selectedEntity.value = await getEntity(id);
+      const entity = await getEntity(id);
+      if (token !== selectToken) {
+        log('normal', `discarded the entity from the select of ${id} (source: ${source}): a newer select owns the panel`);
+        return;
+      }
+      selectedEntity.value = entity;
+      log('normal', `selected ${id} "${entity.title}" (source: ${source})`);
+    } catch (err) {
+      if (token !== selectToken) {
+        log('normal', `ignored a failed select of ${id} (source: ${source}): a newer select owns the panel (${err.message})`);
+        return;
+      }
+      const keptOnScreen = String(selectedEntity.value?._id ?? '') === String(id);
+      if (!keptOnScreen) selectedEntity.value = null;
+      detailError.value = {
+        message: selectMessageFor(err),
+        status: err.status ?? null,
+        id,
+        source,
+        keptOnScreen,
+      };
+      log('light', `select of ${id} failed with ${err.status ?? 'no status'} "${err.message}" (source: ${source}; the panel ${keptOnScreen ? 'keeps the copy it already had — this was a refetch of the entity on screen' : 'is cleared — this was a navigation, and the entity it was showing is a different one'})`);
     } finally {
-      detailLoading.value = false;
+      if (token === selectToken) detailLoading.value = false;
     }
   }
 
@@ -165,6 +253,7 @@ export function useEntities() {
     sidebarLoading,
     detailLoading,
     loadError,
+    detailError,
     loadEntities,
     selectEntity,
     addEntity,

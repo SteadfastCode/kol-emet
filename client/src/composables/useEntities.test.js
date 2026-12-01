@@ -32,11 +32,11 @@
  */
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 
-const { getEntityPage } = vi.hoisted(() => ({ getEntityPage: vi.fn() }));
+const { getEntityPage, getEntity } = vi.hoisted(() => ({ getEntityPage: vi.fn(), getEntity: vi.fn() }));
 vi.mock('../api/entities.js', () => ({
   ENTITY_PAGE_SIZE: 200,
-  getEntityPage,
-  getEntity: vi.fn(), createEntity: vi.fn(), updateEntity: vi.fn(), deleteEntity: vi.fn(),
+  getEntityPage, getEntity,
+  createEntity: vi.fn(), updateEntity: vi.fn(), deleteEntity: vi.fn(),
 }));
 
 const { useEntities } = await import('./useEntities.js');
@@ -191,5 +191,139 @@ describe('useEntities paged load', () => {
     // about a list that is no longer on screen.
     expect(loadError.value).toBeNull();
     expect(entities.value.map((e) => e.title)).toEqual(['Aqueduct', 'Brakeman', 'Coupling']);
+  });
+});
+
+/**
+ * The select's own rules (KOL-175) — what the detail panel is left holding when `GET
+ * /entities/:id` does not answer.
+ *
+ * It used to let the rejection out. No call site caught it (the layout opens panels without
+ * awaiting this one), so the browser logged an unhandled rejection and `selectedEntity` kept its
+ * *previous* value: a panel opened for a deleted entity showed a different entity's content under
+ * the title that was asked for, with nothing on screen to say the open had failed. An Activity row
+ * for an entity deleted later in the trail is exactly that click, and the feed can only suppress
+ * the ones its own loaded rows prove are gone.
+ *
+ * So the failure is recorded, as `loadEntities` records its own — and what stays on screen depends
+ * on which kind of select failed. A *navigation* to another entity clears the panel, because what
+ * is there belongs to something else. A *refetch* of the entity already showing keeps it: those
+ * come from the live-sync handlers, and dropping the rows a reader is reading because a refetch
+ * timed out is the worse answer.
+ *
+ * Falsification: drop the catch and the first three cases fail on the rejection; clear
+ * `selectedEntity` unconditionally and the refetch case fails; keep it unconditionally and the
+ * navigation case fails; drop the token and the stale-rejection case wipes the newer entity.
+ */
+describe('useEntities selectEntity', () => {
+  const E1 = { _id: 'e1', title: 'Boiler Room', blocks: [] };
+  const E2 = { _id: 'e2', title: 'Signal Box', blocks: [] };
+  const refused = (status) => Object.assign(new Error(`${status} refused`), { status });
+
+  beforeEach(() => {
+    getEntity.mockReset();
+    localStorage.setItem('ENTITY_LOAD_LOG_LEVEL', 'off');
+  });
+
+  it('never rejects, so a caller that does not await it has nothing to catch', async () => {
+    getEntity.mockRejectedValueOnce(refused(404));
+    const { selectEntity } = useEntities();
+
+    await expect(selectEntity('e2', 'an Activity row')).resolves.toBeUndefined();
+  });
+
+  it('a failed open clears the panel rather than leaving another entity under its title', async () => {
+    getEntity.mockResolvedValueOnce(E1).mockRejectedValueOnce(refused(404));
+    const { selectedEntity, detailError, detailLoading, selectEntity } = useEntities();
+
+    await selectEntity('e1', 'a card in the sidebar');
+    expect(selectedEntity.value).toEqual(E1);
+    expect(detailError.value).toBeNull();
+
+    await selectEntity('e2', 'an Activity row');
+
+    expect(selectedEntity.value).toBeNull();
+    expect(detailLoading.value).toBe(false);
+    expect(detailError.value).toMatchObject({ status: 404, id: 'e2', source: 'an Activity row', keptOnScreen: false });
+    // The sentence is about this entity, not about the workspace: it says it is gone.
+    expect(detailError.value.message).toMatch(/no longer exists/i);
+  });
+
+  it('a failed refetch of the entity on screen keeps the copy the reader is reading', async () => {
+    getEntity.mockResolvedValueOnce(E1).mockRejectedValueOnce(refused(503));
+    const { selectedEntity, detailError, selectEntity } = useEntities();
+
+    await selectEntity('e1', 'a card in the sidebar');
+    await selectEntity('e1', 'a question:* frame touching the open panel');
+
+    expect(selectedEntity.value).toEqual(E1);
+    expect(detailError.value).toMatchObject({ status: 503, id: 'e1', keptOnScreen: true });
+  });
+
+  it('an expired session says to sign in again rather than that the entity is gone', async () => {
+    getEntity.mockRejectedValueOnce(refused(401));
+    const { detailError, selectEntity } = useEntities();
+
+    await selectEntity('e2', 'an Activity row');
+
+    expect(detailError.value.message).toMatch(/sign in again/i);
+  });
+
+  it('a select that lands clears the record of the one that did not', async () => {
+    getEntity.mockRejectedValueOnce(refused(404)).mockResolvedValueOnce(E2);
+    const { selectedEntity, detailError, selectEntity } = useEntities();
+
+    await selectEntity('e2', 'an Activity row');
+    expect(detailError.value).not.toBeNull();
+
+    await selectEntity('e2', 'the detail panel’s retry after a failed open');
+
+    expect(detailError.value).toBeNull();
+    expect(selectedEntity.value).toEqual(E2);
+  });
+
+  it("a superseded select's failure does not take the panel from the newer one", async () => {
+    const slow = pending();
+    getEntity.mockReturnValueOnce(slow.promise).mockResolvedValueOnce(E2);
+    const { selectedEntity, detailError, selectEntity } = useEntities();
+
+    const stale = selectEntity('e1', 'a card in the sidebar');
+    await selectEntity('e2', 'a link followed inside the detail panel');
+    expect(selectedEntity.value).toEqual(E2);
+
+    slow.reject(refused(404));
+    await stale;
+
+    // The entity the reader is looking at is the newer one; the older select's 404 is about a
+    // panel that has moved on.
+    expect(selectedEntity.value).toEqual(E2);
+    expect(detailError.value).toBeNull();
+  });
+
+  it('clearing the panel drops the failure with it', async () => {
+    getEntity.mockRejectedValueOnce(refused(404));
+    const { selectedEntity, detailError, selectEntity } = useEntities();
+
+    await selectEntity('e2', 'an Activity row');
+    await selectEntity(null);
+
+    expect(selectedEntity.value).toBeNull();
+    expect(detailError.value).toBeNull();
+  });
+
+  it('names the open and whether the panel was cleared in the light-tier line', async () => {
+    localStorage.setItem('ENTITY_LOAD_LOG_LEVEL', 'light');
+    const spy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    getEntity.mockRejectedValueOnce(refused(404));
+    const { selectEntity } = useEntities();
+
+    await selectEntity('e2', 'a row in Settings → Activity');
+
+    const lines = spy.mock.calls.map((c) => c.join(' '));
+    expect(lines.some((l) => l.includes('[entityLoad:light]')
+      && l.includes('select of e2 failed with 404')
+      && l.includes('Settings → Activity')
+      && l.includes('is cleared'))).toBe(true);
+    spy.mockRestore();
   });
 });
