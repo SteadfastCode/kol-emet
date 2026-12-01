@@ -65,7 +65,7 @@
     "KOL-175": {
       "order": 4,
       "title": "A row's entity button is suppressed only for changeType === 'deleted' rows, but a created/updated…",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-175",
