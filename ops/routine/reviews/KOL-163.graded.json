@@ -1,0 +1,79 @@
+{
+  "item": "KOL-163",
+  "repo": "kol-emet",
+  "mergeSha": "b7cf91cf307c32dae0bc3e9429fddaf74ac362ac",
+  "localPromptVersion": "v6",
+  "localModel": "qwen2.5-coder:14b",
+  "grader": "claude-opus-5",
+  "effort": "high",
+  "gradePromptVersion": "g1",
+  "gradeRunId": "2026-12-01T08:21:51.056Z",
+  "gradedAtUtc": "2026-12-01T08:27:59.307Z",
+  "independent": [
+    {
+      "file": "client/src/components/ActivityFeed.vue",
+      "line": 20,
+      "severity": "medium",
+      "summary": "A row's entity button is suppressed only for `changeType === 'deleted'` rows, but a `created`/`updated` row for an entity that was deleted *later* in the same 30-day trail is still clickable — and `openEntry` (WikiLayout.vue:1614) pushes a panel with the row's stale title and then calls `selectEntity(id)` without awaiting or catching it. `getEntity` rejects on the 404, so the rejection is unhandled, `selectedEntity` keeps its previous value, and the user gets a panel titled e.g. \"Signal Box\" showing another entity's content (or an empty detail panel) with no error. The suite's own fixtures contain exactly this case: Signal Box has a `created` row and a `deleted` row, and the `created` row renders as a button. No test covers it — the client test only asserts that the `deleted` row offers nothing to open."
+    },
+    {
+      "file": "server/src/routes/changelog.js",
+      "line": 159,
+      "severity": "low",
+      "summary": "`ACTIVITY_HORIZON_DAYS = 30` is a literal duplicate of the TTL, which is expressed independently in `server/src/models/ChangeLog.js` as `expireAfterSeconds: 30 * 24 * 60 * 60`, even though the route comment and docs/api.md both assert it \"is the `ChangeLog` TTL and nothing else\". Changing the TTL (KOL-019 is the named follow-up) would leave the route reporting a `horizonDays` the collection no longer honours, and the panel would state a wrong horizon with no test catching the drift; deriving it from the index option would have made the two impossible to separate."
+    }
+  ],
+  "grades": [],
+  "triageGrades": [
+    {
+      "key": "auth",
+      "correct": true,
+      "reason": "The change adds an authenticated, workspace-scoped route, argues explicitly about which roles may read it, handles 401 in the client, and tests unauthenticated and viewer access — auth is genuinely touched."
+    },
+    {
+      "key": "secrets",
+      "correct": true,
+      "reason": "No credentials, keys or tokens are added or handled; the only env touched in tests is deleting BEARER_TOKEN inside a fixture."
+    },
+    {
+      "key": "money",
+      "correct": true,
+      "reason": "Nothing billing-, pricing- or AI-spend-related is involved; the route is a read over the change log."
+    },
+    {
+      "key": "destructive",
+      "correct": true,
+      "reason": "The route is a pure read with no writes, deletes or migrations; the only inserts are test fixtures in an in-memory database."
+    },
+    {
+      "key": "externalApi",
+      "correct": true,
+      "reason": "The client calls only this app's own `/activity` endpoint; no third-party service or outbound request is introduced."
+    },
+    {
+      "key": "release",
+      "correct": true,
+      "reason": "No version bumps, CI, deploy config or migration steps — only route, client, tests and docs."
+    }
+  ],
+  "missed": [
+    1,
+    2
+  ],
+  "summary": "The local review reported nothing at all, missing a real client-side bug where an Activity row for a since-deleted entity opens a mislabelled panel on an unhandled 404, though its triage classification was correct on all six categories.",
+  "counts": {
+    "findings": 0,
+    "confirmed": 0,
+    "falsePositive": 0,
+    "duplicate": 0,
+    "unverifiable": 0,
+    "missed": 2,
+    "independent": 2,
+    "triageChecked": 6,
+    "triageCorrect": 6
+  },
+  "costUsd": 2.3373865,
+  "numTurns": 25,
+  "durationMs": 262662,
+  "sessionId": "6765e209-d7d2-4e55-93f0-749218668aef"
+}

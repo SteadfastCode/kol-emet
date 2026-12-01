@@ -1,0 +1,63 @@
+{
+  "item": "KOL-160",
+  "repo": "kol-emet",
+  "mergeSha": "5796df42eb50a8cd99f777e1901eff817b5ffe17",
+  "localPromptVersion": "v6",
+  "localModel": "qwen2.5-coder:14b",
+  "grader": "claude-opus-5",
+  "effort": "high",
+  "gradePromptVersion": "g1",
+  "gradeRunId": "2026-12-01T08:21:51.056Z",
+  "gradedAtUtc": "2026-12-01T08:37:04.795Z",
+  "independent": [],
+  "grades": [],
+  "triageGrades": [
+    {
+      "key": "auth",
+      "correct": false,
+      "reason": "The change does touch authorization: `WikiLayout.vue` now passes the `canWrite` role into `GeneratorOverlay`, `DraftList.vue` gates the Discard control on it, and new 401/403 handling is added in `DraftList.vue` and `useDraftReview.js` (plus a new WikiLayout 'write gate' test)."
+    },
+    {
+      "key": "secrets",
+      "correct": true,
+      "reason": "No credentials, tokens, or secret handling appear anywhere in the diff; `DRAFT_LOG_LEVEL` in localStorage is a debug tier, not a secret."
+    },
+    {
+      "key": "money",
+      "correct": false,
+      "reason": "No allowance, quota, pricing, or spend logic is changed — `GET /drafts/quota` and the `.meter` display are untouched; the cited line is only an allowance test fixture asserting existing behaviour still renders."
+    },
+    {
+      "key": "externalApi",
+      "correct": true,
+      "reason": "Only the app's own REST routes (`GET /drafts`, `DELETE /drafts/:id`) gain callers; no third-party or model-provider call is added or changed."
+    },
+    {
+      "key": "destructive",
+      "correct": true,
+      "reason": "The diff adds the first caller of `DELETE /drafts/:id` as a per-row Discard behind an inline confirm, which is a destructive-action surface."
+    },
+    {
+      "key": "release",
+      "correct": true,
+      "reason": "No version bumps, migrations, deploy config, or dependency changes — only client code, tests, and docs."
+    }
+  ],
+  "missed": [],
+  "summary": "The local model reported no defects, which matches my own cold review (tests pass, server contracts for order/projection/soft-discard/write-gate all check out), but two of its six triage answers are wrong — it missed the new client-side permission gate as auth and wrongly flagged money on an unchanged allowance display.",
+  "counts": {
+    "findings": 0,
+    "confirmed": 0,
+    "falsePositive": 0,
+    "duplicate": 0,
+    "unverifiable": 0,
+    "missed": 0,
+    "independent": 0,
+    "triageChecked": 6,
+    "triageCorrect": 4
+  },
+  "costUsd": 1.4513360000000002,
+  "numTurns": 15,
+  "durationMs": 190497,
+  "sessionId": "fec44e80-c258-4f2c-9757-9f8feab2214c"
+}

@@ -1,0 +1,72 @@
+{
+  "item": "KOL-162",
+  "repo": "kol-emet",
+  "mergeSha": "0d271cdf0935502b4af17e3039279f07d2d3bed9",
+  "localPromptVersion": "v6",
+  "localModel": "qwen2.5-coder:14b",
+  "grader": "claude-opus-5",
+  "effort": "high",
+  "gradePromptVersion": "g1",
+  "gradeRunId": "2026-12-01T08:21:51.056Z",
+  "gradedAtUtc": "2026-12-01T08:30:35.091Z",
+  "independent": [
+    {
+      "file": "client/src/components/WikiLayout.vue",
+      "line": 240,
+      "severity": "low",
+      "summary": "Hoisting the workspace-delete group onto the permissive `isOwner` makes it render when `workspace` is still null (role read in flight, or both `loadRole` and `loadWorkspace` failing). The authors patched the note for that case (`workspace?.name ?? 'this workspace'`) but not the handler: `confirmWorkspaceDelete` returns early on `!workspace.value`, so the armed \"Delete it permanently\" button is a silent no-op — no request, no spinner, no error of its own. Previously unreachable, since the group was hidden whenever `workspace` was null."
+    }
+  ],
+  "grades": [],
+  "triageGrades": [
+    {
+      "key": "auth",
+      "correct": true,
+      "reason": "The change is entirely about role/authorization gating of write controls (`canWrite`, new `isOwner`), and `EntitySidebar.vue:36` is indeed one of the gated spots."
+    },
+    {
+      "key": "secrets",
+      "correct": true,
+      "reason": "No credentials, tokens or env handling anywhere in the diff."
+    },
+    {
+      "key": "money",
+      "correct": true,
+      "reason": "No billing, pricing or allowance logic is touched; the AI-allowance note is only referenced in prose as out of scope."
+    },
+    {
+      "key": "destructive",
+      "correct": true,
+      "reason": "The diff does touch destructive-action surfaces — the workspace-delete block's gate and warning copy (`WikiLayout.vue` ~240-253), plus the gating of tag Remove and the restore control."
+    },
+    {
+      "key": "externalApi",
+      "correct": true,
+      "reason": "No external service calls are added or changed; all route references are to this app's own server."
+    },
+    {
+      "key": "release",
+      "correct": true,
+      "reason": "Only client components, tests and docs change — no version, build, deploy or migration artifacts."
+    }
+  ],
+  "missed": [
+    1
+  ],
+  "summary": "The local model reported no defects, which is nearly right — the change is coherent, all four promised gates exist, server claims in the docs check out and all 167 touched client tests pass — and its triage was correct on every category, though it missed the one minor dead-control regression from the permissive `isOwner` hoist.",
+  "counts": {
+    "findings": 0,
+    "confirmed": 0,
+    "falsePositive": 0,
+    "duplicate": 0,
+    "unverifiable": 0,
+    "missed": 1,
+    "independent": 1,
+    "triageChecked": 6,
+    "triageCorrect": 6
+  },
+  "costUsd": 1.4967389999999998,
+  "numTurns": 19,
+  "durationMs": 155736,
+  "sessionId": "aad2c983-45a4-4c28-a237-015c3e431deb"
+}

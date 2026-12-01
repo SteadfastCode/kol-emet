@@ -1,0 +1,63 @@
+{
+  "item": "KOL-164",
+  "repo": "kol-emet",
+  "mergeSha": "eb1ec24b931d1115ea831fdf147f2384519a8d27",
+  "localPromptVersion": "v6",
+  "localModel": "qwen2.5-coder:14b",
+  "grader": "claude-opus-5",
+  "effort": "high",
+  "gradePromptVersion": "g1",
+  "gradeRunId": "2026-12-01T08:21:51.056Z",
+  "gradedAtUtc": "2026-12-01T08:23:36.591Z",
+  "independent": [],
+  "grades": [],
+  "triageGrades": [
+    {
+      "key": "auth",
+      "correct": true,
+      "reason": "The diff only adds backlog prose to FEATURES.md; no auth, session, role or permission code is changed (items merely describe canWrite-gated future work)."
+    },
+    {
+      "key": "secrets",
+      "correct": true,
+      "reason": "No credentials, tokens, env vars or .env files are added or modified — only Markdown item text."
+    },
+    {
+      "key": "money",
+      "correct": true,
+      "reason": "No pricing, metering or allowance code is touched; the filed items explicitly exclude paid generator runs."
+    },
+    {
+      "key": "destructive",
+      "correct": true,
+      "reason": "Nothing is deleted or migrated; the change is purely additive text in one Markdown file."
+    },
+    {
+      "key": "externalApi",
+      "correct": true,
+      "reason": "No HTTP client, route handler or external integration is changed — the API references are descriptive only."
+    },
+    {
+      "key": "release",
+      "correct": true,
+      "reason": "No version, CI, deploy or packaging file is touched; FEATURES.md is the workqueue backlog, not release config."
+    }
+  ],
+  "missed": [],
+  "summary": "The local model correctly found nothing wrong and triaged all six categories right for what is a docs-only backlog-filing change (8 items KOL-166–173 tagged [proposed], renewal KOL-174 at the queue bottom with the correct +7-day date, next-free non-reused ids, and every \"not built yet\" claim verified against the current tree).",
+  "counts": {
+    "findings": 0,
+    "confirmed": 0,
+    "falsePositive": 0,
+    "duplicate": 0,
+    "unverifiable": 0,
+    "missed": 0,
+    "independent": 0,
+    "triageChecked": 6,
+    "triageCorrect": 6
+  },
+  "costUsd": 0.9483110000000001,
+  "numTurns": 13,
+  "durationMs": 100053,
+  "sessionId": "cefa2e25-c60a-4c26-bc09-f326d2b3f063"
+}

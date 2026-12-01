@@ -69,6 +69,17 @@ registration, or removes a feature.
 
 ## Proposed
 
+- [ ] **(KOL-175) A row's entity button is suppressed only for changeType === 'deleted' rows, but a created/updated…**
+  Found by the grader of KOL-163 (medium, client/src/components/ActivityFeed.vue:20). A row's
+  entity button is suppressed only for `changeType === 'deleted'` rows, but a `created`/`updated`
+  row for an entity that was deleted *later* in the same 30-day trail is still clickable — and
+  `openEntry` (WikiLayout.vue:1614) pushes a panel with the row's stale title and then calls
+  `selectEntity(id)` without awaiting or catching it. `getEntity` rejects on the 404, so the
+  rejection is unhandled, `selectedEntity` keeps its previous value, and the user gets a panel
+  titled e.g. "Signal Box" showing another entity's content (or an empty detail panel) with no
+  error. The suite's own fixtures contain exactly this case: Signal Box has a `created` row and a
+  `deleted` row, and the `created` row renders as a button. No test covers it — the client test
+  only asserts that the `deleted` row offers nothing to open.
 - [ ] **(KOL-014) Per-user MCP identity instead of the global Settings.mcpUserId singleton** [needs-human]
   Today `POST /authorize` (`server/src/routes/oauth.js`) overwrites the single `Settings.mcpUserId` and `/oauth/token` hands every
   connector the same `MCP_BEARER_TOKEN` — a second user authorizing the Claude.ai connector re-points everyone's MCP traffic at their
