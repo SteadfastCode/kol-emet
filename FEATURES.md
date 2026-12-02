@@ -63,41 +63,6 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [x] **(KOL-166) The one-at-a-time block rule has never engaged: no block editor emits `edit-start`**
-  KOL-156's own Decision Log entry files this as "its own item". `BlockList.vue` binds
-  `@edit-start="editingBlockId = block._id"` and `@edit-end="editingBlockId = null"` on `TextBlock`
-  (`client/src/components/BlockList.vue:37-38`), and `TextBlock.vue` has **no `defineEmits` at all** — it
-  keeps `isEditing` to itself (`client/src/components/blocks/TextBlock.vue:54`, `:81`, `:103`), as do
-  `AttributeBlock` (`:49`, `:51`), `QuoteBlock` (`:52`, `:54`) and `TimelineEventBlock` (`:76`, `:78`),
-  none of which is bound to the listeners either. So `editingBlockId` is `null` for the whole life of the
-  component — the only other write to it is the `null` on a landed save (`BlockList.vue:166`) — and four
-  gates that read it have never once engaged:
-    - `blockEditable` (`:145-146`), whose own comment calls it "the one-at-a-time rule that keeps every
-      *other* block read-only while one is open": every block's pencil stays live while another block is
-      open, so two editors can hold two drafts of the same entity and the second save overwrites the first;
-    - the per-block delete ✕ (`:26`, `v-if="!editingBlockId && canEdit"`), which stays on screen, so the
-      block being edited can be deleted from under its own open textarea;
-    - "+ Add block" (`:68`), which stays on screen and writes the entity mid-edit;
-    - `.block-wrap.other-editing { opacity: 0.4; pointer-events: none }` (`:23`, `:208`), which never
-      applies — which is why none of the above is visible.
-  Build: emit the two events from each of the four block components that have an inline mode — on
-  `startEdit`, and on both exits (`cancel`, and a save that landed) — and bind them on all four in
-  `BlockList.vue`, not only on `TextBlock`. `GalleryBlock` has no inline editor (`GalleryBlock.vue:68`
-  takes `canEdit` and renders rows) and takes no binding. The lock must follow KOL-156's rule: a refused
-  save keeps the editor open, so it keeps the lock. Log each arm and release at `light` on the existing
-  `INLINE_EDIT_LOG_LEVEL` (`client/src/lib/inlineEdit.js:53`), naming which block took the lock and what
-  released it — a lock that sticks (every pencil dead, no ✕, no add) looks exactly like a read-only entity.
-  Files: `client/src/components/blocks/TextBlock.vue`, `AttributeBlock.vue`, `QuoteBlock.vue`,
-  `TimelineEventBlock.vue`, `client/src/components/BlockList.vue`, `client/src/lib/inlineEdit.js`,
-  `client/src/components/BlockList.test.js`, `client/src/components/blocks/TextBlock.test.js`.
-  Verify: `cd client && yarn test --run` with cases for: opening one block's editor removing every other
-  block's pencil, the ✕ and "+ Add block"; Cancel restoring all three; a save that landed restoring them; a
-  **refused** save keeping the editor open and the other blocks locked; and each of the four editors arming
-  the rule (one case per component, so a fifth block type cannot be added without one). `cd client && yarn
-  build`.
-  Out of scope: the timeline's own `isEditingTimeline` sub-mode (`BlockList.vue:6-19`), a separate switch
-  over the same list; drag-to-reorder blocks in the detail panel (still open in `docs/wishlist.md`); and
-  any change to what a save sends.
 
 - [ ] **(KOL-167) An entity type deleted from Settings leaves the writing tab filtering on a pill that is gone**
   Found by the grader of KOL-158 (low, `client/src/components/EntityTypeSettings.vue:322`). The
@@ -346,6 +311,41 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-166) The one-at-a-time block rule has never engaged: no block editor emits `edit-start`** (routine 2026-12-02, ff1bce8)
+  KOL-156's own Decision Log entry files this as "its own item". `BlockList.vue` binds
+  `@edit-start="editingBlockId = block._id"` and `@edit-end="editingBlockId = null"` on `TextBlock`
+  (`client/src/components/BlockList.vue:37-38`), and `TextBlock.vue` has **no `defineEmits` at all** — it
+  keeps `isEditing` to itself (`client/src/components/blocks/TextBlock.vue:54`, `:81`, `:103`), as do
+  `AttributeBlock` (`:49`, `:51`), `QuoteBlock` (`:52`, `:54`) and `TimelineEventBlock` (`:76`, `:78`),
+  none of which is bound to the listeners either. So `editingBlockId` is `null` for the whole life of the
+  component — the only other write to it is the `null` on a landed save (`BlockList.vue:166`) — and four
+  gates that read it have never once engaged:
+    - `blockEditable` (`:145-146`), whose own comment calls it "the one-at-a-time rule that keeps every
+      *other* block read-only while one is open": every block's pencil stays live while another block is
+      open, so two editors can hold two drafts of the same entity and the second save overwrites the first;
+    - the per-block delete ✕ (`:26`, `v-if="!editingBlockId && canEdit"`), which stays on screen, so the
+      block being edited can be deleted from under its own open textarea;
+    - "+ Add block" (`:68`), which stays on screen and writes the entity mid-edit;
+    - `.block-wrap.other-editing { opacity: 0.4; pointer-events: none }` (`:23`, `:208`), which never
+      applies — which is why none of the above is visible.
+  Build: emit the two events from each of the four block components that have an inline mode — on
+  `startEdit`, and on both exits (`cancel`, and a save that landed) — and bind them on all four in
+  `BlockList.vue`, not only on `TextBlock`. `GalleryBlock` has no inline editor (`GalleryBlock.vue:68`
+  takes `canEdit` and renders rows) and takes no binding. The lock must follow KOL-156's rule: a refused
+  save keeps the editor open, so it keeps the lock. Log each arm and release at `light` on the existing
+  `INLINE_EDIT_LOG_LEVEL` (`client/src/lib/inlineEdit.js:53`), naming which block took the lock and what
+  released it — a lock that sticks (every pencil dead, no ✕, no add) looks exactly like a read-only entity.
+  Files: `client/src/components/blocks/TextBlock.vue`, `AttributeBlock.vue`, `QuoteBlock.vue`,
+  `TimelineEventBlock.vue`, `client/src/components/BlockList.vue`, `client/src/lib/inlineEdit.js`,
+  `client/src/components/BlockList.test.js`, `client/src/components/blocks/TextBlock.test.js`.
+  Verify: `cd client && yarn test --run` with cases for: opening one block's editor removing every other
+  block's pencil, the ✕ and "+ Add block"; Cancel restoring all three; a save that landed restoring them; a
+  **refused** save keeping the editor open and the other blocks locked; and each of the four editors arming
+  the rule (one case per component, so a fifth block type cannot be added without one). `cd client && yarn
+  build`.
+  Out of scope: the timeline's own `isEditingTimeline` sub-mode (`BlockList.vue:6-19`), a separate switch
+  over the same list; drag-to-reorder blocks in the detail panel (still open in `docs/wishlist.md`); and
+  any change to what a save sends.
 - [x] **(KOL-175) A row's entity button is suppressed only for changeType === 'deleted' rows, but a created/updated…** (routine 2026-12-01, ac42aa4)
   Found by the grader of KOL-163 (medium, client/src/components/ActivityFeed.vue:20). A row's
   entity button is suppressed only for `changeType === 'deleted'` rows, but a `created`/`updated`

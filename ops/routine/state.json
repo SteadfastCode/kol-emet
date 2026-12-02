@@ -65,7 +65,7 @@
     "KOL-166": {
       "order": 4,
       "title": "The one-at-a-time block rule has never engaged: no block editor emits `edit-start`",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-166",
