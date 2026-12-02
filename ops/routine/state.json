@@ -65,7 +65,7 @@
     "KOL-167": {
       "order": 4,
       "title": "An entity type deleted from Settings leaves the writing tab filtering on a pill that is gone",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-167",

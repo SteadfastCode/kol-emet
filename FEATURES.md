@@ -64,33 +64,6 @@ registration, or removes a feature.
   for `diff-policy`).
 
 
-- [x] **(KOL-167) An entity type deleted from Settings leaves the writing tab filtering on a pill that is gone**
-  Found by the grader of KOL-158 (low, `client/src/components/EntityTypeSettings.vue:322`). The
-  `entity-type:deleted` frame handler repairs the category filter — `if (entityType?.name && activeCat.value === entityType.name) setCat('All')`
-  (`client/src/components/WikiLayout.vue:2097`) — and the tab that performed the write is excluded from its
-  own frame, which is the whole reason a writing tab applies the row it was answered with. `remove()`
-  patches the shared registry and emits nothing (`EntityTypeSettings.vue:322-335`); only a rename emits
-  `changed` (`:312`), and `onEntityTypesChanged` is its one listener (`WikiLayout.vue:536`, `:786-789`). So:
-  filter on a type that has no entities (every registered type gets a pill, `EntitySidebar.vue:69`,
-  whatever its count — and a type with entities cannot be deleted, the route answers 409), open Settings →
-  Entity types, remove it. `activeCat` keeps the dead name: the sidebar renders no pill for it, `All` is not
-  highlighted either because `activeCat` is non-empty (`EntitySidebar.vue:72`), and the list shows 0
-  entities with no visible filter — the exact state the frame handler exists to prevent, left unrepaired in
-  the one tab guaranteed to be looking at it.
-  Build: `remove()` emits the `changed` contract the rename already uses, carrying the deleted name and no
-  replacement, and `onEntityTypesChanged` moves `activeCat` to `All` when the filter stood on it. One
-  repair, written once, for both the writing tab and the frame.
-  Files: `client/src/components/EntityTypeSettings.vue`, `client/src/components/WikiLayout.vue`,
-  `client/src/components/EntityTypeSettings.test.js`, `client/src/components/WikiLayout.test.js`.
-  Verify: `cd client && yarn test --run` with cases for: a delete from Settings while filtering on that type
-  leaving the filter on `All`; a delete of a type that is not the active filter leaving the filter alone; a
-  **refused** delete (409 in use, 409 last type) leaving both the row and the filter; and the rename repair
-  unchanged. Plus the coverage gap the same review names: `onEntityTypeCreated` and `onEntityTypeDeleted`
-  have no case anywhere in `WikiLayout.test.js`, unlike `onEntityTypeUpdated`'s three (`:1619-1651`) — add
-  one each, driving the layout's handler rather than the composable. `cd client && yarn build`.
-  Out of scope: the empty-state copy when a filter matches nothing (a filter standing on a live type with no
-  entities is a true empty list, not this bug); reassigning entities on delete (the 409 stands); and the
-  same question for a deleted tag, which `TagSettings.vue` answers for itself.
 
 ## Proposed
 
@@ -311,6 +284,33 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-167) An entity type deleted from Settings leaves the writing tab filtering on a pill that is gone** (routine 2026-12-02, d17a985)
+  Found by the grader of KOL-158 (low, `client/src/components/EntityTypeSettings.vue:322`). The
+  `entity-type:deleted` frame handler repairs the category filter — `if (entityType?.name && activeCat.value === entityType.name) setCat('All')`
+  (`client/src/components/WikiLayout.vue:2097`) — and the tab that performed the write is excluded from its
+  own frame, which is the whole reason a writing tab applies the row it was answered with. `remove()`
+  patches the shared registry and emits nothing (`EntityTypeSettings.vue:322-335`); only a rename emits
+  `changed` (`:312`), and `onEntityTypesChanged` is its one listener (`WikiLayout.vue:536`, `:786-789`). So:
+  filter on a type that has no entities (every registered type gets a pill, `EntitySidebar.vue:69`,
+  whatever its count — and a type with entities cannot be deleted, the route answers 409), open Settings →
+  Entity types, remove it. `activeCat` keeps the dead name: the sidebar renders no pill for it, `All` is not
+  highlighted either because `activeCat` is non-empty (`EntitySidebar.vue:72`), and the list shows 0
+  entities with no visible filter — the exact state the frame handler exists to prevent, left unrepaired in
+  the one tab guaranteed to be looking at it.
+  Build: `remove()` emits the `changed` contract the rename already uses, carrying the deleted name and no
+  replacement, and `onEntityTypesChanged` moves `activeCat` to `All` when the filter stood on it. One
+  repair, written once, for both the writing tab and the frame.
+  Files: `client/src/components/EntityTypeSettings.vue`, `client/src/components/WikiLayout.vue`,
+  `client/src/components/EntityTypeSettings.test.js`, `client/src/components/WikiLayout.test.js`.
+  Verify: `cd client && yarn test --run` with cases for: a delete from Settings while filtering on that type
+  leaving the filter on `All`; a delete of a type that is not the active filter leaving the filter alone; a
+  **refused** delete (409 in use, 409 last type) leaving both the row and the filter; and the rename repair
+  unchanged. Plus the coverage gap the same review names: `onEntityTypeCreated` and `onEntityTypeDeleted`
+  have no case anywhere in `WikiLayout.test.js`, unlike `onEntityTypeUpdated`'s three (`:1619-1651`) — add
+  one each, driving the layout's handler rather than the composable. `cd client && yarn build`.
+  Out of scope: the empty-state copy when a filter matches nothing (a filter standing on a live type with no
+  entities is a true empty list, not this bug); reassigning entities on delete (the 409 stands); and the
+  same question for a deleted tag, which `TagSettings.vue` answers for itself.
 - [x] **(KOL-166) The one-at-a-time block rule has never engaged: no block editor emits `edit-start`** (routine 2026-12-02, ff1bce8)
   KOL-156's own Decision Log entry files this as "its own item". `BlockList.vue` binds
   `@edit-start="editingBlockId = block._id"` and `@edit-end="editingBlockId = null"` on `TextBlock`
