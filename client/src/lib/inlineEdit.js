@@ -42,7 +42,12 @@
  *             write landed, and what that did to the editor and the typed
  *             text, naming what reported it. "The editor closed and the text
  *             is gone" is the whole bug this file exists for, and it leaves no
- *             other trace — the save looks successful from the inside
+ *             other trace — the save looks successful from the inside.
+ *             Also `one-at-a-time:` — `BlockList` arming and releasing the
+ *             block edit lock (KOL-166), naming which block took it and what
+ *             released it (Cancel, a save that landed, or the block leaving
+ *             the list). A lock that sticks looks exactly like a read-only
+ *             entity: every pencil dead, no per-block ✕, no "+ Add block"
  *   normal  — light, plus the fields each save sends up
  *   verbose — normal, plus the payload as sent (block content and titles — a
  *             user's own text, so it is off at every lower tier)

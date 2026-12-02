@@ -41,6 +41,16 @@ const props = defineProps({
   onSave: Function,
 });
 
+/**
+ * Tells the list which block is being edited, so it can hold the one-at-a-time
+ * rule (KOL-166): `edit-start` when this editor opens, `edit-end` when it
+ * closes, with `'cancel'` or `'saved'` for *why* it closed so the lock's log
+ * can name what released it. A refused save does **not** close this editor
+ * (KOL-156), so it must not emit `edit-end` either — this is still the block
+ * being edited, and it is still holding a draft. See `BlockList.vue`.
+ */
+const emit = defineEmits(['edit-start', 'edit-end']);
+
 const isEditing = ref(false);
 const isSaving = ref(false);
 const draftText = ref('');
@@ -50,15 +60,23 @@ function startEdit() {
   draftText.value = props.block.data.text ?? '';
   draftAttr.value = props.block.data.attribution ?? '';
   isEditing.value = true;
+  emit('edit-start');
 }
-function cancel() { isEditing.value = false; }
+function cancel() {
+  isEditing.value = false;
+  emit('edit-end', 'cancel');
+}
 async function save() {
   isSaving.value = true;
   try {
     // Only a write that landed closes this editor: a refused save keeps the
-    // fields and what was typed into them (KOL-156).
+    // fields and what was typed into them (KOL-156), and keeps the
+    // one-at-a-time lock, since this is still the block being edited.
     const landed = await commitInlineEdit(props.onSave, { text: draftText.value, attribution: draftAttr.value }, `quote block ${props.block?._id ?? '(unsaved)'}`);
-    if (landed) isEditing.value = false;
+    if (landed) {
+      isEditing.value = false;
+      emit('edit-end', 'saved');
+    }
   } finally { isSaving.value = false; }
 }
 </script>

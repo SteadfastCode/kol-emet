@@ -24,6 +24,13 @@
  * false` after the await) and every "refused" case below fails on the draft it
  * no longer has; report success for a refusal (`!== false` instead of `===
  * true`) and the "reported nothing" case fails.
+ *
+ * Each editor also reports its open/closed state to the list as
+ * `edit-start`/`edit-end`, which is what holds the one-at-a-time rule
+ * (KOL-166). `edit-end` is paired with the editor *actually closing*, so a
+ * refused save emits nothing — the list would otherwise hand every other block
+ * its pencil back while this one still holds a draft of the same entity. The
+ * rule itself, including the four gates it switches, is in BlockList.test.js.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
@@ -128,6 +135,52 @@ describe('TextBlock inline editor', () => {
     expect(wrapper.get('textarea').element.value).toBe('Nobody is listening.');
   });
 
+  /**
+   * The events `BlockList` holds the one-at-a-time rule on (KOL-166). The
+   * listeners were bound on this component from KOL-156 and it emitted
+   * neither, so the rule never engaged at all; what matters here is that
+   * `edit-end` is paired with the editor *actually closing*, since the list
+   * hands every other block its pencil back on it.
+   */
+  it('reports opening its editor, so the list can lock the other blocks', async () => {
+    const wrapper = await typeInto(async () => true, 'Typed.');
+
+    expect(wrapper.emitted('edit-start')).toHaveLength(1);
+    expect(wrapper.emitted('edit-end')).toBeUndefined();
+  });
+
+  it('reports closing on Cancel, naming Cancel as the reason', async () => {
+    const wrapper = await typeInto(async () => true, 'Abandoned.');
+
+    await wrapper.get('.block-edit-actions .btn-sm:not(.primary)').trigger('click');
+
+    expect(editing(wrapper)).toBe(false);
+    expect(wrapper.emitted('edit-end')).toEqual([['cancel']]);
+  });
+
+  it('reports closing on a save that landed, naming the save as the reason', async () => {
+    const wrapper = await typeInto(async () => true, 'Finished.');
+
+    await saveButton(wrapper).trigger('click');
+    await flushPromises();
+
+    expect(editing(wrapper)).toBe(false);
+    expect(wrapper.emitted('edit-end')).toEqual([['saved']]);
+  });
+
+  it('reports nothing when the save was refused, because the editor did not close', async () => {
+    const wrapper = await typeInto(async () => false, 'Still mine.');
+
+    await saveButton(wrapper).trigger('click');
+    await flushPromises();
+
+    expect(editing(wrapper)).toBe(true);
+    // Reporting a close here would hand the other blocks their pencils back
+    // while this one still holds a draft of the same entity.
+    expect(wrapper.emitted('edit-start')).toHaveLength(1);
+    expect(wrapper.emitted('edit-end')).toBeUndefined();
+  });
+
   it('says at the light tier which editor stayed open and that the text is still there', async () => {
     localStorage.setItem('INLINE_EDIT_LOG_LEVEL', 'light');
     const said = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -210,5 +263,32 @@ describe.each(EDITORS)('$name inline editor', ({ component, block, field, typed,
     await flushPromises();
 
     expect(editing(wrapper)).toBe(false);
+  });
+
+  // KOL-166: the same three events, because `BlockList` binds the one-at-a-time
+  // rule on all four editors and an editor that stays quiet opts its block out
+  // of the rule without anything failing.
+  it('reports opening, and closing on Cancel', async () => {
+    const wrapper = await open(vi.fn(async () => true));
+    expect(wrapper.emitted('edit-start')).toHaveLength(1);
+    expect(wrapper.emitted('edit-end')).toBeUndefined();
+
+    await wrapper.get('.block-edit-actions .btn-sm:not(.primary)').trigger('click');
+
+    expect(editing(wrapper)).toBe(false);
+    expect(wrapper.emitted('edit-end')).toEqual([['cancel']]);
+  });
+
+  it('reports closing on a save that landed, and nothing on one that was refused', async () => {
+    const landed = await open(vi.fn(async () => true));
+    await saveButton(landed).trigger('click');
+    await flushPromises();
+    expect(landed.emitted('edit-end')).toEqual([['saved']]);
+
+    const refused = await open(vi.fn(async () => false));
+    await saveButton(refused).trigger('click');
+    await flushPromises();
+    expect(editing(refused)).toBe(true);
+    expect(refused.emitted('edit-end')).toBeUndefined();
   });
 });
