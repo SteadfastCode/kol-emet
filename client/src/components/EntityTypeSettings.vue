@@ -170,10 +170,17 @@ const props = defineProps({
 });
 
 /**
- * `changed` fires only for a write that moved entities — a rename cascade — and
- * carries both names, so the layout can refetch its entity list and move a
- * category filter standing on the old name. A create moves nothing, and a
- * delete is refused while anything uses the type, so neither needs it.
+ * `changed` fires for the two writes here that can leave the layout behind this
+ * screen standing on a name it no longer has, and carries names rather than the
+ * row: a rename sends both, and a delete sends the name that went with **no
+ * replacement** (KOL-167). The layout refetches its entity list for the rename
+ * alone — that is the write with a cascade behind it (KOL-151); a delete moves
+ * nothing, because the route refuses it while anything still holds the name —
+ * and for either it moves a category filter standing on `from`, to `to` or, with
+ * no `to`, back to `All`. That is the same repair the `entity-type:updated` and
+ * `entity-type:deleted` frames make in a tab that did not write, and this tab is
+ * excluded from its own frames: it is the one guaranteed to be looking at the
+ * filter that just died. A create strands nothing, so it stays silent.
  */
 const emit = defineEmits(['changed']);
 
@@ -328,6 +335,12 @@ async function remove(t) {
     applyEntityTypeDeleted(t._id, 'Settings → Entity types → Remove');
     log('light', `removed "${t.name}" (source: Settings → Entity types → Remove)`);
     reset();
+    // Dropping the row repaints the pills; it does not move a category filter
+    // standing on the type that just went, and this tab is excluded from its own
+    // `entity-type:deleted` frame — so the frame's repair never reaches the one
+    // tab certain to be looking at a dead filter (KOL-167). No replacement name:
+    // `All` is the only place left to stand, and the layout puts it there.
+    emit('changed', { from: t.name, to: null });
   } catch (err) {
     // The row stays, which is the truth: an in-use type and a workspace's last
     // type are both still there, and the sentence beside it says why.

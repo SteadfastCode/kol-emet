@@ -791,17 +791,67 @@ function onEntityRestored() {
 }
 
 /**
- * A type was renamed from the Entity types group (KOL-158). The group patches
- * the shared registry itself, so the pills are already right; what is stale
- * here is the entity list — a rename moves every entity's `category` on the
- * server (KOL-151) — and a category filter standing on the old name, which
- * would now match nothing. The same two repairs the `entity-type:updated`
- * frame makes in another tab, which this tab is excluded from because it is
- * the one that wrote.
+ * Tiered debug logging for what the entity-type registry does to *this* layout:
+ * set localStorage.ENTITY_TYPE_LOG_LEVEL to off | light | normal | verbose
+ * (default light) — the same key the shared registry, its Settings group and the
+ * server's own route read, so one setting narrates a write end to end.
+ *   light   — every category-filter repair: the name the filter was standing on,
+ *             where it went, and which write or frame said so. A filter on a
+ *             name the workspace no longer has renders as no highlighted pill at
+ *             all (KOL-167), so "what moved it, off what" is the whole question
+ *   normal  — light, plus a repair that was *not* needed, which is the other
+ *             half of the same question when a filter is found wrong later
+ */
+const TYPE_LEVELS = { off: 0, light: 1, normal: 2, verbose: 3 };
+
+function typeLog(level, msg) {
+  let configured = null;
+  try { configured = localStorage.getItem('ENTITY_TYPE_LOG_LEVEL'); } catch { /* storage blocked */ }
+  if ((TYPE_LEVELS[configured] ?? TYPE_LEVELS.light) >= TYPE_LEVELS[level]) {
+    console.log(`[entityTypes/layout:${level}] ${msg}`);
+  }
+}
+
+/**
+ * A category filter left standing on a type that was just renamed or removed.
+ * `to` is the new name for a rename and null for a removal, where `All` is the
+ * only place left to stand — and a frame that somehow named no `to` is the same
+ * case, because the name on screen is gone either way.
+ *
+ * One repair, written once, for the two tabs that need it: the tab that
+ * performed the write (`changed` from the Entity types group) and the tab that
+ * was told by an `entity-type:updated` or `entity-type:deleted` frame. Without
+ * it the pill the user is standing on matches nothing — and for a removal it is
+ * not even rendered, with `All` unhighlighted because `activeCat` is not empty —
+ * so the sidebar shows 0 entities under no visible filter, which is
+ * indistinguishable from a workspace that lost them (KOL-151, KOL-167).
+ */
+function repairCategoryFilter(from, to, source) {
+  if (!from || activeCat.value !== from) {
+    typeLog('normal', `no category-filter repair needed: the filter is on "${activeCat.value}", not "${from ?? 'a type the frame did not name'}" (source: ${source})`);
+    return;
+  }
+  setCat(to || 'All');
+  typeLog('light', `moved the category filter off "${from}" to "${activeCat.value}" (source: ${source})`);
+}
+
+/**
+ * A type was renamed or removed from the Entity types group (KOL-158,
+ * KOL-167). The group patches the shared registry itself, so the pills are
+ * already right; what is stale here is the entity list — a rename moves every
+ * entity's `category` on the server (KOL-151) — and a category filter standing
+ * on the name that changed, which would now match nothing. The same repairs the
+ * `entity-type:updated` and `entity-type:deleted` frames make in another tab,
+ * which this tab is excluded from because it is the one that wrote.
+ *
+ * Only a rename refetches: `to` is the new name, and its absence is a removal,
+ * which the route refuses while any entity still holds the name — so there is
+ * nothing in the list to move and a request would buy nothing.
  */
 function onEntityTypesChanged({ from, to } = {}) {
-  loadEntities('Settings → Entity types renamed');
-  if (from && to && activeCat.value === from) setCat(to);
+  const source = `Settings → Entity types → ${to ? 'Save' : 'Remove'}`;
+  if (to) loadEntities('Settings → Entity types renamed');
+  repairCategoryFilter(from, to, source);
 }
 
 /**
@@ -2096,7 +2146,7 @@ useEvents({
 
   onEntityTypeUpdated({ entityType, from, to, relabelled, actor }) {
     applyEntityTypeUpdate(entityType, 'an entity-type:updated frame');
-    if (from && to && activeCat.value === from) setCat(to);
+    repairCategoryFilter(from, to, 'an entity-type:updated frame');
 
     const moved = relabelled?.entities ?? 0;
     addToast({
@@ -2113,7 +2163,9 @@ useEvents({
   // delete is refused while anything still names the type. The one thing a
   // delete can leave behind is a filter standing on a pill that no longer
   // exists, which would read as a workspace that lost its entities, so it goes
-  // back to All.
+  // back to All — through `repairCategoryFilter`, the one repair the Entity
+  // types group's own `changed` goes through too (KOL-167): the tab that wrote
+  // is excluded from this frame, and it is the tab looking at that filter.
   onEntityTypeCreated({ entityType, actor }) {
     applyEntityTypeCreated(entityType, 'an entity-type:created frame');
     addToast({
@@ -2126,7 +2178,7 @@ useEvents({
 
   onEntityTypeDeleted({ entityTypeId, entityType, actor }) {
     applyEntityTypeDeleted(entityTypeId ?? entityType?._id, 'an entity-type:deleted frame');
-    if (entityType?.name && activeCat.value === entityType.name) setCat('All');
+    repairCategoryFilter(entityType?.name, null, 'an entity-type:deleted frame');
     addToast({
       actorLabel: actor?.label ?? 'Entity types',
       actorType:  actor?.type ?? 'system',

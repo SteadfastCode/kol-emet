@@ -9,7 +9,7 @@
  * route's four verbs. A user could neither add a type, rename one, recolour a pill, reorder them
  * nor remove one nothing uses — the only client that could was an MCP connector.
  *
- * Four properties, each of which was the hole:
+ * Five properties, each of which was the hole:
  *
  *   **It asks for nothing when it opens.** The list is the module-level registry `useEntityTypes`
  *   holds — the same copy the pills, the pickers and every category colour read — and the three
@@ -28,13 +28,22 @@
  *   so the other tab's create and delete arrive as `applyEntityTypeCreated` /
  *   `applyEntityTypeDeleted` — a row appears and disappears with no second `GET /entity-types`.
  *
+ *   **A write that strands a name says so, and a refused one does not** (KOL-167). A rename emits
+ *   `changed` with both names and a delete with the name that went and no replacement, because
+ *   dropping the row repaints the pills but leaves a category filter standing on a type the
+ *   workspace no longer has — and this tab, excluded from its own `entity-type:deleted` frame, is
+ *   the one certain to be looking at it. Both 409s emit nothing: a filter must not move off a type
+ *   that is still there.
+ *
  * The server's own rules — the 409s, the audited rename cascade, the 413 bound, the frames — are in
  * server/tests/http/entityTypes.test.js. Where the group sits in Settings is in WikiLayout.test.js.
  *
  * Falsification: drop the sort in `rows` and the ordering case fails; post `newName` untrimmed and
  * the add case fails; close the editor on a refusal and the refused-rename case loses its input;
  * render the `warning` in `.type-error` and that case fails; call `loadEntityTypes` on mount and
- * every case fails on an unexpected request; drop the `canWrite` gate and the viewer case fails.
+ * every case fails on an unexpected request; drop the `canWrite` gate and the viewer case fails;
+ * drop the `changed` a delete emits and the removal case fails, and the layout goes on filtering on
+ * a pill that is gone (WikiLayout.test.js has the other end of that).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
@@ -235,6 +244,10 @@ describe('EntityTypeSettings', () => {
 
     expect(calls.map((c) => c.key)).toEqual(['DELETE /entity-types/t3']);
     expect(names(wrapper)).toEqual(['Characters', 'Worlds']);
+    // And it tells the parent what went, with no replacement name (KOL-167): the pills are
+    // patched here, but a category filter standing on "Airships" is the layout's to move, and
+    // this tab is excluded from its own entity-type:deleted frame.
+    expect(wrapper.emitted('changed')).toEqual([[{ from: 'Airships', to: null }]]);
   });
 
   it('a delete refused while the type is in use names the count, and keeps the row', async () => {
@@ -252,6 +265,9 @@ describe('EntityTypeSettings', () => {
     expect(row.get('.type-error').text())
       .toBe('Cannot delete: 3 entities and 1 relationship type use "Characters"');
     expect(names(wrapper)).toContain('Characters');
+    // Nothing was removed, so nothing is said: a `changed` here would move a layout filter off a
+    // type that is still there, out of a write that was refused (KOL-167).
+    expect(wrapper.emitted('changed')).toBeUndefined();
   });
 
   it('the last-type refusal says why, in the server\'s words', async () => {
@@ -266,6 +282,9 @@ describe('EntityTypeSettings', () => {
 
     expect(itemFor(wrapper, 'Worlds').get('.type-error').text())
       .toBe('Cannot delete "Worlds": a workspace keeps at least one entity type');
+    // The row stays and so does the filter: the refusal is silent to the parent.
+    expect(names(wrapper)).toContain('Worlds');
+    expect(wrapper.emitted('changed')).toBeUndefined();
   });
 
   it('the two frames add and remove a row with no refetch', async () => {
