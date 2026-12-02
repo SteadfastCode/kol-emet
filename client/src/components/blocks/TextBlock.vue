@@ -48,6 +48,20 @@ const props = defineProps({
   onSave: Function,
 });
 
+/**
+ * Tells the list which block is being edited, so it can hold the one-at-a-time
+ * rule (KOL-166): `edit-start` when this editor opens, `edit-end` when it
+ * closes, with `'cancel'` or `'saved'` for *why* it closed so the lock's log
+ * can name what released it. `BlockList` has bound both since KOL-156 and no
+ * block editor emitted either, so the rule — every other block read-only, no
+ * per-block ✕, no "+ Add block" while one editor is open — never engaged.
+ *
+ * The pairing is the whole contract: a refused save does **not** close this
+ * editor (KOL-156), so it must not emit `edit-end` either, or the list would
+ * hand the pencil back to every other block while this one still holds a draft.
+ */
+const emit = defineEmits(['edit-start', 'edit-end']);
+
 const entities = inject('entities', ref([]));
 const followLink = inject('followLink', () => {});
 
@@ -79,6 +93,7 @@ function handleClick(e) {
 
 function cancel() {
   isEditing.value = false;
+  emit('edit-end', 'cancel');
 }
 
 async function save() {
@@ -90,8 +105,13 @@ async function save() {
       `text block ${props.block?._id ?? '(unsaved)'}`,
     );
     // Only a write that landed closes this editor: a refused save keeps the
-    // textarea and the markdown in it, which is the only copy there is.
-    if (landed) isEditing.value = false;
+    // textarea and the markdown in it, which is the only copy there is — and
+    // keeps the one-at-a-time lock with it, since this is still the block
+    // being edited.
+    if (landed) {
+      isEditing.value = false;
+      emit('edit-end', 'saved');
+    }
   } finally {
     isSaving.value = false;
   }
@@ -101,6 +121,7 @@ async function save() {
 function startEdit() {
   draft.value = props.block.data.markdown ?? '';
   isEditing.value = true;
+  emit('edit-start');
 }
 </script>
 
