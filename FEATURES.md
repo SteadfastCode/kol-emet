@@ -64,7 +64,7 @@ registration, or removes a feature.
   for `diff-policy`).
 
 
-- [ ] **(KOL-167) An entity type deleted from Settings leaves the writing tab filtering on a pill that is gone**
+- [x] **(KOL-167) An entity type deleted from Settings leaves the writing tab filtering on a pill that is gone**
   Found by the grader of KOL-158 (low, `client/src/components/EntityTypeSettings.vue:322`). The
   `entity-type:deleted` frame handler repairs the category filter — `if (entityType?.name && activeCat.value === entityType.name) setCat('All')`
   (`client/src/components/WikiLayout.vue:2097`) — and the tab that performed the write is excluded from its

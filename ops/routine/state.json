@@ -62,13 +62,13 @@
       "runId": null,
       "lastFail": null
     },
-    "KOL-166": {
+    "KOL-167": {
       "order": 4,
-      "title": "The one-at-a-time block rule has never engaged: no block editor emits `edit-start`",
-      "status": "done",
+      "title": "An entity type deleted from Settings leaves the writing tab filtering on a pill that is gone",
+      "status": "claimed",
       "attempts": 1,
       "cluster": null,
-      "branch": "routine/item/KOL-166",
+      "branch": "routine/item/KOL-167",
       "dependsOn": [],
       "needsHuman": false,
       "proposed": false,
@@ -76,30 +76,12 @@
       "distribute": null,
       "coldReview": false,
       "notBefore": null,
-      "claimedAtUtc": "2026-12-02T21:46:11.359Z",
+      "claimedAtUtc": "2026-12-02T22:02:37.050Z",
       "runId": "2026-12-02T21:44:43.539Z",
       "lastFail": null
     },
-    "KOL-167": {
-      "order": 5,
-      "title": "An entity type deleted from Settings leaves the writing tab filtering on a pill that is gone",
-      "status": "pending",
-      "attempts": 0,
-      "cluster": null,
-      "branch": null,
-      "dependsOn": [],
-      "needsHuman": false,
-      "proposed": false,
-      "priority": false,
-      "distribute": null,
-      "coldReview": false,
-      "notBefore": null,
-      "claimedAtUtc": null,
-      "runId": null,
-      "lastFail": null
-    },
     "KOL-014": {
-      "order": 6,
+      "order": 5,
       "title": "Per-user MCP identity instead of the global Settings.mcpUserId singleton",
       "status": "pending",
       "attempts": 0,
@@ -117,7 +99,7 @@
       "lastFail": null
     },
     "KOL-018": {
-      "order": 7,
+      "order": 6,
       "title": "Post-trial self-hosted fallback",
       "status": "pending",
       "attempts": 0,
@@ -135,7 +117,7 @@
       "lastFail": null
     },
     "KOL-019": {
-      "order": 8,
+      "order": 7,
       "title": "Lift the ChangeLog 30-day TTL for versioned workspaces",
       "status": "pending",
       "attempts": 0,
@@ -153,7 +135,7 @@
       "lastFail": null
     },
     "KOL-125": {
-      "order": 9,
+      "order": 8,
       "title": "A local model is configured by a URL, not an API key: Ollama as a first-class provider",
       "status": "pending",
       "attempts": 0,
@@ -171,7 +153,7 @@
       "lastFail": null
     },
     "KOL-168": {
-      "order": 10,
+      "order": 9,
       "title": "A cleared order box silently writes `order: 0` and moves the row to the top of every list",
       "status": "pending",
       "attempts": 0,
@@ -189,7 +171,7 @@
       "lastFail": null
     },
     "KOL-169": {
-      "order": 11,
+      "order": 10,
       "title": "The rename cascade reverts a concurrent category edit and signs the ChangeLog for it",
       "status": "pending",
       "attempts": 0,
@@ -207,7 +189,7 @@
       "lastFail": null
     },
     "KOL-170": {
-      "order": 12,
+      "order": 11,
       "title": "`POST /relationship-types` answers 500 for a non-string name, which three places call a 400",
       "status": "pending",
       "attempts": 0,
@@ -225,7 +207,7 @@
       "lastFail": null
     },
     "KOL-171": {
-      "order": 13,
+      "order": 12,
       "title": "A refused rename says the name is taken, not which row holds it — though the 409 carries it",
       "status": "pending",
       "attempts": 0,
@@ -243,7 +225,7 @@
       "lastFail": null
     },
     "KOL-172": {
-      "order": 14,
+      "order": 13,
       "title": "The drafts list stops at 50 with no cursor, and a truncated list looks complete",
       "status": "pending",
       "attempts": 0,
@@ -261,7 +243,7 @@
       "lastFail": null
     },
     "KOL-173": {
-      "order": 15,
+      "order": 14,
       "title": "A question can only be born inside an entity: the workspace panel reads every question and creates none",
       "status": "pending",
       "attempts": 0,
@@ -276,6 +258,24 @@
       "notBefore": null,
       "claimedAtUtc": null,
       "runId": null,
+      "lastFail": null
+    },
+    "KOL-166": {
+      "order": null,
+      "title": "The one-at-a-time block rule has never engaged: no block editor emits `edit-start`",
+      "status": "done",
+      "attempts": 1,
+      "cluster": null,
+      "branch": "routine/item/KOL-166",
+      "dependsOn": [],
+      "needsHuman": false,
+      "proposed": false,
+      "priority": false,
+      "distribute": null,
+      "coldReview": false,
+      "notBefore": null,
+      "claimedAtUtc": "2026-12-02T21:46:11.359Z",
+      "runId": "2026-12-02T21:44:43.539Z",
       "lastFail": null
     },
     "KOL-175": {
