@@ -1,0 +1,197 @@
+{
+  "item": "KOL-175",
+  "repo": "kol-emet",
+  "mergeSha": "ac42aa46f46a69056cbf5013123eb0a723c9bf78",
+  "completedAtUtc": "2026-12-01T09:02:53.426Z",
+  "completeRunId": "2026-12-01T08:48:43.582Z",
+  "reviewRunId": "2026-12-02T08:00:59.985Z",
+  "reviewedAtUtc": "2026-12-02T08:05:46.149Z",
+  "model": "qwen2.5-coder:14b",
+  "promptVersion": "v6",
+  "diffBytes": 54787,
+  "contextFiles": 7,
+  "excluded": [],
+  "chunks": [
+    {
+      "files": [
+        "client/src/components/ActivityFeed.test.js"
+      ],
+      "part": null,
+      "bytes": 6360,
+      "contextBytes": 8000,
+      "promptTokens": 4573,
+      "completionTokens": 290,
+      "latencyMs": 41663,
+      "findings": 1,
+      "needs": 3,
+      "critiqued": 1,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "client/src/components/ActivityFeed.vue"
+      ],
+      "part": null,
+      "bytes": 8300,
+      "contextBytes": 0,
+      "promptTokens": 2900,
+      "completionTokens": 280,
+      "latencyMs": 21027,
+      "findings": 1,
+      "needs": 2,
+      "critiqued": 1,
+      "dropped": 1,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "client/src/components/WikiLayout.test.js"
+      ],
+      "part": null,
+      "bytes": 8915,
+      "contextBytes": 0,
+      "promptTokens": 2982,
+      "completionTokens": 91,
+      "latencyMs": 12176,
+      "findings": 0,
+      "needs": 1,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "client/src/components/WikiLayout.vue"
+      ],
+      "part": null,
+      "bytes": 8074,
+      "contextBytes": 0,
+      "promptTokens": 2985,
+      "completionTokens": 260,
+      "latencyMs": 20327,
+      "findings": 1,
+      "needs": 2,
+      "critiqued": 1,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "client/src/composables/useEntities.js",
+        "client/src/composables/useEntities.test.js"
+      ],
+      "part": null,
+      "bytes": 13849,
+      "contextBytes": 0,
+      "promptTokens": 4359,
+      "completionTokens": 61,
+      "latencyMs": 15496,
+      "findings": 0,
+      "needs": 1,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "docs/api.md",
+        "kol_emet_spec.md"
+      ],
+      "part": null,
+      "bytes": 9289,
+      "contextBytes": 5119,
+      "promptTokens": 4326,
+      "completionTokens": 366,
+      "latencyMs": 30977,
+      "findings": 1,
+      "needs": 3,
+      "critiqued": 1,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    }
+  ],
+  "findings": [
+    {
+      "file": "client/src/components/ActivityFeed.vue",
+      "line": 1614,
+      "severity": "high",
+      "confidence": 1,
+      "summary": "Uncaught rejection in `openEntry` method when selecting a deleted entity.",
+      "scenario": "When a user clicks on a 'created' or 'updated' row for an entity that was later deleted, the `openEntry` method pushes a panel with the stale title and calls `selectEntity(id)` without awaiting or catching its rejection. Since `getEntity` rejects on a 404, this unhandled rejection can lead to unexpected behavior, such as displaying incorrect entity content or leaving `selectedEntity` unchanged.",
+      "critique": {
+        "verdict": "supported",
+        "reason": "The code does not handle the rejection from `selectEntity(id)` when the entity is deleted."
+      }
+    },
+    {
+      "file": "client/src/components/WikiLayout.vue",
+      "line": 1627,
+      "severity": "high",
+      "confidence": 0.9,
+      "summary": "Unhandled rejection in `selectEntity` when entity is deleted.",
+      "scenario": "When a user clicks on a 'created' or 'updated' row for an entity that was later deleted, the `openEntry` function calls `selectEntity(id)` without awaiting or catching its rejection. Since `getEntity` rejects with a 404 error when the entity is not found, this unhandled rejection can lead to unexpected behavior, such as displaying stale data or no data at all in the detail panel.",
+      "critique": {
+        "verdict": "supported",
+        "reason": "`selectEntity(id)` is called without awaiting or catching its rejection."
+      }
+    },
+    {
+      "file": "client/src/components/ActivityFeed.vue",
+      "line": 20,
+      "severity": "medium",
+      "confidence": 1,
+      "summary": "A row's entity button is suppressed only for `changeType === 'deleted'` rows, but a `created`/`updated` row for an entity that was deleted later in the same 30-day trail is still clickable.",
+      "scenario": "When a user clicks on a `created` or `updated` row of an entity that was subsequently deleted, the `openEntry` function pushes a panel with the row's stale title and calls `selectEntity(id)` without awaiting or catching it. Since `getEntity` rejects on the 404, the rejection is unhandled, and `selectedEntity` keeps its previous value, leading to a user seeing a panel titled e.g. 'Signal Box' showing another entity's content (or an empty detail panel) with no error.",
+      "critique": {
+        "verdict": "supported",
+        "reason": "The code does not handle the scenario where a `created` or `updated` row of an entity that was subsequently deleted is clicked, leading to unhandled rejection and stale content display."
+      }
+    }
+  ],
+  "triage": {
+    "auth": {
+      "touched": true,
+      "evidence": "client/src/composables/useEntities.js:103"
+    },
+    "secrets": {
+      "touched": false,
+      "evidence": null
+    },
+    "money": {
+      "touched": false,
+      "evidence": null
+    },
+    "destructive": {
+      "touched": false,
+      "evidence": null
+    },
+    "externalApi": {
+      "touched": true,
+      "evidence": "client/src/composables/useEntities.js:137"
+    },
+    "release": {
+      "touched": false,
+      "evidence": null
+    }
+  },
+  "summary": "The `openEntry` method in `WikiLayout.vue` does not handle the rejection from `selectEntity(id)` when selecting a deleted entity, leading to unhandled promise rejections and potential UI issues. · The change introduces a new computed property `goneEntityIds` to track entities that are no longer available, and updates the button rendering logic to use this information. However, it does not handle the rejection from `selectEntity(id)` when an entity is deleted. · The diff introduces a new test suite to handle the case where an entity that did not open is displayed. However, it does not address the issue of unhandled rejections in `openEntry` when selecting a deleted entity. · The change introduces a new error handling mechanism for failed entity opens, but it does not address the issue of unhandled rejections when attempting to select an entity that has been deleted. · No real defects found, but additional context is needed to fully understand the impact of the changes. · The change aims to address the issue where a `created` or `updated` row of an entity that was subsequently deleted is still clickable, leading to a user seeing stale content. However, the implementation does not handle the rejection from `getEntity` properly, resulting in unhandled errors and potential display issues.",
+  "errors": [],
+  "usage": {
+    "promptTokens": 57924,
+    "completionTokens": 2290
+  },
+  "latencyMs": 284885
+}
