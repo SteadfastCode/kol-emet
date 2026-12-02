@@ -25,6 +25,7 @@ import PasskeySettings from './PasskeySettings.vue';
 import ActivityFeed from './ActivityFeed.vue';
 import RecentlyDeleted from './RecentlyDeleted.vue';
 import TagSettings from './TagSettings.vue';
+import EntityTypeSettings from './EntityTypeSettings.vue';
 import EntitySidebar from './EntitySidebar.vue';
 import EntityDetail from './EntityDetail.vue';
 import EntityEditor from './EntityEditor.vue';
@@ -299,6 +300,79 @@ describe('WikiLayout settings', () => {
 
     await listTab(wrapper).trigger('click');
     expect(wrapper.findComponent(PasskeySettings).exists()).toBe(false);
+  });
+
+  /**
+   * The Entity types group's two stranding writes, from the tab that performed them (KOL-158,
+   * KOL-167). The group patches the shared registry itself, so the pills behind Settings are
+   * already right; what only this layout can repair is the entity list — a rename moves every
+   * entity's `category` on the server (KOL-151) — and a category filter standing on the name that
+   * changed. The tab that wrote is excluded from its own `entity-type:*` frame, so the frame
+   * handlers below never run here: these three cases are the only account this tab gets, and it is
+   * the tab guaranteed to be looking at the filter.
+   *
+   * Falsification: drop the `changed` listener and all three fail; call `loadEntities` for a
+   * removal and the removal case fails on a request nothing asked for; move the filter on the
+   * removal of a type nobody is filtering on and the third fails.
+   */
+  const openEntityTypes = async (wrapper) => {
+    await settingsTab(wrapper).trigger('click');
+    const group = wrapper.findComponent(EntityTypeSettings);
+    expect(group.exists()).toBe(true);
+    return group;
+  };
+
+  it('refetches the entity list and moves the filter when the Entity types group renames a type', async () => {
+    const wrapper = shallowMount(WikiLayout);
+    const sidebar = wrapper.findComponent(EntitySidebar);
+    sidebar.vm.$emit('set-cat', 'Characters');
+    await wrapper.vm.$nextTick();
+    expect(sidebar.props('activeCat')).toBe('Characters');
+
+    const group = await openEntityTypes(wrapper);
+    const before = loadEntities.mock.calls.length;
+    group.vm.$emit('changed', { from: 'Characters', to: 'People' });
+    await wrapper.vm.$nextTick();
+
+    // The cascade moved every entity that held the old name, so the list this tab holds is stale.
+    expect(loadEntities.mock.calls.length).toBe(before + 1);
+    expect(sidebar.props('activeCat')).toBe('People');
+  });
+
+  it('moves a filter standing on a type the Entity types group removed to All, and refetches nothing', async () => {
+    const wrapper = shallowMount(WikiLayout);
+    const sidebar = wrapper.findComponent(EntitySidebar);
+    sidebar.vm.$emit('set-cat', 'Airships');
+    await wrapper.vm.$nextTick();
+    expect(sidebar.props('activeCat')).toBe('Airships');
+
+    const group = await openEntityTypes(wrapper);
+    const before = loadEntities.mock.calls.length;
+    // The removal's contract: the name that went, and no replacement.
+    group.vm.$emit('changed', { from: 'Airships', to: null });
+    await wrapper.vm.$nextTick();
+
+    // Left on "Airships" the sidebar renders no highlighted pill at all — not even All, because
+    // `activeCat` is not empty — and lists 0 entities under no visible filter.
+    expect(sidebar.props('activeCat')).toBe('All');
+    // And nothing was refetched: the route refuses a delete while any entity holds the name, so
+    // no row in this list moved.
+    expect(loadEntities.mock.calls.length).toBe(before);
+  });
+
+  it('leaves a filter on another type alone when one is removed', async () => {
+    const wrapper = shallowMount(WikiLayout);
+    const sidebar = wrapper.findComponent(EntitySidebar);
+    sidebar.vm.$emit('set-cat', 'Worlds');
+    await wrapper.vm.$nextTick();
+
+    const group = await openEntityTypes(wrapper);
+    const before = loadEntities.mock.calls.length;
+    group.vm.$emit('changed', { from: 'Airships', to: null });
+    await wrapper.vm.$nextTick();
+
+    expect(sidebar.props('activeCat')).toBe('Worlds');
+    expect(loadEntities.mock.calls.length).toBe(before);
   });
 
   it('hands the Tags group the entity list it already holds, and refetches when it changes', async () => {
@@ -1672,6 +1746,86 @@ describe('WikiLayout live sync', () => {
     await wrapper.vm.$nextTick();
 
     sseHandlers().onEntityTypeUpdated(TYPE_FRAME);
+    await wrapper.vm.$nextTick();
+
+    expect(sidebar.props('activeCat')).toBe('Worlds');
+  });
+
+  /**
+   * The registry's other two frames (KOL-158), which had no case here at all until KOL-167 —
+   * `onEntityTypeUpdated` above had three. Each patches the shared list from the payload rather
+   * than refetching it, because the frame carries the whole row; neither touches an entity, so
+   * neither reloads the sidebar. A delete has the one repair a create does not: it can leave this
+   * tab filtering on a pill it no longer renders, and that goes through the same
+   * `repairCategoryFilter` the Entity types group's `changed` uses.
+   *
+   * Falsification: drop either handler from the `useEvents` call and the matching case fails on a
+   * registry never patched; drop the `repairCategoryFilter` call from `onEntityTypeDeleted` and the
+   * sidebar is left filtering on a type the workspace does not have.
+   */
+  const CREATED_FRAME = {
+    entityType: { _id: 't9', name: 'Signals', icon: null, color: { bg: null, text: null }, order: 2 },
+    actor: { label: 'bob@example.test', type: 'user' },
+  };
+  const DELETED_FRAME = {
+    entityTypeId: 't3',
+    entityType: { _id: 't3', name: 'Airships', icon: null, color: { bg: null, text: null }, order: 1 },
+    actor: { label: 'bob@example.test', type: 'user' },
+  };
+
+  it('adds a type to the shared registry from a frame, with no second request and no reload', async () => {
+    applyEntityTypeCreated.mockClear();
+    loadEntityTypes.mockClear();
+    const wrapper = shallowMount(WikiLayout);
+    loadEntityTypes.mockClear();   // the mount's own load
+    const before = loadEntities.mock.calls.length;
+
+    sseHandlers().onEntityTypeCreated(CREATED_FRAME);
+    await wrapper.vm.$nextTick();
+
+    expect(applyEntityTypeCreated).toHaveBeenCalledTimes(1);
+    expect(applyEntityTypeCreated.mock.calls[0][0]).toEqual(CREATED_FRAME.entityType);
+    expect(applyEntityTypeCreated.mock.calls[0][1]).toMatch(/entity-type:created/);
+    expect(loadEntityTypes).not.toHaveBeenCalled();
+    // A create moves no entity, so the sidebar is not stale.
+    expect(loadEntities.mock.calls.length).toBe(before);
+    expect(addToast).toHaveBeenCalledTimes(1);
+    expect(addToast.mock.calls[0][0]).toMatchObject({ actorLabel: 'bob@example.test' });
+    expect(addToast.mock.calls[0][0].message).toContain('Signals');
+  });
+
+  it('drops a type from the registry on a frame and moves a filter standing on it to All', async () => {
+    applyEntityTypeDeleted.mockClear();
+    loadEntityTypes.mockClear();
+    const wrapper = shallowMount(WikiLayout);
+    loadEntityTypes.mockClear();
+    const sidebar = wrapper.findComponent(EntitySidebar);
+    sidebar.vm.$emit('set-cat', 'Airships');
+    await wrapper.vm.$nextTick();
+    const before = loadEntities.mock.calls.length;
+
+    sseHandlers().onEntityTypeDeleted(DELETED_FRAME);
+    await wrapper.vm.$nextTick();
+
+    expect(applyEntityTypeDeleted).toHaveBeenCalledTimes(1);
+    expect(applyEntityTypeDeleted.mock.calls[0][0]).toBe('t3');
+    expect(applyEntityTypeDeleted.mock.calls[0][1]).toMatch(/entity-type:deleted/);
+    expect(loadEntityTypes).not.toHaveBeenCalled();
+    // The pill is gone; standing on its name shows 0 entities under no visible filter.
+    expect(sidebar.props('activeCat')).toBe('All');
+    // A delete is refused while any entity holds the name, so nothing in the list moved.
+    expect(loadEntities.mock.calls.length).toBe(before);
+    expect(addToast).toHaveBeenCalledTimes(1);
+    expect(addToast.mock.calls[0][0].message).toContain('Airships');
+  });
+
+  it('leaves a filter on another type alone when a frame deletes one', async () => {
+    const wrapper = shallowMount(WikiLayout);
+    const sidebar = wrapper.findComponent(EntitySidebar);
+    sidebar.vm.$emit('set-cat', 'Worlds');
+    await wrapper.vm.$nextTick();
+
+    sseHandlers().onEntityTypeDeleted(DELETED_FRAME);
     await wrapper.vm.$nextTick();
 
     expect(sidebar.props('activeCat')).toBe('Worlds');
