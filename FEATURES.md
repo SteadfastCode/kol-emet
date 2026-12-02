@@ -63,9 +63,69 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
+- [ ] **(KOL-166) The one-at-a-time block rule has never engaged: no block editor emits `edit-start`**
+  KOL-156's own Decision Log entry files this as "its own item". `BlockList.vue` binds
+  `@edit-start="editingBlockId = block._id"` and `@edit-end="editingBlockId = null"` on `TextBlock`
+  (`client/src/components/BlockList.vue:37-38`), and `TextBlock.vue` has **no `defineEmits` at all** — it
+  keeps `isEditing` to itself (`client/src/components/blocks/TextBlock.vue:54`, `:81`, `:103`), as do
+  `AttributeBlock` (`:49`, `:51`), `QuoteBlock` (`:52`, `:54`) and `TimelineEventBlock` (`:76`, `:78`),
+  none of which is bound to the listeners either. So `editingBlockId` is `null` for the whole life of the
+  component — the only other write to it is the `null` on a landed save (`BlockList.vue:166`) — and four
+  gates that read it have never once engaged:
+    - `blockEditable` (`:145-146`), whose own comment calls it "the one-at-a-time rule that keeps every
+      *other* block read-only while one is open": every block's pencil stays live while another block is
+      open, so two editors can hold two drafts of the same entity and the second save overwrites the first;
+    - the per-block delete ✕ (`:26`, `v-if="!editingBlockId && canEdit"`), which stays on screen, so the
+      block being edited can be deleted from under its own open textarea;
+    - "+ Add block" (`:68`), which stays on screen and writes the entity mid-edit;
+    - `.block-wrap.other-editing { opacity: 0.4; pointer-events: none }` (`:23`, `:208`), which never
+      applies — which is why none of the above is visible.
+  Build: emit the two events from each of the four block components that have an inline mode — on
+  `startEdit`, and on both exits (`cancel`, and a save that landed) — and bind them on all four in
+  `BlockList.vue`, not only on `TextBlock`. `GalleryBlock` has no inline editor (`GalleryBlock.vue:68`
+  takes `canEdit` and renders rows) and takes no binding. The lock must follow KOL-156's rule: a refused
+  save keeps the editor open, so it keeps the lock. Log each arm and release at `light` on the existing
+  `INLINE_EDIT_LOG_LEVEL` (`client/src/lib/inlineEdit.js:53`), naming which block took the lock and what
+  released it — a lock that sticks (every pencil dead, no ✕, no add) looks exactly like a read-only entity.
+  Files: `client/src/components/blocks/TextBlock.vue`, `AttributeBlock.vue`, `QuoteBlock.vue`,
+  `TimelineEventBlock.vue`, `client/src/components/BlockList.vue`, `client/src/lib/inlineEdit.js`,
+  `client/src/components/BlockList.test.js`, `client/src/components/blocks/TextBlock.test.js`.
+  Verify: `cd client && yarn test --run` with cases for: opening one block's editor removing every other
+  block's pencil, the ✕ and "+ Add block"; Cancel restoring all three; a save that landed restoring them; a
+  **refused** save keeping the editor open and the other blocks locked; and each of the four editors arming
+  the rule (one case per component, so a fifth block type cannot be added without one). `cd client && yarn
+  build`.
+  Out of scope: the timeline's own `isEditingTimeline` sub-mode (`BlockList.vue:6-19`), a separate switch
+  over the same list; drag-to-reorder blocks in the detail panel (still open in `docs/wishlist.md`); and
+  any change to what a save sends.
 
-
-
+- [ ] **(KOL-167) An entity type deleted from Settings leaves the writing tab filtering on a pill that is gone**
+  Found by the grader of KOL-158 (low, `client/src/components/EntityTypeSettings.vue:322`). The
+  `entity-type:deleted` frame handler repairs the category filter — `if (entityType?.name && activeCat.value === entityType.name) setCat('All')`
+  (`client/src/components/WikiLayout.vue:2097`) — and the tab that performed the write is excluded from its
+  own frame, which is the whole reason a writing tab applies the row it was answered with. `remove()`
+  patches the shared registry and emits nothing (`EntityTypeSettings.vue:322-335`); only a rename emits
+  `changed` (`:312`), and `onEntityTypesChanged` is its one listener (`WikiLayout.vue:536`, `:786-789`). So:
+  filter on a type that has no entities (every registered type gets a pill, `EntitySidebar.vue:69`,
+  whatever its count — and a type with entities cannot be deleted, the route answers 409), open Settings →
+  Entity types, remove it. `activeCat` keeps the dead name: the sidebar renders no pill for it, `All` is not
+  highlighted either because `activeCat` is non-empty (`EntitySidebar.vue:72`), and the list shows 0
+  entities with no visible filter — the exact state the frame handler exists to prevent, left unrepaired in
+  the one tab guaranteed to be looking at it.
+  Build: `remove()` emits the `changed` contract the rename already uses, carrying the deleted name and no
+  replacement, and `onEntityTypesChanged` moves `activeCat` to `All` when the filter stood on it. One
+  repair, written once, for both the writing tab and the frame.
+  Files: `client/src/components/EntityTypeSettings.vue`, `client/src/components/WikiLayout.vue`,
+  `client/src/components/EntityTypeSettings.test.js`, `client/src/components/WikiLayout.test.js`.
+  Verify: `cd client && yarn test --run` with cases for: a delete from Settings while filtering on that type
+  leaving the filter on `All`; a delete of a type that is not the active filter leaving the filter alone; a
+  **refused** delete (409 in use, 409 last type) leaving both the row and the filter; and the rename repair
+  unchanged. Plus the coverage gap the same review names: `onEntityTypeCreated` and `onEntityTypeDeleted`
+  have no case anywhere in `WikiLayout.test.js`, unlike `onEntityTypeUpdated`'s three (`:1619-1651`) — add
+  one each, driving the layout's handler rather than the composable. `cd client && yarn build`.
+  Out of scope: the empty-state copy when a filter matches nothing (a filter standing on a live type with no
+  entities is a true empty list, not this bug); reassigning entities on delete (the 409 stands); and the
+  same question for a deleted tag, which `TagSettings.vue` answers for itself.
 
 ## Proposed
 
@@ -112,70 +172,6 @@ registration, or removes a feature.
   `cd client && yarn build`.
   Out of scope: shipping, packaging or pulling models for Ollama; a per-workspace default provider (it is per request
   today); the Responses-API/MCP relay path (Ollama advertises no `responsesApi`); and any change to what `steadfast` is.
-
-- [ ] **(KOL-166) The one-at-a-time block rule has never engaged: no block editor emits `edit-start`** [proposed]
-  KOL-156's own Decision Log entry files this as "its own item". `BlockList.vue` binds
-  `@edit-start="editingBlockId = block._id"` and `@edit-end="editingBlockId = null"` on `TextBlock`
-  (`client/src/components/BlockList.vue:37-38`), and `TextBlock.vue` has **no `defineEmits` at all** — it
-  keeps `isEditing` to itself (`client/src/components/blocks/TextBlock.vue:54`, `:81`, `:103`), as do
-  `AttributeBlock` (`:49`, `:51`), `QuoteBlock` (`:52`, `:54`) and `TimelineEventBlock` (`:76`, `:78`),
-  none of which is bound to the listeners either. So `editingBlockId` is `null` for the whole life of the
-  component — the only other write to it is the `null` on a landed save (`BlockList.vue:166`) — and four
-  gates that read it have never once engaged:
-    - `blockEditable` (`:145-146`), whose own comment calls it "the one-at-a-time rule that keeps every
-      *other* block read-only while one is open": every block's pencil stays live while another block is
-      open, so two editors can hold two drafts of the same entity and the second save overwrites the first;
-    - the per-block delete ✕ (`:26`, `v-if="!editingBlockId && canEdit"`), which stays on screen, so the
-      block being edited can be deleted from under its own open textarea;
-    - "+ Add block" (`:68`), which stays on screen and writes the entity mid-edit;
-    - `.block-wrap.other-editing { opacity: 0.4; pointer-events: none }` (`:23`, `:208`), which never
-      applies — which is why none of the above is visible.
-  Build: emit the two events from each of the four block components that have an inline mode — on
-  `startEdit`, and on both exits (`cancel`, and a save that landed) — and bind them on all four in
-  `BlockList.vue`, not only on `TextBlock`. `GalleryBlock` has no inline editor (`GalleryBlock.vue:68`
-  takes `canEdit` and renders rows) and takes no binding. The lock must follow KOL-156's rule: a refused
-  save keeps the editor open, so it keeps the lock. Log each arm and release at `light` on the existing
-  `INLINE_EDIT_LOG_LEVEL` (`client/src/lib/inlineEdit.js:53`), naming which block took the lock and what
-  released it — a lock that sticks (every pencil dead, no ✕, no add) looks exactly like a read-only entity.
-  Files: `client/src/components/blocks/TextBlock.vue`, `AttributeBlock.vue`, `QuoteBlock.vue`,
-  `TimelineEventBlock.vue`, `client/src/components/BlockList.vue`, `client/src/lib/inlineEdit.js`,
-  `client/src/components/BlockList.test.js`, `client/src/components/blocks/TextBlock.test.js`.
-  Verify: `cd client && yarn test --run` with cases for: opening one block's editor removing every other
-  block's pencil, the ✕ and "+ Add block"; Cancel restoring all three; a save that landed restoring them; a
-  **refused** save keeping the editor open and the other blocks locked; and each of the four editors arming
-  the rule (one case per component, so a fifth block type cannot be added without one). `cd client && yarn
-  build`.
-  Out of scope: the timeline's own `isEditingTimeline` sub-mode (`BlockList.vue:6-19`), a separate switch
-  over the same list; drag-to-reorder blocks in the detail panel (still open in `docs/wishlist.md`); and
-  any change to what a save sends.
-
-- [ ] **(KOL-167) An entity type deleted from Settings leaves the writing tab filtering on a pill that is gone** [proposed]
-  Found by the grader of KOL-158 (low, `client/src/components/EntityTypeSettings.vue:322`). The
-  `entity-type:deleted` frame handler repairs the category filter — `if (entityType?.name && activeCat.value === entityType.name) setCat('All')`
-  (`client/src/components/WikiLayout.vue:2097`) — and the tab that performed the write is excluded from its
-  own frame, which is the whole reason a writing tab applies the row it was answered with. `remove()`
-  patches the shared registry and emits nothing (`EntityTypeSettings.vue:322-335`); only a rename emits
-  `changed` (`:312`), and `onEntityTypesChanged` is its one listener (`WikiLayout.vue:536`, `:786-789`). So:
-  filter on a type that has no entities (every registered type gets a pill, `EntitySidebar.vue:69`,
-  whatever its count — and a type with entities cannot be deleted, the route answers 409), open Settings →
-  Entity types, remove it. `activeCat` keeps the dead name: the sidebar renders no pill for it, `All` is not
-  highlighted either because `activeCat` is non-empty (`EntitySidebar.vue:72`), and the list shows 0
-  entities with no visible filter — the exact state the frame handler exists to prevent, left unrepaired in
-  the one tab guaranteed to be looking at it.
-  Build: `remove()` emits the `changed` contract the rename already uses, carrying the deleted name and no
-  replacement, and `onEntityTypesChanged` moves `activeCat` to `All` when the filter stood on it. One
-  repair, written once, for both the writing tab and the frame.
-  Files: `client/src/components/EntityTypeSettings.vue`, `client/src/components/WikiLayout.vue`,
-  `client/src/components/EntityTypeSettings.test.js`, `client/src/components/WikiLayout.test.js`.
-  Verify: `cd client && yarn test --run` with cases for: a delete from Settings while filtering on that type
-  leaving the filter on `All`; a delete of a type that is not the active filter leaving the filter alone; a
-  **refused** delete (409 in use, 409 last type) leaving both the row and the filter; and the rename repair
-  unchanged. Plus the coverage gap the same review names: `onEntityTypeCreated` and `onEntityTypeDeleted`
-  have no case anywhere in `WikiLayout.test.js`, unlike `onEntityTypeUpdated`'s three (`:1619-1651`) — add
-  one each, driving the layout's handler rather than the composable. `cd client && yarn build`.
-  Out of scope: the empty-state copy when a filter matches nothing (a filter standing on a live type with no
-  entities is a true empty list, not this bug); reassigning entities on delete (the 409 stands); and the
-  same question for a deleted tag, which `TagSettings.vue` answers for itself.
 
 - [ ] **(KOL-168) A cleared order box silently writes `order: 0` and moves the row to the top of every list** [proposed]
   Found by the grader of KOL-158 (low, `client/src/components/EntityTypeSettings.vue:282`). `patchFor` reads
