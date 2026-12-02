@@ -65,10 +65,10 @@
     "KOL-166": {
       "order": 4,
       "title": "The one-at-a-time block rule has never engaged: no block editor emits `edit-start`",
-      "status": "pending",
-      "attempts": 0,
+      "status": "claimed",
+      "attempts": 1,
       "cluster": null,
-      "branch": null,
+      "branch": "routine/item/KOL-166",
       "dependsOn": [],
       "needsHuman": false,
       "proposed": false,
@@ -76,8 +76,8 @@
       "distribute": null,
       "coldReview": false,
       "notBefore": null,
-      "claimedAtUtc": null,
-      "runId": null,
+      "claimedAtUtc": "2026-12-02T21:46:11.359Z",
+      "runId": "2026-12-02T21:44:43.539Z",
       "lastFail": null
     },
     "KOL-167": {

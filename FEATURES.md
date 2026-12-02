@@ -63,7 +63,7 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [ ] **(KOL-166) The one-at-a-time block rule has never engaged: no block editor emits `edit-start`**
+- [x] **(KOL-166) The one-at-a-time block rule has never engaged: no block editor emits `edit-start`**
   KOL-156's own Decision Log entry files this as "its own item". `BlockList.vue` binds
   `@edit-start="editingBlockId = block._id"` and `@edit-end="editingBlockId = null"` on `TextBlock`
   (`client/src/components/BlockList.vue:37-38`), and `TextBlock.vue` has **no `defineEmits` at all** — it
