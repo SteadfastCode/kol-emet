@@ -1,0 +1,95 @@
+{
+  "item": "KOL-175",
+  "repo": "kol-emet",
+  "mergeSha": "ac42aa46f46a69056cbf5013123eb0a723c9bf78",
+  "localPromptVersion": "v6",
+  "localModel": "qwen2.5-coder:14b",
+  "grader": "claude-opus-5",
+  "effort": "high",
+  "gradePromptVersion": "g1",
+  "gradeRunId": "2026-12-02T08:27:54.352Z",
+  "gradedAtUtc": "2026-12-02T08:31:44.381Z",
+  "independent": [
+    {
+      "file": "client/src/composables/useEntities.js",
+      "line": 192,
+      "severity": "low",
+      "summary": "The new `if (!id)` branch bumps `selectToken` but never clears `detailLoading`. An in-flight select that lands after `selectEntity(null)` now returns early and its `finally` is skipped (`if (token === selectToken)`), so `detailLoading` stays `true` until the next select. Before this change the `finally` cleared it unconditionally. No production call site passes a falsy id today (only useEntities.test.js:308), so it is latent rather than reachable."
+    },
+    {
+      "file": "client/src/components/ActivityFeed.vue",
+      "line": 226,
+      "severity": "low",
+      "summary": "`logGone` recomputes over all of `entries.value`, so after `loadMore` the line reports the cumulative suppressed-row count and every gone id while attributing them to the page just fetched (\"source: Load older changes, after X\"), contradicting its own docstring (\"The rows the page just landed left unopenable\"). A second page that brings no new unopenable rows still logs the first page's count against it, which is misleading in exactly the diagnostic the line exists for."
+    }
+  ],
+  "grades": [
+    {
+      "index": 1,
+      "verdict": "false-positive",
+      "reason": "It describes the pre-fix behaviour: in the merged code `selectEntity` (useEntities.js:191-228) catches, records `detailError` and never rejects, and the cited location (ActivityFeed.vue:1614) does not exist — ActivityFeed.vue is 347 lines and has no `openEntry`."
+    },
+    {
+      "index": 2,
+      "verdict": "duplicate",
+      "reason": "Same claim as finding 1 (unhandled `selectEntity` rejection reached from `openEntry`), just pointed at WikiLayout.vue instead, and equally untrue of the merged code since the composable now catches and `WikiLayout.vue:85` renders `detailError`."
+    },
+    {
+      "index": 3,
+      "verdict": "false-positive",
+      "reason": "This is the item text restated as a live defect, but the diff is its fix: the button is now gated on `v-if=\"!isGone(entry)\"` with `goneEntityIds` keyed on the newest loaded row per entity, and ActivityFeed.test.js covers the Signal Box `created`-row case."
+    }
+  ],
+  "triageGrades": [
+    {
+      "key": "auth",
+      "correct": false,
+      "reason": "The change adds no authentication, authorization, session or role logic — only an error string for an existing 401 status (`SELECT_SESSION_EXPIRED`), and the cited line 103 is unchanged `loadEntities` code."
+    },
+    {
+      "key": "secrets",
+      "correct": true,
+      "reason": "No credentials, tokens or config values appear anywhere in the diff."
+    },
+    {
+      "key": "money",
+      "correct": true,
+      "reason": "Nothing in the diff touches billing, pricing or quota."
+    },
+    {
+      "key": "destructive",
+      "correct": true,
+      "reason": "The change only reads entities and clears client-side panel state; it adds no delete, overwrite or migration."
+    },
+    {
+      "key": "externalApi",
+      "correct": false,
+      "reason": "No API call is added or changed — `getEntity` was already called here and is the app's own backend, not a third-party service; line 137 is unchanged `loadEntities` code."
+    },
+    {
+      "key": "release",
+      "correct": true,
+      "reason": "No package manifests, CI, deploy config or version bumps in the diff."
+    }
+  ],
+  "missed": [
+    1,
+    2
+  ],
+  "summary": "All three local findings are the already-fixed KOL-175 bug restated from the item description (two of them the same claim twice, one with a nonexistent file/line), so the review found nothing real in the merged code and missed both genuine, if minor, defects.",
+  "counts": {
+    "findings": 3,
+    "confirmed": 0,
+    "falsePositive": 2,
+    "duplicate": 1,
+    "unverifiable": 0,
+    "missed": 2,
+    "independent": 2,
+    "triageChecked": 6,
+    "triageCorrect": 4
+  },
+  "costUsd": 1.6340195,
+  "numTurns": 15,
+  "durationMs": 224129,
+  "sessionId": "e303edd5-d6cf-4a61-bf25-c5b7d350d838"
+}
