@@ -1,0 +1,79 @@
+{
+  "item": "KOL-166",
+  "repo": "kol-emet",
+  "mergeSha": "ff1bce8eff902d9c521936aac528a8d4912f9770",
+  "localPromptVersion": "v6",
+  "localModel": "qwen2.5-coder:14b",
+  "grader": "claude-opus-5",
+  "effort": "high",
+  "gradePromptVersion": "g1",
+  "gradeRunId": "2026-12-03T08:18:55.395Z",
+  "gradedAtUtc": "2026-12-03T08:24:29.475Z",
+  "independent": [
+    {
+      "file": "client/src/components/BlockList.vue",
+      "line": 247,
+      "severity": "low",
+      "summary": "The release watcher guards on `sorted` (every block) instead of the list actually rendered with lock listeners (`nonTimelineBlocks`), so a lock held by the single `timeline_event` block in the main list is stranded if a second timeline event arrives (e.g. a `question:*`/`group:*` live-sync refetch of the open entity picking up another actor's addition): `timelineEvents.length >= 2` moves the holder into the collapsed `TimelineView`, unmounting it so it can emit nothing, while `sorted.some(b => b._id === held)` still finds it — leaving every pencil dead, no per-block ✕ and no \"+ Add block\" with no way out but navigating away, the exact stuck-lock symptom the watcher exists to prevent."
+    },
+    {
+      "file": "client/src/components/BlockList.test.js",
+      "line": 195,
+      "severity": "low",
+      "summary": "The `describe.each` doc comment (and the matching Decision Log claim) says the per-component cases mean \"a fifth block type cannot be added without one\", but nothing enforces that: the four entries and the `blocks()`/`BLOCK_COUNT` fixture are hardcoded, so a new inline editor added to `BLOCK_TYPES` and the template with no `defineEmits` would silently opt its block out of the rule and the whole suite would still pass — `GalleryBlock` already demonstrates that an unbound block type breaks no test."
+    }
+  ],
+  "grades": [],
+  "triageGrades": [
+    {
+      "key": "auth",
+      "correct": true,
+      "reason": "The change only passes the existing `canEdit` write flag through unchanged; no session, role, or permission logic is touched."
+    },
+    {
+      "key": "secrets",
+      "correct": true,
+      "reason": "No credentials, tokens, or env/config handling appear anywhere in the diff."
+    },
+    {
+      "key": "money",
+      "correct": true,
+      "reason": "No billing, pricing, quota, or usage-metering code is involved."
+    },
+    {
+      "key": "destructive",
+      "correct": true,
+      "reason": "The per-block ✕ markup and its `v-if=\"!editingBlockId && canEdit\"` gate are untouched by the diff, and no delete/overwrite path is added or altered — only the lock that feeds the existing gate now gets armed."
+    },
+    {
+      "key": "externalApi",
+      "correct": true,
+      "reason": "Purely client-side component events and local logging; no HTTP call, MCP tool, or third-party service is added or changed."
+    },
+    {
+      "key": "release",
+      "correct": true,
+      "reason": "No version bump, build config, deploy manifest, or migration — the only non-code file changed is the spec's Decision Log prose."
+    }
+  ],
+  "missed": [
+    1,
+    2
+  ],
+  "summary": "The local model reported nothing and triaged all six categories correctly, which is defensible on a careful, well-tested change, but it surfaced neither of the two low-severity issues I found (the watcher guarding the wrong block list, and an overclaimed test-coverage invariant).",
+  "counts": {
+    "findings": 0,
+    "confirmed": 0,
+    "falsePositive": 0,
+    "duplicate": 0,
+    "unverifiable": 0,
+    "missed": 2,
+    "independent": 2,
+    "triageChecked": 6,
+    "triageCorrect": 6
+  },
+  "costUsd": 1.455939,
+  "numTurns": 15,
+  "durationMs": 204544,
+  "sessionId": "4ddb71dc-5b87-4f7e-aa4d-8e50c381b1c3"
+}
