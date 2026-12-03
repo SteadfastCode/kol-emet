@@ -1,0 +1,72 @@
+{
+  "item": "KOL-167",
+  "repo": "kol-emet",
+  "mergeSha": "d17a985a7dbfab006befa9f0a79243767e0cd66c",
+  "localPromptVersion": "v6",
+  "localModel": "qwen2.5-coder:14b",
+  "grader": "claude-opus-5",
+  "effort": "high",
+  "gradePromptVersion": "g1",
+  "gradeRunId": "2026-12-03T09:13:54.139Z",
+  "gradedAtUtc": "2026-12-03T09:16:20.110Z",
+  "independent": [
+    {
+      "file": "client/src/components/WikiLayout.vue",
+      "line": 548,
+      "severity": "low",
+      "summary": "The template comment on the EntityTypeSettings mount still says \"`changed` fires for a rename alone — the one write here that moves entities\", which this change makes false: `remove()` now emits `changed` with `{from, to: null}` (EntityTypeSettings.vue:343). Every other comment touching this contract was updated; this one now contradicts the handler two lines below it, which is how the KOL-151 'delete needs no emit' reasoning survived into KOL-167 in the first place."
+    }
+  ],
+  "grades": [],
+  "triageGrades": [
+    {
+      "key": "auth",
+      "correct": true,
+      "reason": "No auth, session, role or permission code is touched; the `canWrite` gate is unchanged."
+    },
+    {
+      "key": "secrets",
+      "correct": true,
+      "reason": "No credentials, tokens or env handling anywhere in the diff."
+    },
+    {
+      "key": "money",
+      "correct": true,
+      "reason": "No billing, pricing or usage-metering code involved."
+    },
+    {
+      "key": "destructive",
+      "correct": true,
+      "reason": "The diff does edit the delete path — the body of `remove()` in EntityTypeSettings.vue (~:329-343) and the `entity-type:deleted` frame handler — even though it only adds an emit and a filter repair rather than new deletion."
+    },
+    {
+      "key": "externalApi",
+      "correct": true,
+      "reason": "No new outbound calls or third-party integrations; the delete already went through the existing `/entity-types` client."
+    },
+    {
+      "key": "release",
+      "correct": true,
+      "reason": "No version bumps, migrations, config or deploy/build files in the diff."
+    }
+  ],
+  "missed": [
+    1
+  ],
+  "summary": "The local model found nothing and the change is in fact essentially clean — correct on all six triage categories — but it also missed the one real-if-minor defect, a template comment left asserting the pre-KOL-167 contract it just replaced.",
+  "counts": {
+    "findings": 0,
+    "confirmed": 0,
+    "falsePositive": 0,
+    "duplicate": 0,
+    "unverifiable": 0,
+    "missed": 1,
+    "independent": 1,
+    "triageChecked": 6,
+    "triageCorrect": 6
+  },
+  "costUsd": 1.111699,
+  "numTurns": 20,
+  "durationMs": 140334,
+  "sessionId": "21a44fab-a5cf-47d2-be32-5e783c8996ab"
+}
