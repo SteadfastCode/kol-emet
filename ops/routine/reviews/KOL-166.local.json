@@ -1,0 +1,127 @@
+{
+  "item": "KOL-166",
+  "repo": "kol-emet",
+  "mergeSha": "ff1bce8eff902d9c521936aac528a8d4912f9770",
+  "completedAtUtc": "2026-12-02T21:56:23.565Z",
+  "completeRunId": "2026-12-02T21:44:43.539Z",
+  "reviewRunId": "2026-12-03T08:01:10.849Z",
+  "reviewedAtUtc": "2026-12-03T08:03:24.362Z",
+  "model": "qwen2.5-coder:14b",
+  "promptVersion": "v6",
+  "diffBytes": 39392,
+  "contextFiles": 8,
+  "excluded": [],
+  "chunks": [
+    {
+      "files": [
+        "client/src/components/BlockList.test.js"
+      ],
+      "part": null,
+      "bytes": 11266,
+      "contextBytes": 0,
+      "promptTokens": 4311,
+      "completionTokens": 185,
+      "latencyMs": 33348,
+      "findings": 0,
+      "needs": 4,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "client/src/components/BlockList.vue",
+        "client/src/components/blocks/AttributeBlock.vue",
+        "client/src/components/blocks/QuoteBlock.vue"
+      ],
+      "part": null,
+      "bytes": 11634,
+      "contextBytes": 0,
+      "promptTokens": 4485,
+      "completionTokens": 101,
+      "latencyMs": 14132,
+      "findings": 0,
+      "needs": 2,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "client/src/components/blocks/TextBlock.test.js",
+        "client/src/components/blocks/TextBlock.vue",
+        "client/src/components/blocks/TimelineEventBlock.vue",
+        "client/src/lib/inlineEdit.js"
+      ],
+      "part": null,
+      "bytes": 9963,
+      "contextBytes": 0,
+      "promptTokens": 4037,
+      "completionTokens": 81,
+      "latencyMs": 12003,
+      "findings": 0,
+      "needs": 1,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "kol_emet_spec.md"
+      ],
+      "part": null,
+      "bytes": 6529,
+      "contextBytes": 0,
+      "promptTokens": 2935,
+      "completionTokens": 234,
+      "latencyMs": 15984,
+      "findings": 0,
+      "needs": 4,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    }
+  ],
+  "findings": [],
+  "triage": {
+    "auth": {
+      "touched": false,
+      "evidence": null
+    },
+    "secrets": {
+      "touched": false,
+      "evidence": null
+    },
+    "money": {
+      "touched": false,
+      "evidence": null
+    },
+    "destructive": {
+      "touched": false,
+      "evidence": null
+    },
+    "externalApi": {
+      "touched": false,
+      "evidence": null
+    },
+    "release": {
+      "touched": false,
+      "evidence": null
+    }
+  },
+  "summary": "The diff introduces tests for the one-at-a-time block rule but does not include the necessary changes to emit `edit-start` and `edit-end` events from the block components. The `defineEmits` method is missing in several block component files. · No real defects found. However, the symbols `commitInlineEdit` are used but not defined in the provided diff. · No real defects found. However, the symbol `commitInlineEdit` is used but not defined in the provided diff. Further investigation into its definition and usage is needed. · The diff introduces the emission of `edit-start` and `edit-end` events in four block components (`TextBlock`, `AttributeBlock`, `QuoteBlock`, `TimelineEventBlock`) and binds these events in `BlockList.vue`. The change aims to enforce a one-at-a-time editing rule, where only one block can be edited at a time. However, the diff does not show the actual implementation of `defineEmits` in the mentioned components, which is necessary for emitting the events.",
+  "errors": [],
+  "usage": {
+    "promptTokens": 31012,
+    "completionTokens": 1105
+  },
+  "latencyMs": 132171
+}

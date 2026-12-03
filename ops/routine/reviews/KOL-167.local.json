@@ -1,0 +1,105 @@
+{
+  "item": "KOL-167",
+  "repo": "kol-emet",
+  "mergeSha": "d17a985a7dbfab006befa9f0a79243767e0cd66c",
+  "completedAtUtc": "2026-12-02T22:11:42.668Z",
+  "completeRunId": "2026-12-02T21:44:43.539Z",
+  "reviewRunId": "2026-12-03T08:01:10.849Z",
+  "reviewedAtUtc": "2026-12-03T08:04:51.133Z",
+  "model": "qwen2.5-coder:14b",
+  "promptVersion": "v6",
+  "diffBytes": 21324,
+  "contextFiles": 4,
+  "excluded": [],
+  "chunks": [
+    {
+      "files": [
+        "client/src/components/EntityTypeSettings.test.js",
+        "client/src/components/EntityTypeSettings.vue"
+      ],
+      "part": null,
+      "bytes": 6576,
+      "contextBytes": 0,
+      "promptTokens": 2872,
+      "completionTokens": 135,
+      "latencyMs": 14040,
+      "findings": 0,
+      "needs": 2,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "client/src/components/WikiLayout.test.js"
+      ],
+      "part": null,
+      "bytes": 8904,
+      "contextBytes": 0,
+      "promptTokens": 3400,
+      "completionTokens": 124,
+      "latencyMs": 12804,
+      "findings": 0,
+      "needs": 3,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    },
+    {
+      "files": [
+        "client/src/components/WikiLayout.vue"
+      ],
+      "part": null,
+      "bytes": 5844,
+      "contextBytes": 6883,
+      "promptTokens": 4433,
+      "completionTokens": 102,
+      "latencyMs": 15436,
+      "findings": 0,
+      "needs": 2,
+      "critiqued": 0,
+      "dropped": 0,
+      "triaged": true,
+      "retry": false,
+      "error": null
+    }
+  ],
+  "findings": [],
+  "triage": {
+    "auth": {
+      "touched": false,
+      "evidence": null
+    },
+    "secrets": {
+      "touched": false,
+      "evidence": null
+    },
+    "money": {
+      "touched": false,
+      "evidence": null
+    },
+    "destructive": {
+      "touched": true,
+      "evidence": "client/src/components/EntityTypeSettings.vue:328"
+    },
+    "externalApi": {
+      "touched": false,
+      "evidence": null
+    },
+    "release": {
+      "touched": false,
+      "evidence": null
+    }
+  },
+  "summary": "No real defects found. Added tests for delete operations and updated the `remove` function to emit a 'changed' event with the deleted name and no replacement. The needs list includes adding test cases for `onEntityTypesCreated` and `onEntityTypesDeleted` in `WikiLayout.vue`. · No real defects found. The diff adds tests for entity type creation and deletion, but requires additional context to verify the implementation details. · No real defects found in the provided diff. However, additional context is needed to fully understand the behavior of `activeCat` and `setCat`.",
+  "errors": [],
+  "usage": {
+    "promptTokens": 21017,
+    "completionTokens": 778
+  },
+  "latencyMs": 86651
+}
