@@ -59,6 +59,24 @@ import { broadcast } from '../lib/broadcaster.js';
  *     Relationship-type ends keep moving as they do today, with no entry of
  *     their own: that collection has no history anywhere (see
  *     `lib/relationshipEvents.js` for the same note one collection over).
+ *   - **The cascade has two windows, and both are accepted and reported, not
+ *     closed** (KOL-169). Reading the batch first and writing it after the type
+ *     is renamed is what bounds the rename and pairs its trail; it is not a
+ *     transaction (transactions need a replica set), so a concurrent entity
+ *     write can land in the gap, from either side:
+ *       · an entity **created** on the old name after the batch was read is
+ *         outside the cascade's id list and is left on a name the registry no
+ *         longer has — counted afterwards and logged at `light` as the
+ *         stranded count;
+ *       · an entity **moved off** the old name after the batch was read is
+ *         still in the id list, and the cascade must not drag it back: the
+ *         entity write therefore filters on `category: from` as well as on the
+ *         ids, so such a row keeps the category its own editor gave it, gets no
+ *         changelog row (there is no cascade change to record), is not counted
+ *         in `relabelled.entities` — and is logged at `light` as the skipped
+ *         count, the stranded line's mirror.
+ *     Neither is a lost write, and each says so in the log; a lock or a
+ *     transaction around the cascade stays out of scope, per KOL-151.
  *   - **A create and a delete each send their own frame** (KOL-158), on the
  *     rename frame's terms: the whole row, workspace-scoped, and excluding the
  *     tab that asked. KOL-151 left these out because neither can strand a name
@@ -87,8 +105,9 @@ import { broadcast } from '../lib/broadcaster.js';
  *   light   — every rename cascade: who renamed what, and what it relabelled,
  *             or the step it failed at; every rename refused over the bound,
  *             with the count and the limit; every `entity-type:*` frame and the
- *             client excluded from it; and any entity left on the old name
- *             by a write that landed mid-cascade
+ *             client excluded from it; any entity left on the old name by a
+ *             write that landed mid-cascade; and any entity the cascade left
+ *             alone because a write moved it off the old name first
  *   normal  — light, plus each create and delete, and the per-entity changelog
  *             pass with its failures
  *   verbose — normal, plus every entity the cascade will move, by id and title
@@ -176,25 +195,35 @@ async function movedBy(workspaceId, name, source) {
  * a registered type; they skip the validators for that reason. Returns what
  * moved.
  *
- * The entity write is scoped to the ids read before the rename rather than to
- * `category: from`, which is what makes the batch the same one the bound was
- * checked against and the changelog paired against. The window that opens is
- * the one the ordering note above already covers — an entity created with the
- * old name while the cascade runs — and it is reported rather than silent: see
- * the straggler count in the route.
+ * The entity write carries **both** predicates, and each is load-bearing
+ * (KOL-169). The id scope is what makes the batch the same one the bound was
+ * checked against and the changelog paired against. `category: from` beside it
+ * is what keeps the cascade off a row that moved *on its own* between the read
+ * and this write: without it the write forced such a row to `to`, silently
+ * reverting the edit that moved it, and `logEach` then signed a changelog row
+ * claiming the cascade had found it on `from`. Dropping the predicate dropped
+ * that re-check; this is it back, narrowed to the batch.
+ *
+ * So `skipped` — the rows the id scope held but `category: from` no longer
+ * matched — is reported rather than silent, the way the stranded count in the
+ * route is. The two are the cascade's two windows: a row that *arrived* on the
+ * old name during the cascade, and a row that *left* it.
  */
 async function relabel(workspaceId, ids, from, to) {
   const entities = ids.length
-    ? await Entity.updateMany({ _id: { $in: ids }, workspaceId }, { $set: { category: to } })
+    ? await Entity.updateMany({ _id: { $in: ids }, workspaceId, category: from }, { $set: { category: to } })
     : { modifiedCount: 0 };
   // One pass per end: a relationship type can name the type on both, so these
   // count ends moved, not relationship types.
   const sources = await RelationshipType.updateMany({ workspaceId, sourceCategory: from }, { $set: { sourceCategory: to } });
   const targets = await RelationshipType.updateMany({ workspaceId, targetCategory: from }, { $set: { targetCategory: to } });
   return {
-    entities: entities.modifiedCount,
-    sourceCategories: sources.modifiedCount,
-    targetCategories: targets.modifiedCount,
+    relabelled: {
+      entities: entities.modifiedCount,
+      sourceCategories: sources.modifiedCount,
+      targetCategories: targets.modifiedCount,
+    },
+    skipped: ids.length - entities.modifiedCount,
   };
 }
 
@@ -211,17 +240,29 @@ async function relabel(workspaceId, ids, from, to) {
  *
  * A failed entry is reported and skipped: the entity has already moved, and a
  * missing history row must not turn a write that landed into a 500.
+ *
+ * And an entry is written **only for an entity now on `to`** (KOL-169) — which
+ * is to say, only for one the cascade's write actually moved. A row the write
+ * skipped, because it left `from` on its own between the read and the write,
+ * has no cascade entry to make: pairing its before-state with where it is now
+ * would sign a stranger's edit with the renamer's name and record that the
+ * cascade found it on `from`, which it did not. The same test covers the
+ * narrower case of a row the cascade moved and a third write moved on again
+ * before this read, where the pair would be `from` → somewhere the cascade
+ * never put it.
  */
-async function logEach(before, actor, clientId, source) {
+async function logEach(before, to, actor, clientId, source) {
   if (!before.length) return 0;
 
   const after = await Entity.find({ _id: { $in: before.map(d => d._id) } }).lean();
   const afterById = new Map(after.map(d => [String(d._id), d]));
 
   let logged = 0;
+  let skipped = 0;
   for (const doc of before) {
     const now = afterById.get(String(doc._id));
-    if (!now) continue;   // deleted between the write and here; nothing to log
+    if (!now) { skipped++; continue; }   // deleted between the write and here; nothing to log
+    if (now.category !== to) { skipped++; continue; }   // the cascade's write skipped it
     try {
       await logUpdate(doc, now, actor, clientId);
       logged++;
@@ -229,7 +270,7 @@ async function logEach(before, actor, clientId, source) {
       log('normal', `changelog failed for entity ${doc._id} (source: ${source}): ${err.message}`);
     }
   }
-  log('normal', `${logged}/${before.length} changelog entries written, each with its own entity:updated (source: ${source})`);
+  log('normal', `${logged}/${before.length} changelog entries written, each with its own entity:updated${skipped ? `; ${skipped} skipped, not on "${to}" when the trail was written` : ''} (source: ${source})`);
   return logged;
 }
 
@@ -448,8 +489,9 @@ router.put('/:id', requireActor, async (req, res, next) => {
     const from = type.name;
     const to = updated.name;
     let relabelled;
+    let skipped = 0;
     try {
-      relabelled = await relabel(req.workspaceId, moving.map(d => d._id), from, to);
+      ({ relabelled, skipped } = await relabel(req.workspaceId, moving.map(d => d._id), from, to));
     } catch (err) {
       log('light', `renamed entity type "${from}" → "${to}" but relabelling what used it failed: ${err.message} (source: ${source}; rename it back to repair)`);
       // A deliberate 500 with a sentence the route wrote, kept as it is: the
@@ -472,8 +514,18 @@ router.put('/:id', requireActor, async (req, res, next) => {
       log('light', `${stranded} entit${stranded === 1 ? 'y is' : 'ies are'} still on "${from}", which workspace ${req.workspaceId} no longer has (source: written between the cascade's read and the rename; rename the type back and forward to move them)`);
     }
 
+    // The same window from the other side (KOL-169): an entity `movedBy` read
+    // on `from` that something else moved off it before the cascade's write
+    // landed. `category: from` on that write is what leaves it where its own
+    // editor put it instead of reverting it to `to`, and `logEach` writes it no
+    // row — so, like `stranded` above, the count is said here rather than found
+    // later as a gap between `relabelled.entities` and what the rename read.
+    if (skipped) {
+      log('light', `${skipped} of the ${moving.length} entities the rename of "${from}" read were left where they are, not moved to "${to}" (source: each was edited off "${from}" — or deleted — between the cascade's read and its write; no changelog row is written for them)`);
+    }
+
     const clientId = req.headers['x-sse-client-id'] ?? null;
-    await logEach(moving, req.actor, clientId, source);
+    await logEach(moving, to, req.actor, clientId, source);
     broadcastTypeRenamed(updated, {
       workspaceId: req.workspaceId,
       from,
