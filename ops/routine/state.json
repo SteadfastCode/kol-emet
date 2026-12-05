@@ -65,10 +65,10 @@
     "KOL-168": {
       "order": 4,
       "title": "A cleared order box silently writes `order: 0` and moves the row to the top of every list",
-      "status": "pending",
-      "attempts": 0,
+      "status": "claimed",
+      "attempts": 1,
       "cluster": null,
-      "branch": null,
+      "branch": "routine/item/KOL-168",
       "dependsOn": [],
       "needsHuman": false,
       "proposed": false,
@@ -76,8 +76,8 @@
       "distribute": null,
       "coldReview": false,
       "notBefore": null,
-      "claimedAtUtc": null,
-      "runId": null,
+      "claimedAtUtc": "2026-12-05T04:48:37.701Z",
+      "runId": "2026-12-05T04:47:43.144Z",
       "lastFail": null
     },
     "KOL-169": {

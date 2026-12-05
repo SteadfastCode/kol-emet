@@ -63,7 +63,7 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [ ] **(KOL-168) A cleared order box silently writes `order: 0` and moves the row to the top of every list**
+- [x] **(KOL-168) A cleared order box silently writes `order: 0` and moves the row to the top of every list**
   Found by the grader of KOL-158 (low, `client/src/components/EntityTypeSettings.vue:282`). `patchFor` reads
   `const order = Number(draft.value.order)` and sends it whenever `Number.isFinite(order)` (`:282-283`).
   Vue's `v-model` on `<input type="number">` (`:50`) yields `''` for a cleared box — `looseToNumber` hands
