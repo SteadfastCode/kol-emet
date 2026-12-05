@@ -9,7 +9,7 @@
  * route's four verbs. A user could neither add a type, rename one, recolour a pill, reorder them
  * nor remove one nothing uses — the only client that could was an MCP connector.
  *
- * Five properties, each of which was the hole:
+ * Six properties, each of which was the hole:
  *
  *   **It asks for nothing when it opens.** The list is the module-level registry `useEntityTypes`
  *   holds — the same copy the pills, the pickers and every category colour read — and the three
@@ -28,6 +28,13 @@
  *   so the other tab's create and delete arrive as `applyEntityTypeCreated` /
  *   `applyEntityTypeDeleted` — a row appears and disappears with no second `GET /entity-types`.
  *
+ *   **An empty order box is not an order of 0** (KOL-168). `v-model` on `<input type="number">`
+ *   hands back `''` for a cleared field and `Number('')` is 0, so the box's easiest slip would
+ *   otherwise send `order: 0` and move the type to the top of every pill list, filter and picker
+ *   in the workspace — the one write here that leaves nothing on screen and nothing in the
+ *   ChangeLog to attribute it by. An empty box means "no change to `order`"; a deliberate 0 still
+ *   saves.
+ *
  *   **A write that strands a name says so, and a refused one does not** (KOL-167). A rename emits
  *   `changed` with both names and a delete with the name that went and no replacement, because
  *   dropping the row repaints the pills but leaves a category filter standing on a type the
@@ -43,7 +50,9 @@
  * render the `warning` in `.type-error` and that case fails; call `loadEntityTypes` on mount and
  * every case fails on an unexpected request; drop the `canWrite` gate and the viewer case fails;
  * drop the `changed` a delete emits and the removal case fails, and the layout goes on filtering on
- * a pill that is gone (WikiLayout.test.js has the other end of that).
+ * a pill that is gone (WikiLayout.test.js has the other end of that); guard the order field with
+ * `Number.isFinite` alone and the cleared-box cases fail with `order: 0` in the body, while
+ * dropping every falsy order instead loses the deliberate 0.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
@@ -230,6 +239,87 @@ describe('EntityTypeSettings', () => {
 
     expect(calls).toEqual([]);
     expect(wrapper.emitted('changed')).toBeUndefined();
+  });
+
+  it('a cleared order box sends no order at all, not an order of 0 (KOL-168)', async () => {
+    routes['PUT /entity-types/t2'] = (init) => [200, { ...WORLDS, ...JSON.parse(init.body) }];
+    const wrapper = mount(EntityTypeSettings);
+
+    await button(wrapper, 'Edit', itemFor(wrapper, 'Worlds')).trigger('click');
+    const row = () => itemFor(wrapper, 'Worlds');
+    // The 72px box is easy to clear by accident. `v-model` on a number input hands back `''`
+    // for an empty field, and `Number('')` is 0 — so a bare `Number.isFinite` guard would send
+    // `order: 0` and move this type to the top of every pill list, filter and picker in the
+    // workspace, with nothing on screen having said 0.
+    await row().get('.type-input-order').setValue('');
+    await row().get('.type-edit input[type="text"]').setValue('Realms');
+    await row().get('.type-edit').trigger('submit');
+    await flushPromises();
+
+    expect(calls).toEqual([{ key: 'PUT /entity-types/t2', body: JSON.stringify({ name: 'Realms' }) }]);
+    expect(itemFor(wrapper, 'Realms').get('.type-meta').text()).toBe('order 1');
+  });
+
+  it('a cleared order box on its own is nothing to save, so nothing is sent', async () => {
+    const wrapper = mount(EntityTypeSettings);
+
+    await button(wrapper, 'Edit', itemFor(wrapper, 'Worlds')).trigger('click');
+    await itemFor(wrapper, 'Worlds').get('.type-input-order').setValue('');
+    await itemFor(wrapper, 'Worlds').get('.type-edit').trigger('submit');
+    await flushPromises();
+
+    // `patchFor` returning null is already the "nothing to save" path, and an empty box is
+    // nothing: no request, and the stored order stands.
+    expect(calls).toEqual([]);
+    expect(itemFor(wrapper, 'Worlds').get('.type-meta').text()).toBe('order 1');
+    expect(wrapper.emitted('changed')).toBeUndefined();
+  });
+
+  it('an order of 0 typed deliberately is sent', async () => {
+    routes['PUT /entity-types/t2'] = (init) => [200, { ...WORLDS, ...JSON.parse(init.body) }];
+    const wrapper = mount(EntityTypeSettings);
+
+    await button(wrapper, 'Edit', itemFor(wrapper, 'Worlds')).trigger('click');
+    // Worlds is stored at order 1, so 0 is a real change — and the box said 0.
+    await itemFor(wrapper, 'Worlds').get('.type-input-order').setValue('0');
+    await itemFor(wrapper, 'Worlds').get('.type-edit').trigger('submit');
+    await flushPromises();
+
+    expect(calls).toEqual([{ key: 'PUT /entity-types/t2', body: JSON.stringify({ order: 0 }) }]);
+    expect(itemFor(wrapper, 'Worlds').get('.type-meta').text()).toBe('order 0');
+  });
+
+  it('a non-numeric order is never sent, typed or stored', async () => {
+    const wrapper = mount(EntityTypeSettings);
+
+    // Typed: a number input sanitizes letters to the same empty string a cleared box gives, which
+    // is why testing the raw value for emptiness — and not `Number.isFinite` — is what carries it.
+    await button(wrapper, 'Edit', itemFor(wrapper, 'Worlds')).trigger('click');
+    await itemFor(wrapper, 'Worlds').get('.type-input-order').setValue('abc');
+    await itemFor(wrapper, 'Worlds').get('.type-edit').trigger('submit');
+    await flushPromises();
+    expect(calls).toEqual([]);
+
+    // Stored: `startEdit` seeds the draft from the row, so junk in the registry would otherwise
+    // be coerced to NaN and sent. `Number.isFinite` stays as the second half of the guard.
+    applyEntityTypeCreated({ _id: 't8', name: 'Signals', icon: null, color: {}, order: 'abc' }, 'an entity-type:created frame');
+    await wrapper.vm.$nextTick();
+    await button(wrapper, 'Edit', itemFor(wrapper, 'Signals')).trigger('click');
+    await itemFor(wrapper, 'Signals').get('.type-edit').trigger('submit');
+    await flushPromises();
+    expect(calls).toEqual([]);
+  });
+
+  it('an order left alone is not in the patch, even when it is not 0', async () => {
+    routes['PUT /entity-types/t2'] = (init) => [200, { ...WORLDS, ...JSON.parse(init.body) }];
+    const wrapper = mount(EntityTypeSettings);
+
+    await button(wrapper, 'Edit', itemFor(wrapper, 'Worlds')).trigger('click');
+    await itemFor(wrapper, 'Worlds').get('.type-input-icon').setValue('🌍');
+    await itemFor(wrapper, 'Worlds').get('.type-edit').trigger('submit');
+    await flushPromises();
+
+    expect(calls).toEqual([{ key: 'PUT /entity-types/t2', body: JSON.stringify({ icon: '🌍' }) }]);
   });
 
   it('removes through DELETE /entity-types/:id, but only after the action is confirmed', async () => {
