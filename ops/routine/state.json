@@ -65,7 +65,7 @@
     "KOL-168": {
       "order": 4,
       "title": "A cleared order box silently writes `order: 0` and moves the row to the top of every list",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-168",

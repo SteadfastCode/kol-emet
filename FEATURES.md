@@ -63,26 +63,6 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [x] **(KOL-168) A cleared order box silently writes `order: 0` and moves the row to the top of every list**
-  Found by the grader of KOL-158 (low, `client/src/components/EntityTypeSettings.vue:282`). `patchFor` reads
-  `const order = Number(draft.value.order)` and sends it whenever `Number.isFinite(order)` (`:282-283`).
-  Vue's `v-model` on `<input type="number">` (`:50`) yields `''` for a cleared box — `looseToNumber` hands
-  back the raw string when it is not numeric — and `Number('')` is `0`, which passes the `Number.isFinite`
-  guard that was plainly meant to drop non-numeric input. So clearing the order box (an easy slip on a
-  72px-wide field) and pressing Save sends `{ order: 0 }`, moving that type to the top of every pill list,
-  filter and picker in the workspace, with nothing on screen having said `0`. It is also the hardest kind of
-  write to attribute afterwards: the ChangeLog records the type's new order, not that the user typed nothing.
-  Build: an empty box means "no change to `order`", not zero — test the raw draft value for emptiness before
-  coercing, so a deliberate `0` still saves and `''` never does. The check belongs in `patchFor` beside the
-  `name` and `icon` trims it already does, because the next numeric field a settings row grows will have the
-  same slip in it.
-  Files: `client/src/components/EntityTypeSettings.vue`, `client/src/components/EntityTypeSettings.test.js`.
-  Verify: `cd client && yarn test --run` with cases for: a cleared order box sending no `order` — and, when
-  it is the only field touched, no request at all, since `patchFor` returning `null` is already the "nothing
-  to save" path (`:294`); `0` typed deliberately sending `order: 0`; a non-numeric string sending no `order`;
-  and an unchanged order never appearing in the patch. `cd client && yarn build`.
-  Out of scope: drag-to-reorder (the number is the affordance, per KOL-158's own out-of-scope); a
-  server-side default for a missing `order`; and the same input on another settings screen — there is none.
 
 - [ ] **(KOL-169) The rename cascade reverts a concurrent category edit and signs the ChangeLog for it**
   Found by the grader of KOL-151 (low, `server/src/routes/entityTypes.js:188`). KOL-151 scoped the cascade's
@@ -282,6 +262,26 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-168) A cleared order box silently writes `order: 0` and moves the row to the top of every list** (routine 2026-12-04, 85f5b9e)
+  Found by the grader of KOL-158 (low, `client/src/components/EntityTypeSettings.vue:282`). `patchFor` reads
+  `const order = Number(draft.value.order)` and sends it whenever `Number.isFinite(order)` (`:282-283`).
+  Vue's `v-model` on `<input type="number">` (`:50`) yields `''` for a cleared box — `looseToNumber` hands
+  back the raw string when it is not numeric — and `Number('')` is `0`, which passes the `Number.isFinite`
+  guard that was plainly meant to drop non-numeric input. So clearing the order box (an easy slip on a
+  72px-wide field) and pressing Save sends `{ order: 0 }`, moving that type to the top of every pill list,
+  filter and picker in the workspace, with nothing on screen having said `0`. It is also the hardest kind of
+  write to attribute afterwards: the ChangeLog records the type's new order, not that the user typed nothing.
+  Build: an empty box means "no change to `order`", not zero — test the raw draft value for emptiness before
+  coercing, so a deliberate `0` still saves and `''` never does. The check belongs in `patchFor` beside the
+  `name` and `icon` trims it already does, because the next numeric field a settings row grows will have the
+  same slip in it.
+  Files: `client/src/components/EntityTypeSettings.vue`, `client/src/components/EntityTypeSettings.test.js`.
+  Verify: `cd client && yarn test --run` with cases for: a cleared order box sending no `order` — and, when
+  it is the only field touched, no request at all, since `patchFor` returning `null` is already the "nothing
+  to save" path (`:294`); `0` typed deliberately sending `order: 0`; a non-numeric string sending no `order`;
+  and an unchanged order never appearing in the patch. `cd client && yarn build`.
+  Out of scope: drag-to-reorder (the number is the affordance, per KOL-158's own out-of-scope); a
+  server-side default for a missing `order`; and the same input on another settings screen — there is none.
 - [x] **(KOL-167) An entity type deleted from Settings leaves the writing tab filtering on a pill that is gone** (routine 2026-12-02, d17a985)
   Found by the grader of KOL-158 (low, `client/src/components/EntityTypeSettings.vue:322`). The
   `entity-type:deleted` frame handler repairs the category filter — `if (entityType?.name && activeCat.value === entityType.name) setCat('All')`
