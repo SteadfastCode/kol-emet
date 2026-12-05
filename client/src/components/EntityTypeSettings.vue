@@ -157,7 +157,9 @@ import { useEntityTypes } from '../composables/useEntityTypes.js';
  * to end.
  *   light   — every write sent from here and how it ended, naming the control
  *             that started it and, for a refusal, the status and the server's
- *             own sentence
+ *             own sentence; and an order box holding nothing (or something
+ *             non-numeric), which sends no `order` at all (KOL-168) — the one
+ *             slip here that leaves no trace in the ChangeLog to read back
  *   normal  — light, plus the patch a save actually sent (a save that posts
  *             nothing because nothing changed is the quiet failure here), and
  *             each row the list was built from
@@ -286,8 +288,24 @@ function patchFor(t) {
   if (draft.value.text !== (t.color?.text || FALLBACK_TEXT)) color.text = draft.value.text;
   if (Object.keys(color).length) patch.color = color;
 
-  const order = Number(draft.value.order);
-  if (Number.isFinite(order) && order !== (t.order ?? 0)) patch.order = order;
+  // An empty box means "no change to `order`", not zero (KOL-168). `v-model` on
+  // `<input type="number">` hands back the raw string when it is not numeric, so
+  // a cleared field is `''` — and `Number('')` is `0`, which sails through a bare
+  // `Number.isFinite` guard and writes the type to the top of every pill list,
+  // filter and picker with nothing on screen having said `0`. Worse, it is the
+  // write nothing can attribute afterwards: the ChangeLog records the new order,
+  // not that the user typed nothing. So the *raw* draft value is tested for
+  // emptiness before it is coerced, beside the `name` and `icon` trims above —
+  // where the next numeric field this row grows will want the same check. A
+  // deliberate `0` arrives as the number 0, whose `String()` is `'0'` — not
+  // empty, so it still saves.
+  const rawOrder = String(draft.value.order ?? '').trim();
+  const order = Number(rawOrder);
+  const orderGiven = rawOrder !== '' && Number.isFinite(order);
+  if (!orderGiven) {
+    log('light', `order box held ${rawOrder === '' ? 'nothing' : `"${rawOrder}"`}, so no order is being sent for "${t.name}" (source: Settings → Entity types → order field)`);
+  }
+  if (orderGiven && order !== (t.order ?? 0)) patch.order = order;
 
   return Object.keys(patch).length ? patch : null;
 }
