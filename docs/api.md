@@ -364,7 +364,7 @@ The client and the MCP/chat category lists move onto the registry in later Phase
 |--------|-------|-------------|
 | GET | `/entity-types` | List the workspace's types, sorted by `order` then `name`. `?q=` fuzzy-filters by name. |
 | POST | `/entity-types` | Create `{ name, icon?, color?: { bg, text }, order? }`. Any non-blank `name` (trimmed) is allowed, and entities can use it at once; a blank one is 400. 409 on an existing name (case-insensitive). A near-duplicate still creates, with a `warning`. `order` defaults to after the last type. Broadcasts [`entity-type:created`](#the-frames). |
-| PUT | `/entity-types/:id` | Update any of `name` (non-blank, trimmed), `icon`, `color` (either half), `order`. 409 if another type has the new name (case-insensitive). A rename, including a change of case alone, cascades: every entity `category` and relationship type `sourceCategory`/`targetCategory` in the workspace that held the old name takes the new one, and the response adds `relabelled: { entities, sourceCategories, targetCategories }`. **413** past `MAX_AFFECTED` moved entities (see below). The steps are ordered, not transactional; if the cascade fails the type keeps its new name and the answer is 500, and renaming it back repairs the data. |
+| PUT | `/entity-types/:id` | Update any of `name` (non-blank, trimmed), `icon`, `color` (either half), `order`. 409 if another type has the new name (case-insensitive). A rename, including a change of case alone, cascades: every entity `category` and relationship type `sourceCategory`/`targetCategory` in the workspace that held the old name takes the new one, and the response adds `relabelled: { entities, sourceCategories, targetCategories }`. **413** past `MAX_AFFECTED` moved entities (see below). The steps are ordered, not transactional; if the cascade fails the type keeps its new name and the answer is 500, and renaming it back repairs the data. A concurrent entity write landing mid-cascade is left alone rather than overwritten: an entity *created* on the old name stays on it (stranded), and an entity *moved off* the old name keeps where it was moved to, is not counted in `relabelled.entities` and gets no changelog row. Both are logged at the `light` tier. |
 | DELETE | `/entity-types/:id` | Delete. 409 with the same counts while anything names the type, and 409 for the workspace's last type. Broadcasts [`entity-type:deleted`](#the-frames). |
 
 A foreign or malformed id is 404. All three writes take `requireActor`, so every
@@ -394,6 +394,24 @@ Two frames follow from the trail (KOL-151): the per-entity
 [`entity-type:updated`](#the-frames) for the type itself, so a listening tab can repaint its pills,
 filters and category pickers from the payload without refetching anything. Both are workspace-scoped
 and both exclude the tab that asked, by its `x-sse-client-id`.
+
+**The cascade has two windows, and both are reported rather than closed** (KOL-169). The batch is
+read first, the type is renamed, then the batch is written — ordered, not transactional — so a
+concurrent entity write can land in the gap from either side, and in each case the concurrent write
+wins:
+
+- An entity **created** on the old name after the batch was read is outside the cascade's id list,
+  so it is left on a name the registry no longer has. The route counts what is still on the old name
+  afterwards and logs it (*stranded*); renaming the type back and forward moves it.
+- An entity **moved off** the old name after the batch was read *is* in the id list, so the entity
+  write filters on the old `category` as well as on the ids. The row is skipped: it keeps the
+  category its own editor gave it, it is **not** counted in `relabelled.entities`, and it gets **no
+  `ChangeLog` row and no `entity:updated`** — the cascade made no change to that entity, and a row
+  pairing the old name with the new would claim a move that did not happen. The count is logged
+  beside the stranded one.
+
+Neither is a lost write, and the `light` tier names both. A lock or a transaction around the cascade
+is deliberately out of scope: the bound plus the report is the design.
 
 Relationship-type ends keep moving with no entry of their own — that collection has no history
 anywhere. The *old* name is now absent from the registry, so a history entry whose snapshot names it

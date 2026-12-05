@@ -828,6 +828,190 @@ describe("a rename's audit trail and frames (KOL-151)", () => {
     assert.deepEqual(await updatedTitles(), [], 'and no history: nothing changed to have a before-state');
   });
 
+  /**
+   * ─── The cascade's two windows (KOL-169) ─────────────────────────────────
+   *
+   * The cascade reads its batch, renames the type, then writes the batch. It is
+   * ordered, not transactional (transactions need a replica set), so a
+   * concurrent entity write can land in that gap from either side, and the
+   * design is to accept both windows and report them rather than to lock:
+   *
+   *   · an entity **created** on the old name in the gap is outside the read
+   *     batch, so the cascade leaves it on a name the registry no longer has —
+   *     the `stranded` count KOL-151 shipped;
+   *   · an entity **moved off** the old name in the gap is *inside* the read
+   *     batch. KOL-151 scoped the entity write to those ids and dropped the
+   *     `category: from` predicate with them, so the write forced such a row
+   *     back to the new name — **silently reverting the user's edit** — and
+   *     `logEach` then read the row's current state and wrote a `ChangeLog`
+   *     entry pairing `from` with `to`, signing a cascade that never found it
+   *     on `from`. So the edit was gone and the trail said otherwise.
+   *
+   * The fix is both predicates on one write: the ids keep the batch the one the
+   * bound was checked against, and `category: from` keeps the cascade off a row
+   * that left on its own. A row the write skipped gets no changelog entry, is
+   * not counted in `relabelled.entities`, and is logged at `light` the way
+   * `stranded` is.
+   *
+   * These cases drive the window directly rather than hoping for a race: the
+   * concurrent write is landed from inside `Entity.updateMany`, which is the
+   * cascade's own entity write, so it is provably after the read and before the
+   * write every run. `duringCascade` asserts the hook fired, so an
+   * implementation that stops going through `Entity.updateMany` fails here
+   * rather than passing vacuously.
+   *
+   * Falsification: drop `category: from` from the filter and the first two
+   * cases fail — the entity is back on the new name, `relabelled.entities`
+   * counts it, and a row appears for it; keep the filter but let `logEach` log
+   * every id it read and the first case fails on the row count alone; drop the
+   * id scope instead and the third case fails, since the latecomer is swept in.
+   */
+  describe("the cascade's two windows (KOL-169)", () => {
+    /**
+     * Runs `body` with `midCascade` landing inside the cascade's window — after
+     * `movedBy` has read the batch and before the entity write that moves it.
+     *
+     * `Entity.updateMany` is patched for one call only, so anything the
+     * concurrent write itself does goes straight through, and the patch is
+     * removed however the case ends. A rejection from `midCascade` surfaces as
+     * itself rather than as the route's 500, which is what a failed concurrent
+     * write would otherwise look like from out here.
+     */
+    async function duringCascade(midCascade, body) {
+      const ownProperty = Object.prototype.hasOwnProperty.call(Entity, 'updateMany');
+      const original = Entity.updateMany;
+      let fired = 0;
+      let midError = null;
+
+      Entity.updateMany = function patched(...args) {
+        if (fired !== 0) return original.apply(this, args);
+        fired = 1;
+        return Promise.resolve()
+          .then(midCascade)
+          .catch(err => { midError = err; throw err; })
+          .then(() => {
+            fired = 2;
+            log('normal', 'the concurrent write landed between the cascade\'s read and its write (source: one-shot Entity.updateMany patch)');
+            return original.apply(this, args);
+          });
+      };
+
+      try {
+        const result = await body();
+        if (midError) throw midError;
+        assert.equal(fired, 2,
+          'the cascade must still reach Entity.updateMany for the window to open, or this case proves nothing');
+        return result;
+      } finally {
+        if (ownProperty) Entity.updateMany = original;
+        else delete Entity.updateMany;
+      }
+    }
+
+    test('an entity moved off the old name inside the window keeps its new type, is not counted, and gets no ChangeLog row', async () => {
+      const characters = await typeNamed(renamer, 'Characters');
+      const diverted = await Entity.findOne({ workspaceId: renamer.workspaceId, title: MOVED[0] }).select('_id').lean();
+      const other = listen('renamer/other-tab', renamer);
+
+      // Straight through the driver: the only `updated` row that can exist for
+      // this entity afterwards is then one the cascade wrote, which is the
+      // assertion this case is for. The real trigger — a `PUT /entities/:id`
+      // from another tab — is the case below.
+      const res = probed(renamer, 'PUT rename "Characters" → "People" over a concurrent move', await duringCascade(
+        () => Entity.collection.updateOne(
+          { _id: diverted._id },
+          { $set: { category: 'Worlds', updatedAt: new Date() } },
+        ),
+        () => rename(characters._id, { name: 'People' }),
+      ));
+
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.deepEqual(res.body.relabelled,
+        { entities: MOVED.length - 1, sourceCategories: 0, targetCategories: 0 },
+        'the response counts what moved, and this entity is not one the cascade moved');
+
+      assert.equal((await Entity.findById(diverted._id).lean()).category, 'Worlds',
+        'the concurrent edit stands: the cascade must not drag an entity back onto a name it was moved off');
+      for (const title of MOVED.slice(1)) {
+        assert.equal((await Entity.findOne({ workspaceId: renamer.workspaceId, title }).lean()).category, 'People',
+          `${title}: every other entity in the batch still moves`);
+      }
+
+      assert.deepEqual(await updatedTitles(), [...MOVED.slice(1)].sort(),
+        'no row for the entity the write skipped: there is no cascade change to record for it');
+      assert.equal(await ChangeLog.countDocuments({
+        workspaceId: renamer.workspaceId, changeType: 'updated', entityId: diverted._id,
+      }), 0, 'and none under its id either — a row pairing "Characters" with "People" would be a claim about a move that did not happen');
+
+      assert.equal(other.named('entity:updated').length, MOVED.length - 1,
+        "the logger's frame goes with the row, so the skipped entity sends none");
+      assert.equal(other.named('entity-type:updated').length, 1, 'the type itself still renamed, and still says so once');
+      assert.equal(await Entity.countDocuments({ workspaceId: renamer.workspaceId, category: 'Characters' }), 0,
+        'and nothing is stranded: the skipped entity is on a third type, not on the retired name');
+    });
+
+    test('the same window driven by a real PUT /entities/:id — the user\'s edit survives the cascade', async () => {
+      const characters = await typeNamed(renamer, 'Characters');
+      const edited = await Entity.findOne({ workspaceId: renamer.workspaceId, title: MOVED[1] }).lean();
+
+      const res = await duringCascade(
+        async () => {
+          const moved = probed(renamer, `PUT /entities mid-cascade "${edited.title}" → "Worlds"`, await renamer.agent
+            .put(`/entities/${edited._id}`)
+            .send({ title: edited.title, category: 'Worlds', summary: edited.summary }));
+          assert.equal(moved.status, 200, `the concurrent edit must land, or this case proves nothing: ${JSON.stringify(moved.body)}`);
+          assert.equal(moved.body.category, 'Worlds');
+        },
+        () => rename(characters._id, { name: 'People' }),
+      );
+
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.equal(res.body.relabelled.entities, MOVED.length - 1, 'the edited entity is not counted as moved');
+
+      // Read back the way the user would, through the API rather than the driver.
+      const after = await renamer.agent.get(`/entities/${edited._id}`);
+      assert.equal(after.status, 200, JSON.stringify(after.body));
+      assert.equal(after.body.category, 'Worlds',
+        'the edit the user made is still the one in the database — the whole failure was that this said "People"');
+      // The row count is asserted in the case above rather than here:
+      // `PUT /entities/:id` logs its own entry fire-and-forget
+      // (src/routes/entities.js), so counting rows here would be counting a
+      // write that may still be in flight.
+    });
+
+    test('an entity created on the old name inside the window is still stranded, not swept into the cascade', async () => {
+      const characters = await typeNamed(renamer, 'Characters');
+      const other = listen('renamer/other-tab', renamer);
+      let latecomer;
+
+      const res = await duringCascade(
+        async () => {
+          // Through the driver because the registry is the gate the route would
+          // apply: by now the type is renamed, so "Characters" is a name
+          // `POST /entities` would refuse. That is what makes this window
+          // narrow, and it is not what is under test here.
+          const { insertedId } = await Entity.collection.insertOne({
+            title: 'The Latecomer', category: 'Characters', summary: 'fixture', tags: [],
+            blocks: [], relationships: [], open_questions: [],
+            workspaceId: new mongoose.Types.ObjectId(renamer.workspaceId),
+            createdAt: new Date(), updatedAt: new Date(),
+          });
+          latecomer = insertedId;
+        },
+        () => rename(characters._id, { name: 'People' }),
+      );
+
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.deepEqual(res.body.relabelled,
+        { entities: MOVED.length, sourceCategories: 0, targetCategories: 0 },
+        'the batch read before the rename still moves in full — the id scope is what keeps the latecomer out of it');
+      assert.equal((await Entity.findById(latecomer).lean()).category, 'Characters',
+        'the stranded window is unchanged: the entity is left on a name the registry no longer has, and the light tier says so');
+      assert.deepEqual(await updatedTitles(), [...MOVED].sort(), 'and it gets no row of its own');
+      assert.equal(other.named('entity:updated').length, MOVED.length);
+    });
+  });
+
   test('a case-only rename cascades, logs and broadcasts like any other', async () => {
     const characters = await typeNamed(renamer, 'Characters');
     const other = listen('renamer/other-tab', renamer);
