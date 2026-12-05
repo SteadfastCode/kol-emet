@@ -64,7 +64,7 @@ registration, or removes a feature.
   for `diff-policy`).
 
 
-- [ ] **(KOL-169) The rename cascade reverts a concurrent category edit and signs the ChangeLog for it**
+- [x] **(KOL-169) The rename cascade reverts a concurrent category edit and signs the ChangeLog for it**
   Found by the grader of KOL-151 (low, `server/src/routes/entityTypes.js:188`). KOL-151 scoped the cascade's
   entity write to the ids read before the rename — `Entity.updateMany({ _id: { $in: ids }, workspaceId }, { $set: { category: to } })`
   (`:186-189`) — so the batch is the one the 200-entity bound was checked against and the ChangeLog paired
