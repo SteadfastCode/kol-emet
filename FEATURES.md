@@ -63,7 +63,54 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
+- [ ] **(KOL-168) A cleared order box silently writes `order: 0` and moves the row to the top of every list**
+  Found by the grader of KOL-158 (low, `client/src/components/EntityTypeSettings.vue:282`). `patchFor` reads
+  `const order = Number(draft.value.order)` and sends it whenever `Number.isFinite(order)` (`:282-283`).
+  Vue's `v-model` on `<input type="number">` (`:50`) yields `''` for a cleared box — `looseToNumber` hands
+  back the raw string when it is not numeric — and `Number('')` is `0`, which passes the `Number.isFinite`
+  guard that was plainly meant to drop non-numeric input. So clearing the order box (an easy slip on a
+  72px-wide field) and pressing Save sends `{ order: 0 }`, moving that type to the top of every pill list,
+  filter and picker in the workspace, with nothing on screen having said `0`. It is also the hardest kind of
+  write to attribute afterwards: the ChangeLog records the type's new order, not that the user typed nothing.
+  Build: an empty box means "no change to `order`", not zero — test the raw draft value for emptiness before
+  coercing, so a deliberate `0` still saves and `''` never does. The check belongs in `patchFor` beside the
+  `name` and `icon` trims it already does, because the next numeric field a settings row grows will have the
+  same slip in it.
+  Files: `client/src/components/EntityTypeSettings.vue`, `client/src/components/EntityTypeSettings.test.js`.
+  Verify: `cd client && yarn test --run` with cases for: a cleared order box sending no `order` — and, when
+  it is the only field touched, no request at all, since `patchFor` returning `null` is already the "nothing
+  to save" path (`:294`); `0` typed deliberately sending `order: 0`; a non-numeric string sending no `order`;
+  and an unchanged order never appearing in the patch. `cd client && yarn build`.
+  Out of scope: drag-to-reorder (the number is the affordance, per KOL-158's own out-of-scope); a
+  server-side default for a missing `order`; and the same input on another settings screen — there is none.
 
+- [ ] **(KOL-169) The rename cascade reverts a concurrent category edit and signs the ChangeLog for it**
+  Found by the grader of KOL-151 (low, `server/src/routes/entityTypes.js:188`). KOL-151 scoped the cascade's
+  entity write to the ids read before the rename — `Entity.updateMany({ _id: { $in: ids }, workspaceId }, { $set: { category: to } })`
+  (`:186-189`) — so the batch is the one the 200-entity bound was checked against and the ChangeLog paired
+  against. Dropping the old `category: from` predicate also dropped the re-check. A `PUT /entities/:id` that
+  moves entity X off `from` onto some third type, landing between `movedBy`'s read (`:153`) and this write,
+  is **silently reverted**: X is forced to `to`, and `logEach` (`:215-230`) then reads X's current state and
+  writes a `ChangeLog` row pairing `before: from` with `after: to` — so the user's edit is gone *and* the
+  trail says the cascade found X on `from`, which it did not. The route's sibling window — an entity created
+  with the old name in the same gap — is counted, logged as `stranded` (`:470-472`) and documented as
+  accepted in both the route header and the Decision Log. This one is neither logged nor documented.
+  Build: put `category: from` back on the `updateMany` filter *alongside* the id scope, so the write stays
+  the bounded batch but skips any row that moved on its own; then have `logEach` write a row only for the
+  entities whose current `category` is actually `to`, since a row the write skipped has no cascade entry to
+  make. Count the skipped rows and log them at `light` the way `stranded` is, naming the cause (an entity
+  edited between the cascade's read and its write), so the two windows have the same shape and the same
+  account of themselves.
+  Files: `server/src/routes/entityTypes.js`, `server/tests/http/entityTypes.test.js`, `docs/api.md` (the
+  `PUT /entity-types/:id` row), the Decision Log.
+  Verify: `cd server && yarn test` with cases for: a rename whose read saw entity X on `from` while X is
+  moved to a third type before the write — X keeps the third type, the response's `relabelled.entities` does
+  not count it, and **no** ChangeLog row is written for X; a plain rename still moving and logging every
+  entity; the `relabelled` counts, the 413 bound and the `stranded` path unchanged. `cd server && node
+  --check src/index.js`.
+  Out of scope: a transaction or a write lock around the cascade — the bound plus the report is the design,
+  per KOL-151's Decision Log entry; the `stranded` window itself; and the two relationship-type passes
+  (`:190-191`), which already filter on `from`.
 
 ## Proposed
 
@@ -110,55 +157,6 @@ registration, or removes a feature.
   `cd client && yarn build`.
   Out of scope: shipping, packaging or pulling models for Ollama; a per-workspace default provider (it is per request
   today); the Responses-API/MCP relay path (Ollama advertises no `responsesApi`); and any change to what `steadfast` is.
-
-- [ ] **(KOL-168) A cleared order box silently writes `order: 0` and moves the row to the top of every list** [proposed]
-  Found by the grader of KOL-158 (low, `client/src/components/EntityTypeSettings.vue:282`). `patchFor` reads
-  `const order = Number(draft.value.order)` and sends it whenever `Number.isFinite(order)` (`:282-283`).
-  Vue's `v-model` on `<input type="number">` (`:50`) yields `''` for a cleared box — `looseToNumber` hands
-  back the raw string when it is not numeric — and `Number('')` is `0`, which passes the `Number.isFinite`
-  guard that was plainly meant to drop non-numeric input. So clearing the order box (an easy slip on a
-  72px-wide field) and pressing Save sends `{ order: 0 }`, moving that type to the top of every pill list,
-  filter and picker in the workspace, with nothing on screen having said `0`. It is also the hardest kind of
-  write to attribute afterwards: the ChangeLog records the type's new order, not that the user typed nothing.
-  Build: an empty box means "no change to `order`", not zero — test the raw draft value for emptiness before
-  coercing, so a deliberate `0` still saves and `''` never does. The check belongs in `patchFor` beside the
-  `name` and `icon` trims it already does, because the next numeric field a settings row grows will have the
-  same slip in it.
-  Files: `client/src/components/EntityTypeSettings.vue`, `client/src/components/EntityTypeSettings.test.js`.
-  Verify: `cd client && yarn test --run` with cases for: a cleared order box sending no `order` — and, when
-  it is the only field touched, no request at all, since `patchFor` returning `null` is already the "nothing
-  to save" path (`:294`); `0` typed deliberately sending `order: 0`; a non-numeric string sending no `order`;
-  and an unchanged order never appearing in the patch. `cd client && yarn build`.
-  Out of scope: drag-to-reorder (the number is the affordance, per KOL-158's own out-of-scope); a
-  server-side default for a missing `order`; and the same input on another settings screen — there is none.
-
-- [ ] **(KOL-169) The rename cascade reverts a concurrent category edit and signs the ChangeLog for it** [proposed]
-  Found by the grader of KOL-151 (low, `server/src/routes/entityTypes.js:188`). KOL-151 scoped the cascade's
-  entity write to the ids read before the rename — `Entity.updateMany({ _id: { $in: ids }, workspaceId }, { $set: { category: to } })`
-  (`:186-189`) — so the batch is the one the 200-entity bound was checked against and the ChangeLog paired
-  against. Dropping the old `category: from` predicate also dropped the re-check. A `PUT /entities/:id` that
-  moves entity X off `from` onto some third type, landing between `movedBy`'s read (`:153`) and this write,
-  is **silently reverted**: X is forced to `to`, and `logEach` (`:215-230`) then reads X's current state and
-  writes a `ChangeLog` row pairing `before: from` with `after: to` — so the user's edit is gone *and* the
-  trail says the cascade found X on `from`, which it did not. The route's sibling window — an entity created
-  with the old name in the same gap — is counted, logged as `stranded` (`:470-472`) and documented as
-  accepted in both the route header and the Decision Log. This one is neither logged nor documented.
-  Build: put `category: from` back on the `updateMany` filter *alongside* the id scope, so the write stays
-  the bounded batch but skips any row that moved on its own; then have `logEach` write a row only for the
-  entities whose current `category` is actually `to`, since a row the write skipped has no cascade entry to
-  make. Count the skipped rows and log them at `light` the way `stranded` is, naming the cause (an entity
-  edited between the cascade's read and its write), so the two windows have the same shape and the same
-  account of themselves.
-  Files: `server/src/routes/entityTypes.js`, `server/tests/http/entityTypes.test.js`, `docs/api.md` (the
-  `PUT /entity-types/:id` row), the Decision Log.
-  Verify: `cd server && yarn test` with cases for: a rename whose read saw entity X on `from` while X is
-  moved to a third type before the write — X keeps the third type, the response's `relabelled.entities` does
-  not count it, and **no** ChangeLog row is written for X; a plain rename still moving and logging every
-  entity; the `relabelled` counts, the 413 bound and the `stranded` path unchanged. `cd server && node
-  --check src/index.js`.
-  Out of scope: a transaction or a write lock around the cascade — the bound plus the report is the design,
-  per KOL-151's Decision Log entry; the `stranded` window itself; and the two relationship-type passes
-  (`:190-191`), which already filter on `from`.
 
 - [ ] **(KOL-170) `POST /relationship-types` answers 500 for a non-string name, which three places call a 400** [proposed]
   Found by the grader of KOL-165 (low, `server/src/routes/relationshipTypes.js:41`). `POST` guards the name
