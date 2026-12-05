@@ -64,33 +64,6 @@ registration, or removes a feature.
   for `diff-policy`).
 
 
-- [x] **(KOL-169) The rename cascade reverts a concurrent category edit and signs the ChangeLog for it**
-  Found by the grader of KOL-151 (low, `server/src/routes/entityTypes.js:188`). KOL-151 scoped the cascade's
-  entity write to the ids read before the rename — `Entity.updateMany({ _id: { $in: ids }, workspaceId }, { $set: { category: to } })`
-  (`:186-189`) — so the batch is the one the 200-entity bound was checked against and the ChangeLog paired
-  against. Dropping the old `category: from` predicate also dropped the re-check. A `PUT /entities/:id` that
-  moves entity X off `from` onto some third type, landing between `movedBy`'s read (`:153`) and this write,
-  is **silently reverted**: X is forced to `to`, and `logEach` (`:215-230`) then reads X's current state and
-  writes a `ChangeLog` row pairing `before: from` with `after: to` — so the user's edit is gone *and* the
-  trail says the cascade found X on `from`, which it did not. The route's sibling window — an entity created
-  with the old name in the same gap — is counted, logged as `stranded` (`:470-472`) and documented as
-  accepted in both the route header and the Decision Log. This one is neither logged nor documented.
-  Build: put `category: from` back on the `updateMany` filter *alongside* the id scope, so the write stays
-  the bounded batch but skips any row that moved on its own; then have `logEach` write a row only for the
-  entities whose current `category` is actually `to`, since a row the write skipped has no cascade entry to
-  make. Count the skipped rows and log them at `light` the way `stranded` is, naming the cause (an entity
-  edited between the cascade's read and its write), so the two windows have the same shape and the same
-  account of themselves.
-  Files: `server/src/routes/entityTypes.js`, `server/tests/http/entityTypes.test.js`, `docs/api.md` (the
-  `PUT /entity-types/:id` row), the Decision Log.
-  Verify: `cd server && yarn test` with cases for: a rename whose read saw entity X on `from` while X is
-  moved to a third type before the write — X keeps the third type, the response's `relabelled.entities` does
-  not count it, and **no** ChangeLog row is written for X; a plain rename still moving and logging every
-  entity; the `relabelled` counts, the 413 bound and the `stranded` path unchanged. `cd server && node
-  --check src/index.js`.
-  Out of scope: a transaction or a write lock around the cascade — the bound plus the report is the design,
-  per KOL-151's Decision Log entry; the `stranded` window itself; and the two relationship-type passes
-  (`:190-191`), which already filter on `from`.
 
 ## Proposed
 
@@ -262,6 +235,33 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-169) The rename cascade reverts a concurrent category edit and signs the ChangeLog for it** (routine 2026-12-05, 456885c)
+  Found by the grader of KOL-151 (low, `server/src/routes/entityTypes.js:188`). KOL-151 scoped the cascade's
+  entity write to the ids read before the rename — `Entity.updateMany({ _id: { $in: ids }, workspaceId }, { $set: { category: to } })`
+  (`:186-189`) — so the batch is the one the 200-entity bound was checked against and the ChangeLog paired
+  against. Dropping the old `category: from` predicate also dropped the re-check. A `PUT /entities/:id` that
+  moves entity X off `from` onto some third type, landing between `movedBy`'s read (`:153`) and this write,
+  is **silently reverted**: X is forced to `to`, and `logEach` (`:215-230`) then reads X's current state and
+  writes a `ChangeLog` row pairing `before: from` with `after: to` — so the user's edit is gone *and* the
+  trail says the cascade found X on `from`, which it did not. The route's sibling window — an entity created
+  with the old name in the same gap — is counted, logged as `stranded` (`:470-472`) and documented as
+  accepted in both the route header and the Decision Log. This one is neither logged nor documented.
+  Build: put `category: from` back on the `updateMany` filter *alongside* the id scope, so the write stays
+  the bounded batch but skips any row that moved on its own; then have `logEach` write a row only for the
+  entities whose current `category` is actually `to`, since a row the write skipped has no cascade entry to
+  make. Count the skipped rows and log them at `light` the way `stranded` is, naming the cause (an entity
+  edited between the cascade's read and its write), so the two windows have the same shape and the same
+  account of themselves.
+  Files: `server/src/routes/entityTypes.js`, `server/tests/http/entityTypes.test.js`, `docs/api.md` (the
+  `PUT /entity-types/:id` row), the Decision Log.
+  Verify: `cd server && yarn test` with cases for: a rename whose read saw entity X on `from` while X is
+  moved to a third type before the write — X keeps the third type, the response's `relabelled.entities` does
+  not count it, and **no** ChangeLog row is written for X; a plain rename still moving and logging every
+  entity; the `relabelled` counts, the 413 bound and the `stranded` path unchanged. `cd server && node
+  --check src/index.js`.
+  Out of scope: a transaction or a write lock around the cascade — the bound plus the report is the design,
+  per KOL-151's Decision Log entry; the `stranded` window itself; and the two relationship-type passes
+  (`:190-191`), which already filter on `from`.
 - [x] **(KOL-168) A cleared order box silently writes `order: 0` and moves the row to the top of every list** (routine 2026-12-04, 85f5b9e)
   Found by the grader of KOL-158 (low, `client/src/components/EntityTypeSettings.vue:282`). `patchFor` reads
   `const order = Number(draft.value.order)` and sends it whenever `Number.isFinite(order)` (`:282-283`).
