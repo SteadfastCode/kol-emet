@@ -63,6 +63,22 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
+- [ ] **(KOL-181) Backlog audit: file new candidates under Proposed** [not-before: 2026-12-14]
+  A standing upkeep item, last on purpose: it runs only when nothing above it is claimable. Candidate sources, in
+  order: `docs/roadmap.md`, `docs/build-plan.md`, `docs/generator-v1-plan.md` "Remaining work", `docs/wishlist.md`,
+  the Decision Log in `kol_emet_spec.md`, the outcomes under Completed Items and the review files under
+  `ops/routine/reviews/`, and TODO/FIXME comments. For every candidate grep the code and `git log` and confirm it
+  is NOT built before filing it; re-proposing a shipped feature is the failure this item exists to prevent. File
+  3–8 items under `## Proposed` in this file's exact format (next free ids, never reuse one): a one-line title,
+  then an indented body with what to build, the files involved, the verify commands, and what is out of scope.
+  Every item must serve the public multi-tenant product (CLAUDE.md). Tag every filed item `[proposed]` — Daniel
+  promotes one by deleting the tag, and the daily update lists them. Skip anything needing a credential, a paid
+  generator run, an Atlas index change or a product decision unless the item IS that decision. Then renew this
+  item: append a copy of this block at the bottom of `## Workqueue Items` with the next free id and the tag
+  `[not-before: <today + 7 days as YYYY-MM-DD>]`, so it runs weekly. The PR touches only FEATURES.md. Verify:
+  `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
+  for `diff-policy`).
+
 
 
 ## Proposed
@@ -230,6 +246,156 @@ registration, or removes a feature.
   open in `docs/wishlist.md`, and the text is already editable where it is read in context
   (`EntityHeader.vue:412`); deleting a question from the panel; and any change to the route, which already
   does all three writes.
+
+- [ ] **(KOL-176) A text block's markdown reaches `v-html` unsanitized: one note runs script in every reader's browser** [proposed]
+  `TextBlock.vue:12` renders stored content with `v-html="renderedMarkdown"`, and `renderedMarkdown` is
+  `marked.parse(processWikiLinks(...))` with nothing between the two and the DOM (`:81-84`). There is no
+  sanitizer anywhere in the client — `grep -rn 'sanitiz\|DOMPurify' client/src` finds nothing, and
+  `client/package.json:17` carries `marked ^18`, which has had no `sanitize` option since v5 — so raw HTML in a
+  block passes straight through: `marked.parse("<img src=x onerror=alert(1)>")` returns it verbatim, verified in
+  this tree. Three writers put text that is not the reader's own into a text block. A **collaborating editor**:
+  invites shipped with KOL-124, so a workspace holds an owner, editors and viewers, and auth is a session cookie
+  — a block written by an editor executes with the owner's session when the owner reads the entity. The
+  **generator**: `draftNormalizer.js:326` turns the model's `body` into `{ type: 'text', data: { markdown } }`
+  from a document the user pasted or uploaded, so a hostile source file reaches the same `v-html`. And
+  `POST /import`, which takes a graph file whole. The chat panel is the second surface: `ChatPanel.vue:105` and
+  `:113` hand `renderMarkdown` (`:160`) straight to `v-html` for both the settled and the streaming message, so
+  model output — which echoes workspace content — renders as HTML too. `processWikiLinks` (`TextBlock.vue:73-79`)
+  adds a second hole of its own: it interpolates the raw `[[…]]` title into `class` and `data-wiki-title`, and
+  `[^\]]+` admits a double quote, so `[[a" onmouseover="…]]` closes the attribute and opens its own.
+  Build: one shared `client/src/lib/markdown.js` exporting the render both surfaces call — parse, then sanitize
+  against an allowlist — with `dompurify` as the dependency rather than a hand-rolled pass over `innerHTML`.
+  Keep what the wiki renders today: headings, lists, tables, fenced code, links, emphasis, blockquotes, `img`,
+  and the `class` / `data-wiki-id` / `data-wiki-title` attributes `handleClick` reads (`:86-92`). Drop `script`,
+  `style`, `iframe`, `object`, `embed`, `form`, every `on*` handler and `javascript:` / `data:` URLs. Build the
+  wiki-link span with escaped attribute values instead of interpolation. Storage is untouched — markdown is
+  kept verbatim and sanitized at render, so there is no migration and nothing a user wrote is lost. A render
+  that dropped nodes logs at `light` on the existing `INLINE_EDIT_LOG_LEVEL` naming the block and what was
+  stripped: content silently vanishing from a note is the one failure a sanitizer introduces.
+  Files: new `client/src/lib/markdown.js`, `client/src/components/blocks/TextBlock.vue`,
+  `client/src/components/ChatPanel.vue`, `client/package.json`, `client/yarn.lock`, new
+  `client/src/lib/markdown.test.js`, `client/src/components/blocks/TextBlock.test.js`, the Decision Log.
+  Verify: `cd client && yarn test --run` with cases for: a `<script>` block and an `onerror` attribute gone from
+  a rendered text block while the prose around them survives; a `javascript:` link rendered inert; headings,
+  lists, tables, fenced code and an `img` still rendered; a wiki link still carrying `data-wiki-id` and still
+  opening its entity through `followLink`; a `[[title]]` holding a quote and an angle bracket rendered as text
+  and not as markup; ChatPanel's assistant message sanitized on both the streaming and the settled path; and the
+  light-tier line naming a stripped node. `cd client && yarn build`.
+  Out of scope: rejecting HTML on write — storage keeps the source, and a write-time filter would both mangle
+  legitimate markdown and leave every existing row unprotected; a Content-Security-Policy header, which lives in
+  the Netlify dashboard and not in this repo; the gallery block's URL validation, already parsed on write
+  (KOL-142); and `oauth.js` / `bridge.js`'s server-rendered pages, which escape already.
+
+- [ ] **(KOL-177) The timeline fold strands the block edit lock, and every pencil on the entity dies with it** [proposed]
+  Found by the grader of KOL-166 (low, `client/src/components/BlockList.vue:247`). The watcher that releases a
+  lock whose block has left the list guards on `sorted` — every block of the entity (`:247-251`) — while the
+  list that actually renders the lock's listeners is `nonTimelineBlocks` (`:22`, `:216-220`). When a second
+  `timeline_event` arrives, `timelineEvents.length >= 2` moves every timeline event out of the main list into
+  the collapsed `TimelineView` (`:3-19`). So: an entity with exactly one timeline event, its inline editor open
+  (arming the lock, KOL-166), and a live-sync refetch of the open entity picking up another actor's new timeline
+  event — the holder unmounts, so it can emit nothing, while `sorted.some(b => b._id === held)` still finds it
+  and the watcher returns early. Every pencil is dead, there is no per-block ✕ and no "+ Add block", with no way
+  out but navigating away: the exact stuck-lock symptom the watcher exists to prevent. The fold has a second
+  half of the same bug: the `TimelineEventBlock`s it renders in its expanded sub-mode take `blockEditable` but
+  **no** `edit-start` / `edit-end` bindings (`:12-18`), so an editor opened in there arms nothing and a text
+  block elsewhere can hold a second draft of the same entity — which is KOL-166's bug surviving in the one
+  place KOL-166 left out of scope as "a separate switch over the same list".
+  Build: the watcher guards the list that holds the listeners, not every block, so a holder swallowed by the
+  fold is released — with its own sentence in the existing light-tier release line (`:190`), naming the fold
+  rather than reusing "no longer in this list", because the two causes want different answers from a reader.
+  Then bind `edit-start` / `edit-end` on the fold's expanded editors the way the four in the main list are
+  bound, so the timeline sub-mode arms the same one-at-a-time rule instead of being the hole in it.
+  Files: `client/src/components/BlockList.vue`, `client/src/components/BlockList.test.js`.
+  Verify: `cd client && yarn test --run` with cases for: one timeline event holding the lock and a second
+  arriving in `blocks` — the lock released, every pencil, the ✕ and "+ Add block" back, and the light line
+  naming the fold; a text block holding the lock while a second timeline event arrives — the lock untouched; a
+  block removed from the list, and the panel moving to another entity, both still released as today; an editor
+  opened inside the expanded timeline locking the rest of the list; and that lock released on cancel and on a
+  landed save. `cd client && yarn build`.
+  Out of scope: whether the fold should collapse at two events at all, and `TimelineView`'s own layout; the
+  drag-to-reorder question, which is its own item; and any change to what a save sends.
+
+- [ ] **(KOL-178) Reordering a block means leaving the detail panel for the whole-entity editor** [proposed]
+  `docs/wishlist.md` keeps it open — "Drag-to-reorder blocks in EntryDetail (currently only in EntryEditor)" —
+  and KOL-166 and KOL-168 both listed it out of scope, so it has been deferred three times without being
+  checked. It is still true: `EntityEditor.vue:72-153` wraps its block list in `vuedraggable`, and `BlockList`,
+  the detail panel's list, has no draggable, no handle and no move control of any kind. Since KOL-156 and
+  KOL-166 that panel edits a block in place, adds one and deletes one; the only way to change the order of two
+  blocks is to leave the panel, open the whole-entity editor, drag, and save the entity. The write is already
+  there and needs no server change: `EntityDetail` turns every block event into a whole-`blocks`
+  `props.onSaved(entity._id, { blocks })` (`:298-313`), and `PUT /entities/:id` renumbers what it is given
+  (`normalizeBlockOrder`, `server/src/routes/entities.js:55-59`).
+  Build: a reorder in `BlockList` over `vuedraggable` — already a dependency, and the same affordance the
+  editor uses, so the two surfaces behave alike — handed up as one more whole-`blocks` write through the
+  function-prop shape `onSaveBlock` already uses (`BlockList.vue:130-137`), so the panel keeps its single chain
+  to `WikiLayout.onEntityUpdated` (`client/src/lib/inlineEdit.js:26`). Three rules the existing code dictates:
+  `normalizeBlockOrder` **sorts by `order`** before renumbering, so the new sequence must be written as distinct
+  `order` values and not left to array position; dragging is off while an inline editor holds the lock and off
+  when `canEdit` is false, for the same reason the ✕ and "+ Add block" are (`:26`, `:76`); and a refused write
+  puts the order on screen back to the server's, since KOL-156's rule is that the screen shows what landed.
+  Timeline events folded into the collapsed `TimelineView` are not individually draggable — the fold is one row
+  in the list — and keep their relative order.
+  Files: `client/src/components/BlockList.vue`, `client/src/components/EntityDetail.vue`,
+  `client/src/components/BlockList.test.js`, `client/src/components/EntityDetail.test.js`,
+  `docs/wishlist.md`.
+  Verify: `cd client && yarn test --run` with cases for: a reorder sending the whole `blocks` array with
+  renumbered `order` in the new sequence and painting it; a refused write (403 for a viewer, 400) restoring the
+  previous order with the reason beside it; no drag affordance for a viewer or for a deleted entity's snapshot;
+  no drag while an inline editor holds the lock; the collapsed timeline keeping its events' relative order; and
+  the per-block save, add and delete paths unchanged. `cd client && yarn build`; `cd server && yarn test`
+  unchanged — no server file is touched.
+  Out of scope: reordering relationships or open questions; moving a block between entities; a visible `order`
+  number in the detail panel; keyboard reordering, which is the accessibility half and wants the shortcut map
+  (KOL-072); and `EntityEditor`'s own draggable, which stays as it is.
+
+- [ ] **(KOL-179) The activity feed's unopenable-rows line counts the whole feed and blames the page just fetched** [proposed]
+  Found by the grader of KOL-175 (low, `client/src/components/ActivityFeed.vue:226`). `logGone` filters
+  `entries.value` (`:224-233`) — the cumulative list `loadMore` appends to (`:267`) — so the line it writes
+  after a second page reports every suppressed row in the feed while naming that page as the source ("source:
+  Load older changes, after X"), which contradicts its own docstring: "The rows the page just landed left
+  unopenable". A second page that brings no unopenable row of its own still logs the first page's count against
+  it, and the id list grows every page. That is misleading in exactly the diagnostic the line exists for — a
+  row that looks like every other row and does nothing when pressed (KOL-175), where the question a reader
+  brings to the log is *which* rows this page left dead.
+  Build: `logGone` takes the page it is reporting on and filters those rows against the cumulative
+  `goneEntityIds` — cumulative is right for the *decision*, since the newest row per entity may have arrived
+  on an earlier page, and wrong for the *count*. The first-page call passes the first page, so its line is
+  unchanged. A page with no suppressed rows stays silent, as today.
+  Files: `client/src/components/ActivityFeed.vue`, `client/src/components/ActivityFeed.test.js`.
+  Verify: `cd client && yarn test --run` with cases, driven the way the two existing log cases are
+  (`localStorage.ACTIVITY_LOG_LEVEL = 'light'` plus a `console.log` spy, `:228`, `:299`), for: a first page
+  with two suppressed rows logging 2; a second page with none logging nothing; a second page with one logging 1
+  and naming only that entity; a second page whose rows are suppressed by a delete that arrived on the first
+  page still counted (the cumulative decision); and the rendered rows and their `isGone` state unchanged.
+  `cd client && yarn build`.
+  Out of scope: live-updating the feed on `entity:*` frames (KOL-163's own out-of-scope); the 30-day horizon
+  (KOL-019); `logRows`, which is already per-page; and any change to `goneEntityIds` itself.
+
+- [ ] **(KOL-180) Clearing the detail panel leaves `detailLoading` stuck true, and has no caller but a test** [proposed]
+  Found by the grader of KOL-175 (low, `client/src/composables/useEntities.js:192`). `selectEntity(null)` bumps
+  `selectToken`, clears `selectedEntity` and `detailError`, and returns (`:191-198`) — without clearing
+  `detailLoading`. An in-flight select then finds `token !== selectToken` in its `finally` (`:226`) and skips
+  the clear it used to do unconditionally, so the panel's spinner stays armed until some later select settles.
+  It is latent only because nothing in the app passes a falsy id: `closePanel` guards the last-panel case
+  (`client/src/components/WikiLayout.vue:1744-1748`) and every other caller passes an id, so the documented
+  contract "a falsy id clears the panel" (`:189`) has exactly one caller in the tree,
+  `useEntities.test.js:308` — and `selectedEntity` therefore keeps a closed panel's entity indefinitely. The
+  branch is also the only outcome of this function that writes nothing to the log, while every other one names
+  its `source` at `light` or `normal`; `selectEntity(null)`'s `source` defaults to `'unknown'`.
+  Build: clear `detailLoading` in that branch — a cleared panel has nothing loading — log the clear at `light`
+  naming its source the way the failure path does, and give the branch the caller it documents: `closePanel`
+  calls it when no panel is left, so closing the last panel drops the entity instead of leaving it in the
+  composable for the next open to race against.
+  Files: `client/src/composables/useEntities.js`, `client/src/components/WikiLayout.vue`,
+  `client/src/composables/useEntities.test.js`, `client/src/components/WikiLayout.test.js`.
+  Verify: `cd client && yarn test --run` with cases for: a select in flight, then `selectEntity(null)`, leaving
+  `detailLoading` false once the in-flight select settles and the panel cleared; the clear logging its source
+  at `light` (`localStorage.ENTITY_LOAD_LOG_LEVEL = 'light'` plus a `console.log` spy, as the existing cases
+  do); closing the last panel clearing `selectedEntity`; closing a panel that has one underneath still
+  selecting that one, with KOL-175's `detailError` handling unchanged; and a stale select still discarded.
+  `cd client && yarn build`; `cd server && yarn test` unchanged — no server file is touched.
+  Out of scope: `detailError`'s per-panel lifetime, settled by KOL-175; `sidebarLoading` and the page walk in
+  `loadEntities`; the editor panel's own id; and any change to what the detail panel renders while loading.
 
 ## Blocked Items
 
