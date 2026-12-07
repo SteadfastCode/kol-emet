@@ -47,7 +47,7 @@ registration, or removes a feature.
 
 
 
-- [ ] **(KOL-174) Backlog audit: file new candidates under Proposed** [not-before: 2026-12-07]
+- [x] **(KOL-174) Backlog audit: file new candidates under Proposed** [not-before: 2026-12-07]
   A standing upkeep item, last on purpose: it runs only when nothing above it is claimable. Candidate sources, in
   order: `docs/roadmap.md`, `docs/build-plan.md`, `docs/generator-v1-plan.md` "Remaining work", `docs/wishlist.md`,
   the Decision Log in `kol_emet_spec.md`, the outcomes under Completed Items and the review files under
