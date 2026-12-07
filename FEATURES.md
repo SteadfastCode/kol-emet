@@ -64,7 +64,125 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
+- [ ] **(KOL-170) `POST /relationship-types` answers 500 for a non-string name, which three places call a 400**
+  Found by the grader of KOL-165 (low, `server/src/routes/relationshipTypes.js:41`). `POST` guards the name
+  with `if (!name?.trim())` (`:125`), so `{ name: 42 }` throws `name.trim is not a function` and
+  `errorHandler` maps it to `500 INTERNAL` — a server fault reported for a caller's mistake, which is the one
+  shape KOL-075 built the single error envelope to stop. KOL-165 fixed `PUT`
+  (`typeof name !== 'string' || !name.trim()`, `:187-193`) and then documented a parity it had not created,
+  in three places: the route's own header says a non-string name is "the same `400 Name is required` `POST`
+  gives" (`:41-45`); `docs/api.md:348` says `PUT` applies the "same refusals as `POST`: a blank or non-string
+  `name` is `400 Name is required`"; and `docs/api.md:347` says of `POST` only that "a blank `name` is 400".
+  `routes/entityTypes.js` has carried the typed check on both verbs all along (`:348`, `:404`), so this is
+  the last route of the pair without it.
+  Build: `POST`'s name guard becomes `PUT`'s, with the same message, the same `light` refusal log line naming
+  the body value, and nothing written. Then keep the shape swept: no required string field in
+  `server/src/routes` is guarded with `?.trim()` instead of a `typeof` check — this is the only one left
+  today (`grep -n '?\.trim()' server/src/routes/*.js`), and the grep belongs in the item so it stays that way.
+  Files: `server/src/routes/relationshipTypes.js`, `server/tests/http/relationshipTypes.test.js`,
+  `docs/api.md` (the `POST /relationship-types` row).
+  Verify: `cd server && yarn test` with cases for: `POST { name: 42 }` → 400 `Name is required` with nothing
+  written; `{ name: null }`, `{ name: {} }` and a missing `name` → the same; a blank and a whitespace-only
+  name → the same, unchanged; and a valid create unchanged. `cd server && node --check src/index.js`.
+  Out of scope: a shared body-validation layer for the API (routes validate per field today, and one schema
+  library is its own decision); `scope`, `sourceCategory` and `targetCategory`, already checked before the
+  write; and the missing unique index behind the 409, which KOL-165's Decision Log entry defers on purpose.
 
+- [ ] **(KOL-171) A refused rename says the name is taken, not which row holds it — though the 409 carries it**
+  Found by the grader of KOL-165 (low, `client/src/api/relationshipTypes.js:84`). All four of the two
+  registries' 409s answer with the row that holds the name as `existing`
+  (`server/src/routes/relationshipTypes.js:141`, `:219`; `server/src/routes/entityTypes.js:356`, `:411`),
+  `req()` puts the parsed body on the error it throws (`client/src/api/relationshipTypes.js:16-27`), and two
+  doc blocks promise the screen shows it: the 409 "carries that row as `existing` — which is what
+  `RelationshipTypeSettings.vue` shows beside the row it refused to rename" (`:83-86`), and the `req`
+  comment, "the settings screen shows those words beside the row that was refused" (`:18-22`). Both
+  screens' `messageFor` render `err.message` and nothing else for a 409
+  (`client/src/components/RelationshipTypeSettings.vue:260-264`, `EntityTypeSettings.vue:255-258`), and the
+  string `existing` appears **nowhere under `client/src`**. So a refused rename says "Relationship type
+  already exists" and stops — and the relationship clash is deliberately *across scopes*, so the row holding
+  the name is often in the half of the list the user is not looking at. They are told the name is taken and
+  left to find the taker.
+  Build: the 409 message names the row — and, for a relationship type, its scope — from `err.body.existing`.
+  The server already sends both, so this is a sentence, not a request. The same for each screen's create
+  form, which gets the same body and drops it the same way. Where `existing` is absent (an older server, a
+  body that failed to parse), fall back to today's message rather than rendering `undefined`.
+  Files: `client/src/components/RelationshipTypeSettings.vue`, `client/src/components/EntityTypeSettings.vue`,
+  `client/src/components/RelationshipTypeSettings.test.js`,
+  `client/src/components/EntityTypeSettings.test.js`, `client/src/api/relationshipTypes.js` and
+  `client/src/api/entityTypes.js` (the doc blocks, once they are true).
+  Verify: `cd client && yarn test --run` with cases, on both screens, for: a refused rename naming the
+  clashing row (and the scope, for relationship types) with the form still open on what was typed (KOL-156);
+  a refused create doing the same; a 409 whose body has no `existing` falling back to the server's sentence;
+  and the 400, 403, 404 and 413 messages unchanged. `cd client && yarn build`.
+  Out of scope: scrolling to or highlighting the clashing row; the near-duplicate create `warning`, which
+  already names what it resembles; and any server change — all four refusals already carry the row.
+
+- [ ] **(KOL-172) The drafts list stops at 50 with no cursor, and a truncated list looks complete**
+  KOL-160's own out-of-scope note: "paging (the route caps at 50 and says so)". `GET /drafts` sorts
+  newest-first and `.limit(50)` (`server/src/routes/drafts.js:102-113`), `listDrafts` sends no query string
+  at all (`client/src/api/drafts.js:24`), and `DraftList.vue` renders whatever arrives (`:95`). A workspace
+  that has generated 51 times cannot reach its oldest draft: not to review it, not to finish a half-reviewed
+  one, not to discard it — and nothing on screen says a row is missing, which is the property `/entities`
+  and `/open-questions` both carry cursors for and the property KOL-092 put a warning strip on the graph
+  for. The rows do not age out on their own either: `DELETE` is a soft discard (`:872-876`) precisely
+  because "the row is the training corpus".
+  Build: the cursor convention already in the tree, not a new one — `?limit=` through `boundedInteger` and a
+  bare-id `?after=` through `idCursor` (`server/src/lib/searchFilter.js:135`, `:175`), as
+  `GET /open-questions` has used since KOL-092 (`server/src/routes/openQuestions.js:85-100`) — and a walk in
+  `DraftList.vue` on the `OpenQuestionPanel`/`useEntities` terms: append, paint after the *first* page, and a
+  page that fails keeps what arrived and says so, because a walk that stops halfway leaves a list
+  indistinguishable from a complete one. `expireStuckGenerations` (`:83`) stays on the first page: it is a
+  per-workspace sweep, not a per-page one.
+  Files: `server/src/routes/drafts.js`, `client/src/api/drafts.js`,
+  `client/src/components/generator/DraftList.vue`, `server/tests/http/drafts.test.js`,
+  `client/src/components/generator/DraftList.test.js`, `docs/api.md` (the `/drafts` row),
+  `docs/generator-v1-plan.md` ("Remaining work").
+  Verify: `cd server && yarn test` with cases for: a page honouring `?limit=`; `?after=<id>` continuing
+  strictly after that row in the same newest-first order; a malformed `after` answering 400 rather than a
+  CastError 500 (`:45`); `?limit[$gt]=1` and a repeated `?limit=` falling back rather than reaching
+  `.limit()`; `discarded` still excluded on every page; another workspace's drafts never appearing on any
+  page; and `expireStuckGenerations` running on the first page and not on a continued one. `cd client &&
+  yarn test --run` with cases for: a second page appended in order; the list painted after the first page; a
+  failed second page keeping the first and saying so; and a discard removing one row from a walked list.
+  `cd client && yarn build`.
+  Out of scope: a total count (the sidebar walks without one); filtering the list by status or producer;
+  resuming a generation whose stream is gone, which KOL-160 settled; and any change to a draft row's fields.
+
+- [ ] **(KOL-173) A question can only be born inside an entity: the workspace panel reads every question and creates none**
+  `docs/wishlist.md` keeps it open in as many words — "**Creating a question from it is still open** — every
+  question is attached to an entity, so that needs an entity picker" — and `OpenQuestionPanel.vue:146-151`
+  records the same decision from the other side: "Not a writer of anything but `status`. Creating a question
+  needs an entity picker." The route has been ready the whole time: `POST /open-questions` takes
+  `{ question, entry_ids }` and drops ids outside the workspace rather than storing them
+  (`server/src/routes/openQuestions.js:145`), and `PUT` syncs the back-links on both sides when `entry_ids`
+  changes (`:182-216`). `client/src/api/openQuestions.js` wraps both — `createOpenQuestion` (`:83`) and
+  `setOpenQuestionEntries` (`:113`) — and the second has **no caller anywhere under `client/src`**. So a
+  question's entity links are write-once, fixed by whichever entity happened to be open when it was asked:
+  "the graph does not know X" can only be recorded from inside one entity, a question that belongs to two
+  entities can be linked to one, and a question the generator attached to the wrong entity can never be moved.
+  Build: the entity picker both gaps need, and the two writes behind it — an add form on
+  `OpenQuestionPanel.vue` taking the text plus one or more entities, and a way to change the links of a
+  question already asked, in the panel and in `EntityHeader.vue`'s row beside the pencil that already
+  rewrites its text (`:412-427`). Reuse the suggestion pattern of `LabelSuggestInput.vue` over the entity
+  list the layout already holds and passes the panel for naming a frame's `entry_ids`, so the common case
+  costs no request. Both writes are `canWrite`-gated (the route refuses a viewer with
+  `403 NOT_WORKSPACE_EDITOR`), both show the server's refusal where it happened, and both apply the row the
+  server answered with rather than the one typed — ids outside the workspace are dropped silently by design,
+  so the response is the only honest account of what was linked.
+  Files: `client/src/components/OpenQuestionPanel.vue`, `client/src/components/EntityHeader.vue`,
+  `client/src/components/WikiLayout.vue`, `client/src/components/OpenQuestionPanel.test.js`,
+  `client/src/components/EntityHeader.test.js`, `docs/wishlist.md`.
+  Verify: `cd client && yarn test --run` with cases for: an add posting the trimmed text with the chosen
+  entity ids and inserting the row the server answered with, not the one typed; an add with no entity chosen
+  refused in the form before any request; relinking a question replacing its entities and repainting the open
+  question count on both entities; a refused write (403, 400) leaving the form open with the server's
+  sentence beside it; the three `question:*` frames still applied with no refetch; and no add or relink
+  control for a viewer. `cd client && yarn build`; `cd server && yarn test` unchanged — no server file is
+  touched.
+  Out of scope: a sort other than newest-first, and editing a question's *text* in the panel — both still
+  open in `docs/wishlist.md`, and the text is already editable where it is read in context
+  (`EntityHeader.vue:412`); deleting a question from the panel; and any change to the route, which already
+  does all three writes.
 
 ## Proposed
 
@@ -111,126 +229,6 @@ registration, or removes a feature.
   `cd client && yarn build`.
   Out of scope: shipping, packaging or pulling models for Ollama; a per-workspace default provider (it is per request
   today); the Responses-API/MCP relay path (Ollama advertises no `responsesApi`); and any change to what `steadfast` is.
-
-- [ ] **(KOL-170) `POST /relationship-types` answers 500 for a non-string name, which three places call a 400** [proposed]
-  Found by the grader of KOL-165 (low, `server/src/routes/relationshipTypes.js:41`). `POST` guards the name
-  with `if (!name?.trim())` (`:125`), so `{ name: 42 }` throws `name.trim is not a function` and
-  `errorHandler` maps it to `500 INTERNAL` — a server fault reported for a caller's mistake, which is the one
-  shape KOL-075 built the single error envelope to stop. KOL-165 fixed `PUT`
-  (`typeof name !== 'string' || !name.trim()`, `:187-193`) and then documented a parity it had not created,
-  in three places: the route's own header says a non-string name is "the same `400 Name is required` `POST`
-  gives" (`:41-45`); `docs/api.md:348` says `PUT` applies the "same refusals as `POST`: a blank or non-string
-  `name` is `400 Name is required`"; and `docs/api.md:347` says of `POST` only that "a blank `name` is 400".
-  `routes/entityTypes.js` has carried the typed check on both verbs all along (`:348`, `:404`), so this is
-  the last route of the pair without it.
-  Build: `POST`'s name guard becomes `PUT`'s, with the same message, the same `light` refusal log line naming
-  the body value, and nothing written. Then keep the shape swept: no required string field in
-  `server/src/routes` is guarded with `?.trim()` instead of a `typeof` check — this is the only one left
-  today (`grep -n '?\.trim()' server/src/routes/*.js`), and the grep belongs in the item so it stays that way.
-  Files: `server/src/routes/relationshipTypes.js`, `server/tests/http/relationshipTypes.test.js`,
-  `docs/api.md` (the `POST /relationship-types` row).
-  Verify: `cd server && yarn test` with cases for: `POST { name: 42 }` → 400 `Name is required` with nothing
-  written; `{ name: null }`, `{ name: {} }` and a missing `name` → the same; a blank and a whitespace-only
-  name → the same, unchanged; and a valid create unchanged. `cd server && node --check src/index.js`.
-  Out of scope: a shared body-validation layer for the API (routes validate per field today, and one schema
-  library is its own decision); `scope`, `sourceCategory` and `targetCategory`, already checked before the
-  write; and the missing unique index behind the 409, which KOL-165's Decision Log entry defers on purpose.
-
-- [ ] **(KOL-171) A refused rename says the name is taken, not which row holds it — though the 409 carries it** [proposed]
-  Found by the grader of KOL-165 (low, `client/src/api/relationshipTypes.js:84`). All four of the two
-  registries' 409s answer with the row that holds the name as `existing`
-  (`server/src/routes/relationshipTypes.js:141`, `:219`; `server/src/routes/entityTypes.js:356`, `:411`),
-  `req()` puts the parsed body on the error it throws (`client/src/api/relationshipTypes.js:16-27`), and two
-  doc blocks promise the screen shows it: the 409 "carries that row as `existing` — which is what
-  `RelationshipTypeSettings.vue` shows beside the row it refused to rename" (`:83-86`), and the `req`
-  comment, "the settings screen shows those words beside the row that was refused" (`:18-22`). Both
-  screens' `messageFor` render `err.message` and nothing else for a 409
-  (`client/src/components/RelationshipTypeSettings.vue:260-264`, `EntityTypeSettings.vue:255-258`), and the
-  string `existing` appears **nowhere under `client/src`**. So a refused rename says "Relationship type
-  already exists" and stops — and the relationship clash is deliberately *across scopes*, so the row holding
-  the name is often in the half of the list the user is not looking at. They are told the name is taken and
-  left to find the taker.
-  Build: the 409 message names the row — and, for a relationship type, its scope — from `err.body.existing`.
-  The server already sends both, so this is a sentence, not a request. The same for each screen's create
-  form, which gets the same body and drops it the same way. Where `existing` is absent (an older server, a
-  body that failed to parse), fall back to today's message rather than rendering `undefined`.
-  Files: `client/src/components/RelationshipTypeSettings.vue`, `client/src/components/EntityTypeSettings.vue`,
-  `client/src/components/RelationshipTypeSettings.test.js`,
-  `client/src/components/EntityTypeSettings.test.js`, `client/src/api/relationshipTypes.js` and
-  `client/src/api/entityTypes.js` (the doc blocks, once they are true).
-  Verify: `cd client && yarn test --run` with cases, on both screens, for: a refused rename naming the
-  clashing row (and the scope, for relationship types) with the form still open on what was typed (KOL-156);
-  a refused create doing the same; a 409 whose body has no `existing` falling back to the server's sentence;
-  and the 400, 403, 404 and 413 messages unchanged. `cd client && yarn build`.
-  Out of scope: scrolling to or highlighting the clashing row; the near-duplicate create `warning`, which
-  already names what it resembles; and any server change — all four refusals already carry the row.
-
-- [ ] **(KOL-172) The drafts list stops at 50 with no cursor, and a truncated list looks complete** [proposed]
-  KOL-160's own out-of-scope note: "paging (the route caps at 50 and says so)". `GET /drafts` sorts
-  newest-first and `.limit(50)` (`server/src/routes/drafts.js:102-113`), `listDrafts` sends no query string
-  at all (`client/src/api/drafts.js:24`), and `DraftList.vue` renders whatever arrives (`:95`). A workspace
-  that has generated 51 times cannot reach its oldest draft: not to review it, not to finish a half-reviewed
-  one, not to discard it — and nothing on screen says a row is missing, which is the property `/entities`
-  and `/open-questions` both carry cursors for and the property KOL-092 put a warning strip on the graph
-  for. The rows do not age out on their own either: `DELETE` is a soft discard (`:872-876`) precisely
-  because "the row is the training corpus".
-  Build: the cursor convention already in the tree, not a new one — `?limit=` through `boundedInteger` and a
-  bare-id `?after=` through `idCursor` (`server/src/lib/searchFilter.js:135`, `:175`), as
-  `GET /open-questions` has used since KOL-092 (`server/src/routes/openQuestions.js:85-100`) — and a walk in
-  `DraftList.vue` on the `OpenQuestionPanel`/`useEntities` terms: append, paint after the *first* page, and a
-  page that fails keeps what arrived and says so, because a walk that stops halfway leaves a list
-  indistinguishable from a complete one. `expireStuckGenerations` (`:83`) stays on the first page: it is a
-  per-workspace sweep, not a per-page one.
-  Files: `server/src/routes/drafts.js`, `client/src/api/drafts.js`,
-  `client/src/components/generator/DraftList.vue`, `server/tests/http/drafts.test.js`,
-  `client/src/components/generator/DraftList.test.js`, `docs/api.md` (the `/drafts` row),
-  `docs/generator-v1-plan.md` ("Remaining work").
-  Verify: `cd server && yarn test` with cases for: a page honouring `?limit=`; `?after=<id>` continuing
-  strictly after that row in the same newest-first order; a malformed `after` answering 400 rather than a
-  CastError 500 (`:45`); `?limit[$gt]=1` and a repeated `?limit=` falling back rather than reaching
-  `.limit()`; `discarded` still excluded on every page; another workspace's drafts never appearing on any
-  page; and `expireStuckGenerations` running on the first page and not on a continued one. `cd client &&
-  yarn test --run` with cases for: a second page appended in order; the list painted after the first page; a
-  failed second page keeping the first and saying so; and a discard removing one row from a walked list.
-  `cd client && yarn build`.
-  Out of scope: a total count (the sidebar walks without one); filtering the list by status or producer;
-  resuming a generation whose stream is gone, which KOL-160 settled; and any change to a draft row's fields.
-
-- [ ] **(KOL-173) A question can only be born inside an entity: the workspace panel reads every question and creates none** [proposed]
-  `docs/wishlist.md` keeps it open in as many words — "**Creating a question from it is still open** — every
-  question is attached to an entity, so that needs an entity picker" — and `OpenQuestionPanel.vue:146-151`
-  records the same decision from the other side: "Not a writer of anything but `status`. Creating a question
-  needs an entity picker." The route has been ready the whole time: `POST /open-questions` takes
-  `{ question, entry_ids }` and drops ids outside the workspace rather than storing them
-  (`server/src/routes/openQuestions.js:145`), and `PUT` syncs the back-links on both sides when `entry_ids`
-  changes (`:182-216`). `client/src/api/openQuestions.js` wraps both — `createOpenQuestion` (`:83`) and
-  `setOpenQuestionEntries` (`:113`) — and the second has **no caller anywhere under `client/src`**. So a
-  question's entity links are write-once, fixed by whichever entity happened to be open when it was asked:
-  "the graph does not know X" can only be recorded from inside one entity, a question that belongs to two
-  entities can be linked to one, and a question the generator attached to the wrong entity can never be moved.
-  Build: the entity picker both gaps need, and the two writes behind it — an add form on
-  `OpenQuestionPanel.vue` taking the text plus one or more entities, and a way to change the links of a
-  question already asked, in the panel and in `EntityHeader.vue`'s row beside the pencil that already
-  rewrites its text (`:412-427`). Reuse the suggestion pattern of `LabelSuggestInput.vue` over the entity
-  list the layout already holds and passes the panel for naming a frame's `entry_ids`, so the common case
-  costs no request. Both writes are `canWrite`-gated (the route refuses a viewer with
-  `403 NOT_WORKSPACE_EDITOR`), both show the server's refusal where it happened, and both apply the row the
-  server answered with rather than the one typed — ids outside the workspace are dropped silently by design,
-  so the response is the only honest account of what was linked.
-  Files: `client/src/components/OpenQuestionPanel.vue`, `client/src/components/EntityHeader.vue`,
-  `client/src/components/WikiLayout.vue`, `client/src/components/OpenQuestionPanel.test.js`,
-  `client/src/components/EntityHeader.test.js`, `docs/wishlist.md`.
-  Verify: `cd client && yarn test --run` with cases for: an add posting the trimmed text with the chosen
-  entity ids and inserting the row the server answered with, not the one typed; an add with no entity chosen
-  refused in the form before any request; relinking a question replacing its entities and repainting the open
-  question count on both entities; a refused write (403, 400) leaving the form open with the server's
-  sentence beside it; the three `question:*` frames still applied with no refetch; and no add or relink
-  control for a viewer. `cd client && yarn build`; `cd server && yarn test` unchanged — no server file is
-  touched.
-  Out of scope: a sort other than newest-first, and editing a question's *text* in the panel — both still
-  open in `docs/wishlist.md`, and the text is already editable where it is read in context
-  (`EntityHeader.vue:412`); deleting a question from the panel; and any change to the route, which already
-  does all three writes.
 
 - [ ] **(KOL-176) A text block's markdown reaches `v-html` unsanitized: one note runs script in every reader's browser** [proposed]
   `TextBlock.vue:12` renders stored content with `v-html="renderedMarkdown"`, and `renderedMarkdown` is
