@@ -40,10 +40,22 @@ import { similarity, findSimilar } from '../lib/similarity.js';
  *     case alone on its own name is a rename and not a clash;
  *   - a blank or non-string `name` is the same `400 Name is required` `POST`
  *     gives, rather than a `ValidationError` the error handler turns into a 400
- *     (or, for a non-string, a `TypeError` and a 500).
+ *     (or, for a non-string, a `TypeError` and a 500) — a parity `POST` only
+ *     actually carried from KOL-170 below.
  * There is still **no unique index** behind either check — the model's compound
  * index is deliberately non-unique, unlike `EntityType`'s — so two concurrent
  * renames can both pass it. See the KOL-165 Decision Log entry.
+ *
+ * **`POST`'s name guard is typed too (KOL-170).** It was `if (!name?.trim())`,
+ * which is null-safe and nothing more: `{ name: 42 }` reached `.trim()`, threw
+ * a `TypeError`, and `errorHandler` answered 500 `INTERNAL` — a server fault
+ * reported for a caller's mistake, which is the one shape KOL-075 built the
+ * single error envelope to stop, and it was the opposite of what three places
+ * said (the bullet above, and `docs/api.md`'s `POST` and `PUT` rows).
+ * `typeof name !== 'string' || !name.trim()` is what `routes/entityTypes.js`
+ * has carried on both of its verbs all along, and
+ * `tests/http/relationshipTypes.test.js` now sweeps `src/routes/` for the
+ * `?.trim()` guard shape so no required string field drifts back to it.
  *
  * A foreign or malformed id is 404, never 403 or 400, as everywhere else:
  * nothing may confirm that an id exists in another workspace.
@@ -122,7 +134,17 @@ router.get('/', async (req, res, next) => {
 router.post('/', async (req, res, next) => {
   try {
     const { name, sourceCategory = null, targetCategory = null } = req.body;
-    if (!name?.trim()) return res.status(400).json({ error: 'Name is required' });
+
+    // Typed, for the reason the scope 400 below is answered here rather than
+    // left to the model: `!name?.trim()` is only null-safe, so `{ name: 42 }`
+    // reached `.trim()`, threw a TypeError and left `errorHandler` to answer
+    // 500 INTERNAL — a server fault reported for a caller's mistake, the one
+    // shape KOL-075's single envelope exists to stop. The same check, message
+    // and refusal line as `PUT`'s below (KOL-170).
+    if (typeof name !== 'string' || !name.trim()) {
+      log('light', `POST /relationship-types refused 400: Name is required (source: the request body's name, ${JSON.stringify(name)})`);
+      return res.status(400).json({ error: 'Name is required' });
+    }
 
     // Before the create, so a bad scope writes nothing at all (KOL-159).
     const scope = readScope(req.body);
