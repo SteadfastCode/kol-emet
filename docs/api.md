@@ -344,13 +344,19 @@ Labels stored on groups and members are plain strings: renaming or deleting a ty
 | Method | Route | Description |
 |--------|-------|-------------|
 | GET | `/relationship-types` | List the label vocabulary, sorted by `name`. `?q=` fuzzy-filters by name (trigram similarity ≥ 0.3, or a substring match). |
-| POST | `/relationship-types` | Create `{ name, scope?, sourceCategory?, targetCategory? }`. A blank `name` is 400; it is trimmed. **`scope` must be `group` or `member`** — anything else is 400 and nothing is written; omitted leaves the model's `member` default. 409 on an existing name (case-insensitive, **across scopes**: one workspace cannot hold a name as both a group label and a member role), with the row that holds it as `existing`. A near-duplicate name still creates, with a `warning`. 400 if a non-null `sourceCategory`/`targetCategory` is not an entity type in the workspace. |
+| POST | `/relationship-types` | Create `{ name, scope?, sourceCategory?, targetCategory? }`. A blank or non-string `name` is `400 Name is required` and nothing is written; a valid one is trimmed. **`scope` must be `group` or `member`** — anything else is 400 and nothing is written; omitted leaves the model's `member` default. 409 on an existing name (case-insensitive, **across scopes**: one workspace cannot hold a name as both a group label and a member role), with the row that holds it as `existing`. A near-duplicate name still creates, with a `warning`. 400 if a non-null `sourceCategory`/`targetCategory` is not an entity type in the workspace. |
 | PUT | `/relationship-types/:id` | Update any of `name`, `scope`, `sourceCategory`, `targetCategory`. Same refusals as `POST`: a blank or non-string `name` is `400 Name is required`, a `scope` outside the enum is 400, and a `name` another type in the workspace already holds is **409** with that row as `existing` (case-insensitive, **across scopes**, and excluding the row being renamed — so a change of case alone on its own name saves). All three are answered before the query, so a refused body writes nothing: not the scope, and not a name or category sent with it. The row is read first, so a foreign id is 404 before any name is compared. Unlike `POST`, a near-duplicate name is **not** warned about here. Nothing cascades onto stored labels. |
 | DELETE | `/relationship-types/:id` | Delete a type |
 
 `POST` and `PUT` read `scope` as of KOL-159. Before that both destructured `{ name, sourceCategory,
 targetCategory }` only, so **every type any client created took the `member` default whatever it
 sent**, and a `group`-scoped type was reachable only through `lib/workspaceSeeder.js`.
+
+`POST`'s name guard is typed as of KOL-170. Before that it was `!name?.trim()` — null-safe and
+nothing more — so `{ name: 42 }` threw inside the route and answered **500 `INTERNAL`** for a
+caller's mistake, while this table's two rows and the route's own header all described the `400
+Name is required` `PUT` gives. `typeof name !== 'string' || !name.trim()` is now the shape on both
+verbs here, as it has always been on both verbs of `/entity-types`.
 
 ## Entity types
 

@@ -28,7 +28,15 @@
  * to manage it, while `POST` refused the same name with a 409 and `docs/api.md`
  * claimed `PUT` applied the "same checks as `POST`".
  *
- * Six properties:
+ * KOL-170 then closed the half of that parity KOL-165's own documentation had
+ * already claimed. `POST` kept `if (!name?.trim())`, which is null-safe and
+ * nothing more: `{ name: 42 }` reached `.trim()`, threw a `TypeError`, and
+ * `errorHandler` answered **500 `INTERNAL`** — a server fault published for a
+ * caller's mistake, the one shape KOL-075's single envelope exists to stop —
+ * while the route's own header and both of `docs/api.md`'s rows said it was
+ * the same 400 `PUT` gives.
+ *
+ * Eight properties:
  *
  *   - `POST` **stores** the scope it was given, in the response *and* in the
  *     collection, and a body with no scope still gets the 'member' default.
@@ -49,6 +57,16 @@
  *     near-duplicate rename still saves; a blank or non-string name is the same
  *     `400 Name is required` `POST` gives; and a foreign id is still 404 even
  *     when the name sent with it clashes in the caller's *own* workspace.
+ *   - `POST` answers that same **`400 Name is required`** for a name that is
+ *     not a name — 42, `null`, `{}`, or no `name` at all — and writes nothing,
+ *     while a blank, a whitespace-only and a valid create are all exactly as
+ *     they were (KOL-170). Asserted on the sentence and not on the status
+ *     alone, because an `INTERNAL` body is the old 500 whatever number
+ *     precedes it.
+ *   - And, as a sweep over the source rather than over responses, that **no
+ *     required string field under `src/routes/` is guarded with `?.trim()`** —
+ *     so the shape cannot come back one route at a time, which is how this one
+ *     outlived the two documents that described it as already fixed.
  *   - Another workspace's type is **404 on PUT and on DELETE**, and is still
  *     there afterwards.
  *
@@ -59,7 +77,9 @@
  * and the whole KOL-165 group answers 200; compare the whole workspace instead
  * of excluding the row being renamed and the case-only rename fails; use
  * `findSimilar` for it and the near-duplicate rename fails; read the row after
- * the clash check instead of before and the foreign-id case answers 409.
+ * the clash check instead of before and the foreign-id case answers 409; put
+ * `!name?.trim()` back on `POST` and the KOL-170 group gets a 500 for 42 while
+ * the sweep names the line that did it.
  *
  * ─── Tiered debug logging ────────────────────────────────────────────────────
  * TEST_RELATIONSHIP_TYPES_LOG_LEVEL = off | light | normal | verbose (default light)
@@ -73,6 +93,8 @@
 
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 
 import session from 'express-session';
 
@@ -371,6 +393,123 @@ describe('a rename into a name the workspace already holds (KOL-165)', () => {
     assert.equal(refused.status, 404);
     assert.equal(refused.body.error, 'Not found');
     assert.equal((await stored(aliceSecret._id)).name, 'Sworn enemy of');
+  });
+});
+
+/**
+ * Comments blanked rather than removed, so a line number still points at its
+ * line: this suite's header and the route's both quote `!name?.trim()` in
+ * prose, and a sweep that read prose would fail on the sentence describing the
+ * fix. Otherwise `errorShape.test.js`'s helper, which sweeps the same tree for
+ * a caught message in a response body.
+ */
+function stripComments(source) {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, block => block.replace(/[^\n]/g, ' '))
+    .replace(/(^|[^:])\/\/.*$/gm, '$1');
+}
+
+/** Every `.js` file under `src/routes/`, subdirectories included. */
+function routeSources() {
+  const root = path.resolve(import.meta.dirname, '../..');
+  const files = [];
+  const stack = ['src/routes'];
+  while (stack.length) {
+    const relDir = stack.pop();
+    for (const entry of readdirSync(path.join(root, relDir), { withFileTypes: true })) {
+      const rel = `${relDir}/${entry.name}`;
+      if (entry.isDirectory()) { stack.push(rel); continue; }
+      if (!entry.isFile() || !entry.name.endsWith('.js')) continue;
+      files.push({ rel, source: stripComments(readFileSync(path.join(root, rel), 'utf8')) });
+    }
+  }
+  return files;
+}
+
+/**
+ * The guard shape, not every `?.trim()`. A bare `grep -n '?\.trim()'
+ * server/src/routes/*.js` has one legitimate hit — `conversations.js` trims a
+ * title out of a provider's answer that may not be there — and a sweep that
+ * failed on that would be deleted the first time somebody read a model's reply.
+ * What is refused is the *negation*: `!x?.trim()` reads as a required-field
+ * refusal and is only null-safe, so it throws on the one input a typed guard
+ * refuses. The typed `typeof x !== 'string' || !x.trim()` that every other
+ * route uses matches neither pattern.
+ */
+const GUARD_SHAPES = [
+  // `!name?.trim()`, `!(name?.trim())`, `&& !name?.trim()`, …
+  /![\s(]*[A-Za-z_$][\w$]*\s*\?\.\s*trim\s*\(\s*\)/,
+  // and an optional trim anywhere inside a single-line condition.
+  /\bif\s*\([^)]*\?\.\s*trim\s*\(\s*\)/,
+];
+
+describe('a name that is not a name, on POST (KOL-170)', () => {
+  test('a non-string name is 400 Name is required, never a 500, and writes nothing', async () => {
+    const before = await RelationshipType.countDocuments({ workspaceId: alice.workspaceId });
+
+    for (const name of [42, 0, null, {}, true, ['Flagship of']]) {
+      const refused = probed(alice, `POST /relationship-types name ${JSON.stringify(name)}`,
+        await alice.agent.post('/relationship-types').send({ name, scope: 'group' }));
+
+      assert.equal(refused.status, 400, `name ${JSON.stringify(name)} must be a 400, never a 500`);
+      // The sentence, not the status alone: `{ error: 'INTERNAL', ref }` is the
+      // fault reported in the wrong place whatever number arrives with it.
+      assert.equal(refused.body.error, 'Name is required');
+      assert.equal(refused.body.ref, undefined, 'a refusal the route chose carries no 500 ref');
+    }
+
+    assert.equal(await RelationshipType.countDocuments({ workspaceId: alice.workspaceId }), before,
+      'a refused create writes no type at all');
+  });
+
+  test('a missing, blank or whitespace-only name is the same 400, exactly as before', async () => {
+    const before = await RelationshipType.countDocuments({ workspaceId: alice.workspaceId });
+
+    // `{}` is the missing-name case: the body really arrives without the key.
+    for (const body of [{}, { name: '' }, { name: '   ' }, { name: '\t\n' }]) {
+      const refused = probed(alice, `POST /relationship-types ${JSON.stringify(body)}`,
+        await alice.agent.post('/relationship-types').send({ ...body, scope: 'member' }));
+
+      assert.equal(refused.status, 400);
+      assert.equal(refused.body.error, 'Name is required');
+    }
+
+    assert.equal(await RelationshipType.countDocuments({ workspaceId: alice.workspaceId }), before,
+      'and none of those wrote a type either');
+  });
+
+  test('a valid create is untouched: 201, trimmed, and in the scope it asked for', async () => {
+    const created = await createType(alice, { name: '  Standard-bearer of  ', scope: 'group' });
+
+    assert.deepEqual([created.name, created.scope], ['Standard-bearer of', 'group']);
+    assert.equal((await stored(created._id)).name, 'Standard-bearer of');
+  });
+
+  test('no required string field under src/routes is guarded with `?.trim()`', () => {
+    const offenders = [];
+    for (const { rel, source } of routeSources()) {
+      source.split('\n').forEach((line, i) => {
+        if (GUARD_SHAPES.some(shape => shape.test(line))) offenders.push(`${rel}:${i + 1}: ${line.trim()}`);
+      });
+    }
+
+    assert.deepEqual(offenders, [],
+      '`!x?.trim()` reads as a required-field refusal but throws on a non-string, which ' +
+      "errorHandler publishes as 500 INTERNAL for a caller's mistake. Use the typed guard every " +
+      "other route uses — `typeof x !== 'string' || !x.trim()`:\n" + offenders.join('\n'));
+  });
+
+  test('the sweep matches the guard it is looking for, and not its replacement', () => {
+    // Without this, the sweep above is a list that is empty either because the
+    // routes are clean or because the patterns stopped matching anything.
+    const removed = "    if (!name?.trim()) return res.status(400).json({ error: 'Name is required' });";
+    const shipped = "    if (typeof name !== 'string' || !name.trim()) return res.status(400).json({ error: 'Name is required' });";
+    const provider = "      const raw = (response.choices?.[0]?.message?.content?.trim() ?? '').replace(/^[\"']|[\"']$/g, '').trim();";
+
+    assert.ok(GUARD_SHAPES.some(shape => shape.test(removed)), 'the line KOL-170 removed must still be recognised');
+    assert.ok(GUARD_SHAPES.every(shape => !shape.test(shipped)), 'and the typed guard that replaced it must not be');
+    assert.ok(GUARD_SHAPES.every(shape => !shape.test(provider)),
+      "nor conversations.js's read of a provider's answer, which is not a guard at all");
   });
 });
 
