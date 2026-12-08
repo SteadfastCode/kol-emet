@@ -64,7 +64,7 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [ ] **(KOL-170) `POST /relationship-types` answers 500 for a non-string name, which three places call a 400**
+- [x] **(KOL-170) `POST /relationship-types` answers 500 for a non-string name, which three places call a 400**
   Found by the grader of KOL-165 (low, `server/src/routes/relationshipTypes.js:41`). `POST` guards the name
   with `if (!name?.trim())` (`:125`), so `{ name: 42 }` throws `name.trim is not a function` and
   `errorHandler` maps it to `500 INTERNAL` — a server fault reported for a caller's mistake, which is the one
