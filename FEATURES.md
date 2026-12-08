@@ -64,29 +64,6 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [x] **(KOL-170) `POST /relationship-types` answers 500 for a non-string name, which three places call a 400**
-  Found by the grader of KOL-165 (low, `server/src/routes/relationshipTypes.js:41`). `POST` guards the name
-  with `if (!name?.trim())` (`:125`), so `{ name: 42 }` throws `name.trim is not a function` and
-  `errorHandler` maps it to `500 INTERNAL` — a server fault reported for a caller's mistake, which is the one
-  shape KOL-075 built the single error envelope to stop. KOL-165 fixed `PUT`
-  (`typeof name !== 'string' || !name.trim()`, `:187-193`) and then documented a parity it had not created,
-  in three places: the route's own header says a non-string name is "the same `400 Name is required` `POST`
-  gives" (`:41-45`); `docs/api.md:348` says `PUT` applies the "same refusals as `POST`: a blank or non-string
-  `name` is `400 Name is required`"; and `docs/api.md:347` says of `POST` only that "a blank `name` is 400".
-  `routes/entityTypes.js` has carried the typed check on both verbs all along (`:348`, `:404`), so this is
-  the last route of the pair without it.
-  Build: `POST`'s name guard becomes `PUT`'s, with the same message, the same `light` refusal log line naming
-  the body value, and nothing written. Then keep the shape swept: no required string field in
-  `server/src/routes` is guarded with `?.trim()` instead of a `typeof` check — this is the only one left
-  today (`grep -n '?\.trim()' server/src/routes/*.js`), and the grep belongs in the item so it stays that way.
-  Files: `server/src/routes/relationshipTypes.js`, `server/tests/http/relationshipTypes.test.js`,
-  `docs/api.md` (the `POST /relationship-types` row).
-  Verify: `cd server && yarn test` with cases for: `POST { name: 42 }` → 400 `Name is required` with nothing
-  written; `{ name: null }`, `{ name: {} }` and a missing `name` → the same; a blank and a whitespace-only
-  name → the same, unchanged; and a valid create unchanged. `cd server && node --check src/index.js`.
-  Out of scope: a shared body-validation layer for the API (routes validate per field today, and one schema
-  library is its own decision); `scope`, `sourceCategory` and `targetCategory`, already checked before the
-  write; and the missing unique index behind the 409, which KOL-165's Decision Log entry defers on purpose.
 
 - [ ] **(KOL-171) A refused rename says the name is taken, not which row holds it — though the 409 carries it**
   Found by the grader of KOL-165 (low, `client/src/api/relationshipTypes.js:84`). All four of the two
@@ -384,6 +361,29 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-170) `POST /relationship-types` answers 500 for a non-string name, which three places call a 400** (routine 2026-12-08, 5c9e1a9)
+  Found by the grader of KOL-165 (low, `server/src/routes/relationshipTypes.js:41`). `POST` guards the name
+  with `if (!name?.trim())` (`:125`), so `{ name: 42 }` throws `name.trim is not a function` and
+  `errorHandler` maps it to `500 INTERNAL` — a server fault reported for a caller's mistake, which is the one
+  shape KOL-075 built the single error envelope to stop. KOL-165 fixed `PUT`
+  (`typeof name !== 'string' || !name.trim()`, `:187-193`) and then documented a parity it had not created,
+  in three places: the route's own header says a non-string name is "the same `400 Name is required` `POST`
+  gives" (`:41-45`); `docs/api.md:348` says `PUT` applies the "same refusals as `POST`: a blank or non-string
+  `name` is `400 Name is required`"; and `docs/api.md:347` says of `POST` only that "a blank `name` is 400".
+  `routes/entityTypes.js` has carried the typed check on both verbs all along (`:348`, `:404`), so this is
+  the last route of the pair without it.
+  Build: `POST`'s name guard becomes `PUT`'s, with the same message, the same `light` refusal log line naming
+  the body value, and nothing written. Then keep the shape swept: no required string field in
+  `server/src/routes` is guarded with `?.trim()` instead of a `typeof` check — this is the only one left
+  today (`grep -n '?\.trim()' server/src/routes/*.js`), and the grep belongs in the item so it stays that way.
+  Files: `server/src/routes/relationshipTypes.js`, `server/tests/http/relationshipTypes.test.js`,
+  `docs/api.md` (the `POST /relationship-types` row).
+  Verify: `cd server && yarn test` with cases for: `POST { name: 42 }` → 400 `Name is required` with nothing
+  written; `{ name: null }`, `{ name: {} }` and a missing `name` → the same; a blank and a whitespace-only
+  name → the same, unchanged; and a valid create unchanged. `cd server && node --check src/index.js`.
+  Out of scope: a shared body-validation layer for the API (routes validate per field today, and one schema
+  library is its own decision); `scope`, `sourceCategory` and `targetCategory`, already checked before the
+  write; and the missing unique index behind the 409, which KOL-165's Decision Log entry defers on purpose.
 - [x] **(KOL-174) Backlog audit: file new candidates under Proposed** [not-before: 2026-12-07] (routine 2026-12-07, 050ba1a)
   A standing upkeep item, last on purpose: it runs only when nothing above it is claimable. Candidate sources, in
   order: `docs/roadmap.md`, `docs/build-plan.md`, `docs/generator-v1-plan.md` "Remaining work", `docs/wishlist.md`,
