@@ -67,7 +67,7 @@ registration, or removes a feature.
 
 
 
-- [ ] **(KOL-173) A question can only be born inside an entity: the workspace panel reads every question and creates none**
+- [x] **(KOL-173) A question can only be born inside an entity: the workspace panel reads every question and creates none**
   `docs/wishlist.md` keeps it open in as many words — "**Creating a question from it is still open** — every
   question is attached to an entity, so that needs an entity picker" — and `OpenQuestionPanel.vue:146-151`
   records the same decision from the other side: "Not a writer of anything but `status`. Creating a question
