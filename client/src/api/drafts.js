@@ -21,7 +21,39 @@ async function req(path, options = {}) {
   return res.status === 204 ? null : res.json();
 }
 
-export const listDrafts   = ()   => req('/drafts');
+/** The page size a draft walk asks for; the route's own cap (DRAFT_LIMIT_MAX). */
+export const DRAFT_PAGE_SIZE = 50;
+
+/**
+ * One page of the workspace's drafts, newest first, `discarded` excluded
+ * (KOL-172's contract, which is KOL-092's).
+ *
+ * `?limit=` is what opts into the envelope — `{ items, nextAfter }` instead of
+ * a bare array — and `after` is the previous page's `nextAfter` verbatim, a
+ * bare id (this route's sort is `_id` alone). A cursor the server did not issue
+ * is a 400 rather than a silent first page, so a caller that pages until
+ * `nextAfter` is null always stops.
+ *
+ * Always paged, because the alternative is worse than it looks: the unpaged
+ * bare array is capped at the same 50 and says nothing about the rows beyond
+ * it, so a workspace that has generated 51 times could not reach its oldest
+ * draft — not to review it, not to finish a half-reviewed one, not to discard
+ * it — and nothing on screen said a row was missing.
+ *
+ * A server from before the cursor answers the bare array however it is asked;
+ * the client and the API deploy independently (Netlify and Railway), so a
+ * browser on this build can be talking to an older API. A caller therefore
+ * checks for an array first — see `DraftList.vue`.
+ *
+ * @param {{ limit?: number, after?: string|null }} opts
+ * @returns {Promise<{ items: object[], nextAfter: string|null }|object[]>}
+ */
+export const listDrafts = ({ limit = DRAFT_PAGE_SIZE, after = null } = {}) => {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (after) params.set('after', after);
+  return req(`/drafts?${params}`);
+};
+
 export const getDraft     = (id) => req(`/drafts/${id}`);
 export const getAllowance = ()   => req('/drafts/quota');
 export const discardDraft = (id) => req(`/drafts/${id}`, { method: 'DELETE' });

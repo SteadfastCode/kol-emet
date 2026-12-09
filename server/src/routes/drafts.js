@@ -37,6 +37,7 @@ import {
 } from '../lib/producers/packageManifest.js';
 import { redactSecrets } from '../lib/producers/redactSecrets.js';
 import { objectIdParam } from '../middleware/objectId.js';
+import { boundedInteger, idCursor } from '../lib/searchFilter.js';
 import { errorLog } from '../middleware/errorHandler.js';
 import { describeFailure } from '../lib/failureNote.js';
 
@@ -77,12 +78,31 @@ function producerLogger(envVar, prefix) {
   };
 }
 
+/**
+ * DRAFT_LIST_LOG_LEVEL = off | light | normal | verbose (default light)
+ *   light   — every page of `GET /drafts`: the limit and cursor it ran with, how
+ *             many rows came back, the cursor it hands out next, and the query
+ *             string all of that was read from. Also every refused cursor, and
+ *             every sweep of stuck `generating` rows with what it changed. A page
+ *             boundary that drops or repeats a draft leaves no other trace — the
+ *             client concatenates pages and shows a list, so a missing draft
+ *             looks like a missing draft, and this list's entire content is a
+ *             session that has already ended.
+ *   normal  — light, plus the unpaged (bare array) reads, with their row count
+ *   verbose — normal, plus the first and last id on each page, which is what a
+ *             boundary bug is visible in
+ *
+ * Its own tier set rather than a producer's: a person debugging a page boundary
+ * is not reading import lines.
+ */
+const listLog = producerLogger('DRAFT_LIST_LOG_LEVEL', 'drafts:list');
+
 /** The source fingerprint every producer stores, so identical input is recognisable across them. */
 const hashText = text => `sha256:${crypto.createHash('sha256').update(text).digest('hex')}`;
 
-async function expireStuckGenerations(workspaceId) {
+async function expireStuckGenerations(workspaceId, source) {
   const cutoff = new Date(Date.now() - STALE_GENERATING_MS);
-  await Draft.updateMany(
+  const result = await Draft.updateMany(
     { workspaceId, status: 'generating', createdAt: { $lt: cutoff } },
     {
       $set: {
@@ -95,22 +115,101 @@ async function expireStuckGenerations(workspaceId) {
       },
     }
   );
+  // A row that changed status between two pages of one walk is the hardest
+  // thing to explain afterwards, so the sweep says when it moved one and what
+  // asked it to — not just that a row is `failed` now.
+  if (result.modifiedCount) {
+    listLog('light', `swept ${result.modifiedCount} stuck generating row(s) of workspace ${workspaceId} into failed, older than ${STALE_GENERATING_MS / 60000} min (source: ${source})`);
+  }
 }
 
-// GET /drafts — newest first. Items are omitted; the list view only needs
-// counts, and a draft's items can be large.
+/**
+ * The page sizes `GET /drafts` will serve, and the cap the unpaged form keeps.
+ *
+ * 50 is the number this route has always answered with, kept rather than raised:
+ * what KOL-172 changes is not how much one request serves but whether there is
+ * anything *after* it. Below the minimum is no page size at all (see
+ * `boundedInteger`); above the maximum is clamped to it.
+ */
+export const DRAFT_LIMIT_MIN = 1;
+export const DRAFT_LIMIT_MAX = 50;
+
+/**
+ * GET /drafts — the workspace's drafts, newest first, `discarded` excluded, a
+ * page at a time when a page is asked for.
+ *
+ * The contract is the one `GET /open-questions` answers (KOL-092), with a
+ * bare-id cursor: `?limit=` opts into `{ items, nextAfter }`, no `?limit=` is
+ * the bare array this route has always answered — still capped at
+ * `DRAFT_LIMIT_MAX`, since an unbounded serialization of every draft a
+ * workspace ever generated is not an improvement on a truncated one — `?after=`
+ * is the previous page's `nextAfter` verbatim, and a present-but-unusable
+ * cursor is 400 rather than a silent first page (a client that pages until
+ * `nextAfter` is null would otherwise never stop).
+ *
+ * The sort moved from `createdAt: -1` to `_id: -1`, exactly as the question
+ * list's did: an ObjectId leads with its creation timestamp, so descending
+ * `_id` is the same newest-first order, over a field that is unique — two
+ * drafts created in the same millisecond cannot straddle a page boundary and
+ * lose one of themselves — and already indexed, so this needs no new index.
+ *
+ * Items are omitted; the list view only needs counts, and a draft's items can
+ * be large.
+ */
 router.get('/', async (req, res, next) => {
   try {
-    await expireStuckGenerations(req.workspaceId);
-    const drafts = await Draft.find({
+    const source = req.originalUrl.includes('?')
+      ? `?${req.originalUrl.split('?').slice(1).join('?')}`
+      : '(no query string)';
+
+    // `?limit=` through the same typing rule as every other query-string value
+    // that becomes a query: `?limit[$gt]=1` arrives as an object and
+    // `?limit=1&limit=2` as an array, and either reaching `.limit()` is a 500
+    // rather than a page. Absent, unusable, or below the minimum all mean *no
+    // limit*: today's bare array, unchanged.
+    const limit = boundedInteger(req.query.limit, { min: DRAFT_LIMIT_MIN, max: DRAFT_LIMIT_MAX });
+
+    const cursor = idCursor(req.query.after);
+    if (cursor.error) {
+      listLog('light', `refused 400 — ${cursor.error} (source: ${source}, after=${JSON.stringify(req.query.after)})`);
+      return res.status(400).json({ error: cursor.error });
+    }
+    const after = cursor.after;
+
+    // First page only. The sweep is a per-workspace pass, not a per-page one:
+    // re-running it on every continued page would cost an extra write query per
+    // page, and — worse — a run that started *during* the walk would be aged
+    // into `failed` by the walk that is reading past it.
+    if (!after) await expireStuckGenerations(req.workspaceId, `GET /drafts ${source}`);
+
+    const filter = {
       workspaceId: req.workspaceId,
       status: { $ne: 'discarded' },
-    })
+    };
+    // `$lt`, not `$gt`: the sort is descending, so the next page is the rows
+    // *below* the cursor.
+    const query = Draft.find(after ? { ...filter, _id: { $lt: after } } : filter)
       .select('-items -source.text -diagnostics.rawOutput -grounding.systemPrompt')
-      .sort({ createdAt: -1 })
-      .limit(50)
-      .lean();
-    res.json(drafts);
+      .sort({ _id: -1 });
+    // One row past the page, so whether a next page exists is a fact about what
+    // came back rather than something inferred from a second count query.
+    query.limit(limit ? limit + 1 : DRAFT_LIMIT_MAX);
+
+    const rows = await query.lean();
+
+    if (!limit) {
+      listLog('normal', `unpaged list → ${rows.length} draft(s), bare array capped at ${DRAFT_LIMIT_MAX} (source: ${source})`);
+      return res.json(rows);
+    }
+
+    const items = rows.slice(0, limit);
+    const last = items[items.length - 1];
+    const nextAfter = rows.length > limit && last ? String(last._id) : null;
+
+    listLog('light', `page → limit ${limit}, after ${after ?? '(none)'}, ${items.length} draft(s), next ${nextAfter ?? '(none)'} (source: ${source})`);
+    listLog('verbose', `page ids: ${items.length ? `${items[0]._id} … ${last._id}` : '(empty)'}`);
+
+    res.json({ items, nextAfter });
   } catch (err) {
     next(err);
   }

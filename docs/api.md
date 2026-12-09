@@ -770,7 +770,7 @@ the graph. Nothing here writes to `entities` or `relationshipgroups` except `POS
 
 | Method | Route | Description |
 |--------|-------|-------------|
-| GET | `/drafts` | List, newest first, max 50. Omits `items`, `source.text`, `diagnostics.rawOutput` and `grounding.systemPrompt` — the list view only needs counts. Excludes `discarded`. Lazily ages out runs stuck on `generating` for >10 min. |
+| GET | `/drafts` | List, newest first (`_id: -1`), `discarded` excluded. `?limit=` (1–50) opts into `{ items, nextAfter }`; `?after=<id>` is the previous page's `nextAfter` verbatim; no `?limit=` is the bare array, still capped at 50. Omits `items`, `source.text`, `diagnostics.rawOutput` and `grounding.systemPrompt` — the list view only needs counts. Lazily ages out runs stuck on `generating` for >10 min, on the **first** page only. 400 `after must be the previous page's nextAfter, as after=<id>` for a cursor the server did not issue. |
 | GET | `/drafts/quota` | Remaining AI allowance for the **account** that owns this workspace — one pot, shared by every workspace it owns (KOL-132): `{ granted, spent, remaining, exhausted }` in micro-dollars plus display strings. |
 | POST | `/drafts` | Generate, streaming progress over **SSE**. Body: `{ text, provider?, roleStyle? }`. |
 | POST | `/drafts/compose` | Build a draft from a docker-compose file — no model, no allowance. Body: `{ text, filename? }`. Returns **201** with the full draft, already `ready`. See below. |
@@ -793,9 +793,29 @@ generator overlay now opens on them (`client/src/components/generator/DraftList.
 `listDrafts` / `discardDraft` in `client/src/api/drafts.js`). What the list renders is therefore
 exactly what the projection leaves, and nothing more:
 
-- **The order is the route's.** `sort({ createdAt: -1 })`, capped at 50, rendered as it arrives —
-  the client does not re-sort, so there is no second copy of the rule to disagree with this one.
-  Paging is deliberately not offered: the cap is the documented contract.
+- **The order is the route's.** `sort({ _id: -1 })`, rendered as it arrives — the client does not
+  re-sort, so there is no second copy of the rule to disagree with this one. An ObjectId leads with
+  its creation timestamp, so descending `_id` is the newest-first order this route has always
+  answered in, over a field that is unique (two drafts created in the same millisecond cannot
+  straddle a page boundary and lose one of themselves) and already indexed.
+- **It pages, on the cursor `GET /open-questions` uses** (KOL-172, KOL-092's contract). `?limit=`
+  (1–50, clamped above, no page size below) opts into `{ items, nextAfter }`; `?after=` is the
+  previous page's `nextAfter` verbatim, a bare id, and `nextAfter` is `null` on the last page. A
+  present-but-unusable `?after=` is **400** rather than a silent first page — a client that pages
+  until `nextAfter` is null would otherwise never stop — and an empty `?after=` is no cursor rather
+  than a refusal. No `?limit=` is the bare array this route has always answered, **still capped at
+  50**: an unbounded serialization of every draft a workspace ever generated is not an improvement
+  on a truncated one, and a caller who wants the whole set asks for pages.
+  `client/src/api/drafts.js` therefore always pages (`listDrafts({ limit, after })`,
+  `DRAFT_PAGE_SIZE = 50`) and `DraftList.vue` walks: append, paint after the *first* page, and a page
+  that fails keeps what arrived and says so, because a walk that stops halfway leaves a list
+  indistinguishable from a complete one. Before this, a workspace that had generated 51 times could
+  not reach its oldest draft — not to review it, not to finish a half-reviewed one, not to discard
+  it — and nothing on screen said a row was missing. The rows do not age out on their own, either:
+  `DELETE` is a soft discard precisely because the row is the training corpus.
+- **The stuck-generation sweep runs on the first page only.** It is a per-workspace pass, not a
+  per-page one: re-running it per page would cost an extra write query each time and, worse, a run
+  that started *during* a walk would be aged into `failed` by the walk reading past it.
 - **`items`, `source.text`, `diagnostics.rawOutput` and `grounding.systemPrompt` are absent**, so a
   row shows `createdAt`, `title` (the filename a producer stored, or the opening 60 characters of a
   braindump), `source.producer`, `status` and the denormalised `counts`.
@@ -817,9 +837,12 @@ exactly what the projection leaves, and nothing more:
   (KOL-150). A 403 arriving anyway is rendered on the row it was refused on.
 
 Set `DRAFT_LOG_LEVEL` in `localStorage` (`off`/`light`/`normal`/`verbose`, default `light`) to trace
-the list: the light tier names which draft was opened or discarded and which row it came from, which
-is the one thing this surface cannot reconstruct afterwards — its entire content is a session that
-has already ended.
+the list: the light tier names which draft was opened or discarded and which row it came from, plus
+every failed page with how many rows were already on screen, which is the one thing this surface
+cannot reconstruct afterwards — its entire content is a session that has already ended. `normal`
+adds each page that landed with the cursor it hands out next. Server-side, `DRAFT_LIST_LOG_LEVEL`
+(same four tiers, default `light`) names every page `GET /drafts` served, every refused cursor and
+every sweep that aged a stuck run, each with the query string it was read from.
 
 ### `POST /drafts` (SSE)
 
