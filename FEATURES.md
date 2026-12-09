@@ -65,7 +65,7 @@ registration, or removes a feature.
   for `diff-policy`).
 
 
-- [ ] **(KOL-177) The timeline fold strands the block edit lock, and every pencil on the entity dies with it**
+- [x] **(KOL-177) The timeline fold strands the block edit lock, and every pencil on the entity dies with it**
   Found by the grader of KOL-166 (low, `client/src/components/BlockList.vue:247`). The watcher that releases a
   lock whose block has left the list guards on `sorted` — every block of the entity (`:247-251`) — while the
   list that actually renders the lock's listeners is `nonTimelineBlocks` (`:22`, `:216-220`). When a second
