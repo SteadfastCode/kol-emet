@@ -67,41 +67,6 @@ registration, or removes a feature.
 
 
 
-- [x] **(KOL-173) A question can only be born inside an entity: the workspace panel reads every question and creates none**
-  `docs/wishlist.md` keeps it open in as many words — "**Creating a question from it is still open** — every
-  question is attached to an entity, so that needs an entity picker" — and `OpenQuestionPanel.vue:146-151`
-  records the same decision from the other side: "Not a writer of anything but `status`. Creating a question
-  needs an entity picker." The route has been ready the whole time: `POST /open-questions` takes
-  `{ question, entry_ids }` and drops ids outside the workspace rather than storing them
-  (`server/src/routes/openQuestions.js:145`), and `PUT` syncs the back-links on both sides when `entry_ids`
-  changes (`:182-216`). `client/src/api/openQuestions.js` wraps both — `createOpenQuestion` (`:83`) and
-  `setOpenQuestionEntries` (`:113`) — and the second has **no caller anywhere under `client/src`**. So a
-  question's entity links are write-once, fixed by whichever entity happened to be open when it was asked:
-  "the graph does not know X" can only be recorded from inside one entity, a question that belongs to two
-  entities can be linked to one, and a question the generator attached to the wrong entity can never be moved.
-  Build: the entity picker both gaps need, and the two writes behind it — an add form on
-  `OpenQuestionPanel.vue` taking the text plus one or more entities, and a way to change the links of a
-  question already asked, in the panel and in `EntityHeader.vue`'s row beside the pencil that already
-  rewrites its text (`:412-427`). Reuse the suggestion pattern of `LabelSuggestInput.vue` over the entity
-  list the layout already holds and passes the panel for naming a frame's `entry_ids`, so the common case
-  costs no request. Both writes are `canWrite`-gated (the route refuses a viewer with
-  `403 NOT_WORKSPACE_EDITOR`), both show the server's refusal where it happened, and both apply the row the
-  server answered with rather than the one typed — ids outside the workspace are dropped silently by design,
-  so the response is the only honest account of what was linked.
-  Files: `client/src/components/OpenQuestionPanel.vue`, `client/src/components/EntityHeader.vue`,
-  `client/src/components/WikiLayout.vue`, `client/src/components/OpenQuestionPanel.test.js`,
-  `client/src/components/EntityHeader.test.js`, `docs/wishlist.md`.
-  Verify: `cd client && yarn test --run` with cases for: an add posting the trimmed text with the chosen
-  entity ids and inserting the row the server answered with, not the one typed; an add with no entity chosen
-  refused in the form before any request; relinking a question replacing its entities and repainting the open
-  question count on both entities; a refused write (403, 400) leaving the form open with the server's
-  sentence beside it; the three `question:*` frames still applied with no refetch; and no add or relink
-  control for a viewer. `cd client && yarn build`; `cd server && yarn test` unchanged — no server file is
-  touched.
-  Out of scope: a sort other than newest-first, and editing a question's *text* in the panel — both still
-  open in `docs/wishlist.md`, and the text is already editable where it is read in context
-  (`EntityHeader.vue:412`); deleting a question from the panel; and any change to the route, which already
-  does all three writes.
 
 ## Proposed
 
@@ -303,6 +268,41 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-173) A question can only be born inside an entity: the workspace panel reads every question and creates none** (routine 2026-12-09, ec39f19)
+  `docs/wishlist.md` keeps it open in as many words — "**Creating a question from it is still open** — every
+  question is attached to an entity, so that needs an entity picker" — and `OpenQuestionPanel.vue:146-151`
+  records the same decision from the other side: "Not a writer of anything but `status`. Creating a question
+  needs an entity picker." The route has been ready the whole time: `POST /open-questions` takes
+  `{ question, entry_ids }` and drops ids outside the workspace rather than storing them
+  (`server/src/routes/openQuestions.js:145`), and `PUT` syncs the back-links on both sides when `entry_ids`
+  changes (`:182-216`). `client/src/api/openQuestions.js` wraps both — `createOpenQuestion` (`:83`) and
+  `setOpenQuestionEntries` (`:113`) — and the second has **no caller anywhere under `client/src`**. So a
+  question's entity links are write-once, fixed by whichever entity happened to be open when it was asked:
+  "the graph does not know X" can only be recorded from inside one entity, a question that belongs to two
+  entities can be linked to one, and a question the generator attached to the wrong entity can never be moved.
+  Build: the entity picker both gaps need, and the two writes behind it — an add form on
+  `OpenQuestionPanel.vue` taking the text plus one or more entities, and a way to change the links of a
+  question already asked, in the panel and in `EntityHeader.vue`'s row beside the pencil that already
+  rewrites its text (`:412-427`). Reuse the suggestion pattern of `LabelSuggestInput.vue` over the entity
+  list the layout already holds and passes the panel for naming a frame's `entry_ids`, so the common case
+  costs no request. Both writes are `canWrite`-gated (the route refuses a viewer with
+  `403 NOT_WORKSPACE_EDITOR`), both show the server's refusal where it happened, and both apply the row the
+  server answered with rather than the one typed — ids outside the workspace are dropped silently by design,
+  so the response is the only honest account of what was linked.
+  Files: `client/src/components/OpenQuestionPanel.vue`, `client/src/components/EntityHeader.vue`,
+  `client/src/components/WikiLayout.vue`, `client/src/components/OpenQuestionPanel.test.js`,
+  `client/src/components/EntityHeader.test.js`, `docs/wishlist.md`.
+  Verify: `cd client && yarn test --run` with cases for: an add posting the trimmed text with the chosen
+  entity ids and inserting the row the server answered with, not the one typed; an add with no entity chosen
+  refused in the form before any request; relinking a question replacing its entities and repainting the open
+  question count on both entities; a refused write (403, 400) leaving the form open with the server's
+  sentence beside it; the three `question:*` frames still applied with no refetch; and no add or relink
+  control for a viewer. `cd client && yarn build`; `cd server && yarn test` unchanged — no server file is
+  touched.
+  Out of scope: a sort other than newest-first, and editing a question's *text* in the panel — both still
+  open in `docs/wishlist.md`, and the text is already editable where it is read in context
+  (`EntityHeader.vue:412`); deleting a question from the panel; and any change to the route, which already
+  does all three writes.
 - [x] **(KOL-172) The drafts list stops at 50 with no cursor, and a truncated list looks complete** (routine 2026-12-09, dd6bb62)
   KOL-160's own out-of-scope note: "paging (the route caps at 50 and says so)". `GET /drafts` sorts
   newest-first and `.limit(50)` (`server/src/routes/drafts.js:102-113`), `listDrafts` sends no query string
