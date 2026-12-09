@@ -102,7 +102,7 @@
           <template v-for="msg in messages" :key="msg.id">
             <div class="chat-msg" :class="msg.role">
               <div class="msg-role">{{ msg.role === 'user' ? 'You' : selectedProviderName }}</div>
-              <div v-if="msg.role === 'assistant'" class="msg-content markdown" v-html="renderMarkdown(msg.content)" />
+              <div v-if="msg.role === 'assistant'" class="msg-content markdown" v-html="renderMessage(msg.content, `assistant message ${msg.id}`)" />
               <div v-else class="msg-content">{{ msg.content }}</div>
             </div>
           </template>
@@ -110,7 +110,7 @@
           <!-- Streaming message -->
           <div v-if="streaming" class="chat-msg assistant">
             <div class="msg-role">{{ selectedProviderName }}</div>
-            <div class="msg-content markdown" v-html="renderMarkdown(streamBuffer)" />
+            <div class="msg-content markdown" v-html="renderMessage(streamBuffer, 'streaming reply')" />
             <span class="cursor">▋</span>
           </div>
 
@@ -145,7 +145,7 @@
 
 <script setup>
 import { ref, computed, watch, nextTick, onMounted } from 'vue';
-import { marked } from 'marked';
+import { renderMarkdown } from '../lib/markdown.js';
 import { getProviders, streamChat } from '../api/chat.js';
 import {
   listConversations,
@@ -156,9 +156,18 @@ import {
   generateTitle,
 } from '../api/conversations.js';
 
-marked.setOptions({ breaks: true, gfm: true });
-function renderMarkdown(text) {
-  return marked.parse(text || '');
+/**
+ * A model's reply is markdown, and it is rendered as HTML — so it goes through
+ * the same parse-then-sanitize as a text block (KOL-176, lib/markdown.js).
+ * The reply is not trusted input: it echoes workspace content back, including
+ * entities and blocks written by other members of the workspace, and both the
+ * settled message and the streaming buffer reach `v-html`.
+ *
+ * `what` names the message for the drop log, so a reply that rendered short
+ * can be told from the one before it.
+ */
+function renderMessage(text, what) {
+  return renderMarkdown(text, { source: what });
 }
 
 defineProps({ open: Boolean });
