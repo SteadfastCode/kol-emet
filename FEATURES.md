@@ -65,7 +65,7 @@ registration, or removes a feature.
   for `diff-policy`).
 
 
-- [ ] **(KOL-171) A refused rename says the name is taken, not which row holds it — though the 409 carries it**
+- [x] **(KOL-171) A refused rename says the name is taken, not which row holds it — though the 409 carries it**
   Found by the grader of KOL-165 (low, `client/src/api/relationshipTypes.js:84`). All four of the two
   registries' 409s answer with the row that holds the name as `existing`
   (`server/src/routes/relationshipTypes.js:141`, `:219`; `server/src/routes/entityTypes.js:356`, `:411`),
