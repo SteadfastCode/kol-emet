@@ -20,9 +20,12 @@ Unordered backlog of ideas and nice-to-haves. Not committed to, just captured.
   tagging several entities at once in one action is still open
 - ✅ Workspace-wide open questions — the panel behind the sidebar's *Questions* button and the `q`
   key, shipped 2026-11-25 (KOL-152): paged from `GET /open-questions`, filtered by status on the
-  server, resolve/reopen in place, live on the `question:*` frames. **Creating a question from it
-  is still open** — every question is attached to an entity, so that needs an entity picker — as
-  are editing a question's text there and any sort other than newest-first
+  server, resolve/reopen in place, live on the `question:*` frames. Asking a question from it, and
+  moving one already asked to other entities, shipped 2026-12-09 (KOL-173): one entity picker
+  (`EntityPickerInput.vue`, over the entity list the layout already holds) behind an add form in
+  the panel and a relink beside the pencil in `EntityHeader.vue`. **Editing a question's text in
+  the panel is still open** — it is editable where it is read in context — as are deleting one from
+  the panel and any sort other than newest-first
 - Soft delete (archive instead of hard delete)
 - ✅ Entry revision history — the `ChangeLog` API shipped with Phase 3; the per-entity history list
   with snapshot rollback in the detail panel shipped 2026-10-07 (KOL-059), as did restoring a

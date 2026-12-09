@@ -25,6 +25,34 @@
       <button class="oq-panel-close" title="Close open questions (Escape)" @click="$emit('close')">✕</button>
     </div>
 
+    <!-- Asking a question from here (KOL-173). Every question is attached to
+         entities, so the form is the text *and* the picker, and it refuses to
+         send a question attached to nothing: an unattached question is
+         reachable from this one list and nowhere else in the product. -->
+    <form v-if="canWrite" class="oq-add" @submit.prevent="addQuestion">
+      <input
+        v-model="newQuestion"
+        class="input oq-add-text"
+        placeholder="What doesn’t the graph know yet?"
+        aria-label="New question"
+      />
+      <EntityPickerInput
+        v-model:selected="newEntities"
+        class="oq-add-picker"
+        :entities="entities"
+        aria-label="Entities this question is about"
+        placeholder="Which entity is it about?"
+        :disabled="addPending"
+      />
+      <button
+        type="submit" class="oq-btn oq-add-btn"
+        :disabled="!newQuestion.trim() || addPending"
+      >{{ addPending ? 'Adding…' : 'Ask' }}</button>
+      <!-- Beside the form it was refused in, not over the list: what has to be
+           fixed is in the form, and the typed question is still in it. -->
+      <p v-if="addError" class="oq-form-error" role="alert">{{ addError }}</p>
+    </form>
+
     <!-- A refused write stays above the list rather than replacing it: the row
          is where the retry is (the same rule EntityHeader's section follows). -->
     <p v-if="writeError" class="oq-error" role="alert">{{ writeError }}</p>
@@ -73,7 +101,33 @@
             >{{ row.question }}</button>
             <span v-else class="oq-question">{{ row.question }}</span>
 
-            <div class="oq-attached">
+            <!-- Relinking a question, in place (KOL-173). `PUT` syncs the
+                 back-links on both sides, so this is how a question asked
+                 against the wrong entity — or against one of the two it is
+                 about — is moved, and `GET /entities/:id` is what repaints the
+                 count on each end (the layout refetches on `written`). -->
+            <form v-if="relinkingId === row._id" class="oq-relink-form" @submit.prevent="commitRelink(row)">
+              <EntityPickerInput
+                v-model:selected="relinkSelection"
+                class="oq-relink-picker"
+                :entities="entities"
+                aria-label="Entities this question is about"
+                placeholder="Add an entity"
+                :disabled="pendingId === row._id"
+              />
+              <button
+                type="button" class="oq-btn"
+                :disabled="pendingId === row._id"
+                @click.stop="cancelRelink"
+              >Cancel</button>
+              <button
+                type="submit" class="oq-btn oq-btn-primary"
+                :disabled="pendingId === row._id"
+              >{{ pendingId === row._id ? 'Saving…' : 'Save' }}</button>
+              <p v-if="relinkError" class="oq-form-error" role="alert">{{ relinkError }}</p>
+            </form>
+
+            <div v-else class="oq-attached">
               <button
                 v-for="entity in row.entities" :key="entity._id"
                 type="button"
@@ -86,6 +140,14 @@
                    than left as an empty line, because this row is the only
                    place in the product such a question is visible at all. -->
               <span v-if="!row.entities.length" class="oq-unattached">Not attached to an entity</span>
+              <button
+                v-if="canWrite"
+                type="button"
+                class="oq-relink"
+                title="Change entities"
+                :disabled="pendingId === row._id"
+                @click.stop="startRelink(row)"
+              >Entities…</button>
             </div>
           </div>
         </li>
@@ -104,8 +166,10 @@
     <div v-else-if="!loadError" class="oq-empty">
       <p class="oq-empty-title">Nothing unanswered here</p>
       <p class="oq-empty-body">
-        An open question is what the graph does not know yet. Add one from an entity's panel, or let
-        an AI client raise one while it reads — they all collect here.
+        An open question is what the graph does not know yet.
+        <template v-if="canWrite">Ask one above, naming the entity it is about,</template>
+        <template v-else>Anyone who can write here can ask one, from this list or from an entity,</template>
+        or let an AI client raise one while it reads — they all collect here.
       </p>
     </div>
   </div>
@@ -113,7 +177,14 @@
 
 <script setup>
 import { onMounted, ref } from 'vue';
-import { getOpenQuestionPage, setOpenQuestionStatus, QUESTION_PAGE_SIZE } from '../api/openQuestions.js';
+import {
+  getOpenQuestionPage,
+  createOpenQuestion,
+  setOpenQuestionStatus,
+  setOpenQuestionEntries,
+  QUESTION_PAGE_SIZE,
+} from '../api/openQuestions.js';
+import EntityPickerInput from './EntityPickerInput.vue';
 
 /**
  * The workspace's open questions, in one place (KOL-152).
@@ -143,11 +214,25 @@ import { getOpenQuestionPage, setOpenQuestionStatus, QUESTION_PAGE_SIZE } from '
  *   row in place — so a question answered in another tab arrives here without a
  *   request. `applyFrame` is what the layout hands them to.
  *
- *   **Not a writer of anything but `status`.** Creating a question needs an
- *   entity picker (every question is attached to at least one entity), and
- *   rewriting one belongs where it is read in context. Resolve and reopen are
- *   the two writes a list of unanswered things is actually for, and they go
- *   through `setOpenQuestionStatus`, the single-field `PUT` (KOL-104).
+ *   **Not a writer of a question's text.** Rewriting one belongs where it is
+ *   read in context, beside the entity that gives it its meaning
+ *   (`EntityHeader.vue`). Resolving, asking and relinking are the three writes
+ *   a list of unanswered things is for, and each sends one field: `status`
+ *   alone (KOL-104), a question with its `entry_ids` (KOL-173), or `entry_ids`
+ *   alone.
+ *
+ * Asking and relinking are what KOL-173 added, and they are the same gap from
+ * two sides. A question's entity links used to be write-once, fixed by
+ * whichever entity happened to be open when it was asked: `createOpenQuestion`
+ * was called from one entity's header with that entity's id, and
+ * `setOpenQuestionEntries` had no caller at all. So "the graph does not know X"
+ * could only be recorded from inside one entity, a question about two entities
+ * could name one, and a question the generator attached to the wrong entity
+ * could never be moved. Both writes go through `EntityPickerInput` over the
+ * `entities` the layout already holds, so the common case costs no request, and
+ * both render **what came back**: the server drops `entry_ids` outside the
+ * workspace rather than storing them, so the response is the only honest
+ * account of what was linked.
  *
  * ─── Tiered debug logging ────────────────────────────────────────────────────
  * localStorage.OPEN_QUESTION_PANEL_LOG_LEVEL = off | light | normal | verbose
@@ -155,8 +240,9 @@ import { getOpenQuestionPage, setOpenQuestionStatus, QUESTION_PAGE_SIZE } from '
  * could have moved because of a frame, a write of this tab's own, or a reload,
  * and a row that is missing could be a dropped page or a filter.
  *   light   — every change to the list that did not come from a plain page
- *             (each frame applied and what it did, each status write and how it
- *             ended, each failed page), always naming what caused it
+ *             (each frame applied and what it did, each write — a status, an
+ *             ask, a relink — and how it ended, each failed page), always
+ *             naming what caused it
  *   normal  — light, plus every load and page that landed with its source, and
  *             every page discarded because a newer load took the list
  *   verbose — normal, plus the row ids each page brought, in order
@@ -170,15 +256,30 @@ const props = defineProps({
    */
   canWrite: { type: Boolean, default: true },
   /**
-   * The entity list the layout already holds, used to name an entity a *frame*
-   * links a question to — `entry_ids` on a frame is always bare string ids
-   * (KOL-116), while the ids on a loaded row arrive populated. Handed in rather
-   * than fetched, exactly as the Tags group takes it.
+   * The entity list the layout already holds. Two readers now:
+   *
+   *   naming an entity a *frame* links a question to — `entry_ids` on a frame
+   *   is always bare string ids (KOL-116), and so is a freshly created
+   *   question's (`POST` answers the unpopulated document), while the ids on a
+   *   loaded row arrive populated;
+   *
+   *   and the vocabulary behind the picker on the add form and on a relink
+   *   (KOL-173), which is why picking an entity that is already on screen
+   *   sends nothing.
+   *
+   * Handed in rather than fetched, exactly as the Tags group takes it.
    */
   entities: { type: Array, default: () => [] },
 });
 
-const emit = defineEmits(['close', 'open-entry']);
+/**
+ * `written` carries a question this panel just created or relinked, frame-shaped
+ * (`{ question, entry_ids }`), for the layout to repaint the detail panel
+ * underneath. The server leaves the writing client out of its own `question:*`
+ * frames, so nothing else would tell the entity on screen that it has gained or
+ * lost a question — see `onQuestionWritten` in WikiLayout.vue.
+ */
+const emit = defineEmits(['close', 'open-entry', 'written']);
 
 const LEVELS = { off: 0, light: 1, normal: 2, verbose: 3 };
 
@@ -197,6 +298,14 @@ const STATUS_CHOICES = [
 
 const SESSION_EXPIRED = 'Your session has expired. Sign in again to see the rest of your questions.';
 const LOAD_FAILED = 'Some of this workspace’s questions could not be loaded.';
+const WRITE_SESSION_EXPIRED = 'Your session has expired. Sign in again to change a question.';
+/**
+ * Refused here rather than sent: `POST /open-questions` would take it, and the
+ * row it made would be readable from this one list and nowhere else — not from
+ * any entity, not from the detail panel, not from `get_entity` over MCP. A
+ * question is about something.
+ */
+const NEEDS_AN_ENTITY = 'Name at least one entity this question is about.';
 
 /** The questions on screen, newest first — the order the route answers in. */
 const rows = ref([]);
@@ -207,8 +316,33 @@ const loading = ref(true);
 const loadError = ref(null);
 /** What a refused status write said, or ''. */
 const writeError = ref('');
-/** The id of the question whose status is being written, or null. */
+/** The id of the question whose status or links are being written, or null. */
 const pendingId = ref(null);
+
+/** The add form: the text, the entities picked for it, and how it last ended. */
+const newQuestion = ref('');
+const newEntities = ref([]);
+const addPending = ref(false);
+const addError = ref('');
+
+/** The id of the question whose links are open in the picker, or null. */
+const relinkingId = ref(null);
+/** The entities that row will be written with, seeded from the ones it has. */
+const relinkSelection = ref([]);
+const relinkError = ref('');
+
+/**
+ * Questions created from this panel since the current walk began.
+ *
+ * A walk sets `rows` from its own accumulator after every page, so a question
+ * asked while the rest of the workspace is still arriving would be wiped off
+ * the list by the next page that landed — and the pages were fetched before it
+ * existed, so nothing would bring it back until a reload. Asking a question and
+ * watching it vanish is indistinguishable from an add that failed. These are
+ * prepended to every page the walk paints, and reset whenever a new load takes
+ * the list (its first page will carry them: the sort is newest first).
+ */
+let localInserts = [];
 
 /**
  * Which `load` run owns `rows`. A load is several requests and three things
@@ -256,6 +390,38 @@ const matchesFilter = (rowStatus) => status.value === 'all' || rowStatus === sta
 const queryStatus = () => (status.value === 'all' ? null : status.value);
 
 /**
+ * The list a page of the walk paints: what the walk has collected, with any
+ * question asked from here since it began kept above it (see `localInserts`).
+ * A page that already carries one wins — it is the server's own account of it.
+ */
+function painted(collected) {
+  const landed = new Set(collected.map((r) => r._id));
+  return [...localInserts.filter((r) => !landed.has(r._id)), ...collected];
+}
+
+/**
+ * Keeps the local additions in step with the list, so a page that lands late
+ * cannot repaint a row the server has since answered about — `row` null for a
+ * question that left the list.
+ */
+function syncInserts(id, row = null) {
+  if (!localInserts.length) return;
+  localInserts = row
+    ? localInserts.map((r) => (r._id === id ? row : r))
+    : localInserts.filter((r) => r._id !== id);
+}
+
+/**
+ * A picker open on a row the list no longer holds has nothing left to write to:
+ * the question was deleted elsewhere, or left the filter that is down.
+ */
+function closeRelinkIfGone() {
+  if (!relinkingId.value) return;
+  if (rows.value.some((r) => r._id === relinkingId.value)) return;
+  cancelRelink('the list no longer holding that row');
+}
+
+/**
  * The workspace's questions, a page at a time.
  *
  * Shaped on `loadEntities` (`composables/useEntities.js`): append, clear
@@ -274,6 +440,9 @@ async function load(source) {
   loading.value = true;
   loadError.value = null;
   writeError.value = '';
+  // This walk reads the whole query again, newest first, so it is the one that
+  // carries anything asked from here.
+  localInserts = [];
   const collected = [];
   let after = null;
   let pageNo = 0;
@@ -288,16 +457,18 @@ async function load(source) {
       pageNo += 1;
 
       if (Array.isArray(page)) {
-        rows.value = page.map((q) => asRow(q));
+        rows.value = painted(page.map((q) => asRow(q)));
         loading.value = false;
+        closeRelinkIfGone();
         log('normal', `load from ${source}: an unpaged bare array of ${page.length} question(s) — an API from before the page cap`);
         return;
       }
 
       collected.push(...page.items.map((q) => asRow(q)));
       // Replaced rather than mutated, so the list repaints on the new array.
-      rows.value = [...collected];
+      rows.value = painted(collected);
       loading.value = false;
+      closeRelinkIfGone();
       after = page.nextAfter;
       log('normal', `load from ${source}: page ${pageNo} brought ${page.items.length} question(s), ${collected.length} on screen, next ${after ?? '(none)'}`);
       log('verbose', `load from ${source}: page ${pageNo} ids: ${page.items.map((q) => q._id).join(', ')}`);
@@ -342,6 +513,113 @@ function open(entity) {
 }
 
 /**
+ * Asks a question, from the list of what is unanswered (KOL-173).
+ *
+ * The text is trimmed and the entities are the ones picked, and the row that
+ * goes on the list is **the one the server answered with** — `POST` drops ids
+ * outside the workspace rather than storing them, so the response is the only
+ * honest account of what was linked (its `entry_ids` come back unpopulated,
+ * which `entityFor` names from the layout's list).
+ *
+ * No entity picked is refused here, before the request: the route would take it
+ * and the question would be readable from this one list and nowhere else.
+ */
+async function addQuestion() {
+  const text = newQuestion.value.trim();
+  if (!text || addPending.value) return;
+  const chosen = newEntities.value.map((e) => String(e._id));
+  if (!chosen.length) {
+    addError.value = NEEDS_AN_ENTITY;
+    log('light', `refused to send "${text}": no entity was picked for it (source: the add form)`);
+    return;
+  }
+  addPending.value = true;
+  addError.value = '';
+  try {
+    const created = await createOpenQuestion({ question: text, entry_ids: chosen });
+    const row = asRow(created);
+    // Against the pill that is down, like a frame: a created question is open,
+    // so a "Resolved" list is not where it belongs — and it was still written.
+    if (matchesFilter(row.status)) {
+      localInserts = [row, ...localInserts.filter((r) => r._id !== row._id)];
+      rows.value = [row, ...rows.value.filter((r) => r._id !== row._id)];
+      log('light', `added ${row._id} at the top of the list: ${row.entities.length} entity(ies) [${row.entities.map((e) => e._id).join(', ')}] (source: the add form)`);
+    } else {
+      log('light', `created ${row._id}, not listed: status "${row.status}" is outside the "${status.value}" filter (source: the add form)`);
+    }
+    log('verbose', `server returned ${JSON.stringify(created)}`);
+    newQuestion.value = '';
+    newEntities.value = [];
+    // The entity on screen behind this overlay may have just gained it.
+    emit('written', { question: created, entry_ids: row.entities.map((e) => e._id) });
+  } catch (err) {
+    // The typed question and the entities picked for it stay in the form: the
+    // question the server refused is not on the list, and retrying should not
+    // mean naming it all again.
+    addError.value = err.status === 401 ? WRITE_SESSION_EXPIRED : err.message;
+    log('light', `asking "${text}" on [${chosen.join(', ')}] failed: ${err.status ?? 'no status'} ${err.message} (source: the add form)`);
+  } finally {
+    addPending.value = false;
+  }
+}
+
+/** Opens the picker on a row, holding the entities it is linked to now. */
+function startRelink(row) {
+  relinkingId.value = row._id;
+  relinkSelection.value = row.entities.map((e) => ({ _id: e._id, title: e.title }));
+  relinkError.value = '';
+  log('normal', `opened the entity picker on ${row._id} holding [${row.entities.map((e) => e._id).join(', ')}] (source: the Entities… button on that row)`);
+}
+
+function cancelRelink(source = 'the Cancel button on that row') {
+  log('normal', `closed the entity picker open on ${relinkingId.value} with nothing written (source: ${source})`);
+  relinkingId.value = null;
+  relinkSelection.value = [];
+  relinkError.value = '';
+}
+
+/**
+ * Moves a question to the entities picked for it — the write that was missing:
+ * `setOpenQuestionEntries` had no caller anywhere under `client/src`, so a
+ * question's links were fixed by whichever entity was open when it was asked.
+ *
+ * `PUT` syncs the back-links on both ends, and the row is replaced with what
+ * came back (populated there, so the titles are the server's own). Emptying the
+ * links is refused for the same reason the add is.
+ */
+async function commitRelink(row) {
+  if (pendingId.value) return;
+  const chosen = relinkSelection.value.map((e) => String(e._id));
+  if (!chosen.length) {
+    relinkError.value = NEEDS_AN_ENTITY;
+    log('light', `refused to unlink ${row._id} from everything (source: the entity picker on that row)`);
+    return;
+  }
+  const before = row.entities.map((e) => e._id);
+  pendingId.value = row._id;
+  relinkError.value = '';
+  try {
+    const saved = await setOpenQuestionEntries(row._id, chosen);
+    const savedRow = asRow(saved);
+    rows.value = rows.value.map((r) => (r._id === savedRow._id ? savedRow : r));
+    syncInserts(savedRow._id, savedRow);
+    relinkingId.value = null;
+    relinkSelection.value = [];
+    log('light', `updated ${row._id}: entities [${before.join(', ')}] → [${savedRow.entities.map((e) => e._id).join(', ')}] (source: the entity picker on that row)`);
+    log('verbose', `server returned ${JSON.stringify(saved)}`);
+    // Either end may be the entity on screen behind this overlay: one lost the
+    // question, the other gained it, and both counts are stale until a refetch.
+    emit('written', { question: saved, entry_ids: savedRow.entities.map((e) => e._id) });
+  } catch (err) {
+    // The picker stays open holding what was chosen; the row keeps its links.
+    relinkError.value = err.status === 401 ? WRITE_SESSION_EXPIRED : err.message;
+    log('light', `relinking ${row._id} to [${chosen.join(', ')}] failed: ${err.status ?? 'no status'} ${err.message} (source: the entity picker on that row)`);
+  } finally {
+    pendingId.value = null;
+  }
+}
+
+/**
  * Resolve or reopen, in place. The row is replaced with **what came back**: the
  * server decides what the write did, and `setOpenQuestionStatus` sends `status`
  * alone so a stale question text on screen cannot ride along with it (KOL-104).
@@ -359,9 +637,12 @@ async function toggleStatus(row) {
     const savedRow = asRow(saved);
     if (matchesFilter(savedRow.status)) {
       rows.value = rows.value.map((r) => (r._id === savedRow._id ? savedRow : r));
+      syncInserts(savedRow._id, savedRow);
       log('light', `updated ${row._id}: status ${row.status} → ${savedRow.status} (source: the status badge on that row)`);
     } else {
       rows.value = rows.value.filter((r) => r._id !== savedRow._id);
+      syncInserts(savedRow._id);
+      closeRelinkIfGone();
       log('light', `updated ${row._id}: status ${row.status} → ${savedRow.status}, and dropped from the list (source: the status badge on that row; the "${status.value}" filter no longer matches it)`);
     }
   } catch (err) {
@@ -399,6 +680,8 @@ function applyFrame(frame, payload = {}) {
   if (frame === 'question:deleted') {
     if (!held) return log('normal', `${frame} for ${id}: not listed here, nothing to drop (source: the /events stream)`);
     rows.value = rows.value.filter((r) => r._id !== id);
+    syncInserts(id);
+    closeRelinkIfGone();
     return log('light', `dropped ${id} from the list (source: a ${frame} frame)`);
   }
 
@@ -412,11 +695,14 @@ function applyFrame(frame, payload = {}) {
   if (!matchesFilter(row.status)) {
     if (!held) return log('normal', `${frame} for ${id}: status "${row.status}" is outside the "${status.value}" filter (source: the /events stream)`);
     rows.value = rows.value.filter((r) => r._id !== id);
+    syncInserts(id);
+    closeRelinkIfGone();
     return log('light', `dropped ${id} from the list: its status is now "${row.status}", outside the "${status.value}" filter (source: a ${frame} frame)`);
   }
 
   if (held) {
     rows.value = rows.value.map((r) => (r._id === id ? row : r));
+    syncInserts(id, row);
     return log('light', `moved ${id} in place: status "${row.status}", ${row.entities.length} entity(ies) (source: a ${frame} frame)`);
   }
   // Newest first, so a question this list has not seen goes to the top. On a
@@ -588,5 +874,40 @@ defineExpose({ applyFrame, reload });
   font-family: inherit;
   cursor: pointer;
 }
-.oq-btn:hover { background: #1a1a1a; }
+.oq-btn:hover:not(:disabled) { background: #1a1a1a; }
+.oq-btn:disabled { opacity: 0.4; cursor: default; }
+.oq-btn-primary { color: #0a0a0a; background: #9aa7b4; border-color: #9aa7b4; }
+.oq-btn-primary:hover:not(:disabled) { background: #b0bcc8; }
+
+/* The add form, under the toolbar and over the list (KOL-173). */
+.oq-add {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid #1e1e1e;
+  background: #0d0d0d;
+}
+.oq-add-text { flex: 2 1 240px; font-size: 12px; }
+.oq-add-picker { flex: 1 1 200px; }
+
+.oq-form-error { flex-basis: 100%; margin: 0; font-size: 12px; color: #e07070; }
+
+.oq-relink-form { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; }
+.oq-relink-picker { flex: 1 1 220px; }
+
+.oq-relink {
+  padding: 1px 7px;
+  font-size: 11px;
+  font-family: inherit;
+  color: #6a7a88;
+  background: none;
+  border: 1px dashed #26323a;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.oq-relink:hover:not(:disabled) { color: #cfe0ec; border-color: #2e4150; }
+.oq-relink:disabled { opacity: 0.5; cursor: default; }
 </style>

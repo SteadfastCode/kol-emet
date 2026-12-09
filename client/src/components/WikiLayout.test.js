@@ -3106,6 +3106,44 @@ describe('WikiLayout open-question panel', () => {
     expect(wrapper.find('.detail-panel').exists()).toBe(true);
   });
 
+  /**
+   * A write made *in* the panel (KOL-173). The server leaves the writing client out of its own
+   * `question:*` frames, so a question asked or relinked here reaches no listener — and the detail
+   * panel under the overlay is holding the questions the server resolved for its entity, one of
+   * which a relink may have just moved away.
+   *
+   * Falsification: drop the `@written` handler and the first assertion fails on the refetch that
+   * never happened; refetch unconditionally and the second fails.
+   */
+  it('refetches the entity on screen when a question is asked or moved in the panel', async () => {
+    const wrapper = await withPanelOpen();
+    stubbedEntities.last.selectedEntity.value = {
+      _id: 'e1', title: 'Boiler Room',
+      open_questions: [{ _id: 'q1', question: 'Who stokes it?', status: 'open' }],
+    };
+    selectEntity.mockClear();
+    addToast.mockClear();
+
+    const panel = wrapper.findComponent(QuestionPanelStub);
+    panel.vm.$emit('written', {
+      question: { _id: 'q9', question: 'Whose shed?', status: 'open' }, entry_ids: ['e1'],
+    });
+    await wrapper.vm.$nextTick();
+
+    expect(selectEntity).toHaveBeenCalledWith('e1', expect.stringMatching(/questions panel/));
+    // No toast: this tab made the write, and the panel that made it is showing what came back.
+    expect(addToast).not.toHaveBeenCalled();
+
+    // A question moved between two entities neither of which is on screen changes nothing here.
+    selectEntity.mockClear();
+    panel.vm.$emit('written', {
+      question: { _id: 'q9', question: 'Whose shed?', status: 'open' }, entry_ids: ['e2'],
+    });
+    await wrapper.vm.$nextTick();
+
+    expect(selectEntity).not.toHaveBeenCalled();
+  });
+
   it('hands it this session’s role and the entity list the layout already holds', async () => {
     getWorkspace.mockResolvedValue({ _id: 'w1', name: 'Alice’s Bible', role: 'viewer', createdAt: '2026-10-10T00:00:00.000Z' });
     const wrapper = shallowMount(WikiLayout);

@@ -136,6 +136,7 @@
         :entities="entities"
         @close="questionsOpen = false"
         @open-entry="onQuestionOpenEntry"
+        @written="onQuestionWritten"
       />
     </Transition>
 
@@ -1951,6 +1952,24 @@ function refreshQuestions(payload, message) {
     entityTitle: shown.title,
     changeType:  'updated',
   });
+}
+
+/**
+ * A question this tab asked or relinked from the questions panel (KOL-173).
+ *
+ * The server leaves the writing client out of its own `question:*` frames
+ * (`excludeClientId`), which is right — the panel already shows what came back
+ * — but the detail panel under the overlay holds the questions the server
+ * resolved for *its* entity, and a relink moves one between two entities. So
+ * the same refetch a frame would have caused happens here, on the same rule:
+ * only when the write touches the entity on screen, which `questionTouchesPanel`
+ * answers from the new links and from the list the panel is already holding
+ * (the old one). No toast: this tab made the write, and the panel that made it
+ * is showing the answer.
+ */
+function onQuestionWritten(payload) {
+  if (!questionTouchesPanel(payload)) return;
+  selectEntity(selectedEntity.value._id, 'an open-question write made in the questions panel');
 }
 
 // ─── Relationship-group frames (KOL-149) ──────────────────────────────────────
