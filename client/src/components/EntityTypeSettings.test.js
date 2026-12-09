@@ -16,10 +16,13 @@
  *   `entity-type:*` frames keep it honest, so a group that quietly added a fetch on mount would
  *   fail the "unexpected request" throw below.
  *
- *   **Every refusal is shown where it happened** (KOL-150's rule), in the server's own words: a
- *   refused rename leaves the *stored* name on the row with the sentence beside it, and a delete
- *   refused while the type is in use names the count. A screen that swallowed either would look
- *   exactly like a write that landed.
+ *   **Every refusal is shown where it happened** (KOL-150's rule): a refused rename leaves the
+ *   *stored* name on the row with the sentence beside it, and a delete refused while the type is in
+ *   use names the count. A screen that swallowed either would look exactly like a write that
+ *   landed. A name clash names the row that holds the name, from the `existing` the 409 has always
+ *   carried (KOL-171) — "Entity type already exists" told the user the name was taken and left
+ *   them to find which row has it, in a spelling that need not be the one they typed. Every other
+ *   refusal is the server's own words.
  *
  *   **The near-duplicate `warning` is a warning.** `POST /entity-types` creates the type *and*
  *   says a similar name exists; rendering that as an error would claim nothing happened.
@@ -50,7 +53,9 @@
  * render the `warning` in `.type-error` and that case fails; call `loadEntityTypes` on mount and
  * every case fails on an unexpected request; drop the `canWrite` gate and the viewer case fails;
  * drop the `changed` a delete emits and the removal case fails, and the layout goes on filtering on
- * a pill that is gone (WikiLayout.test.js has the other end of that); guard the order field with
+ * a pill that is gone (WikiLayout.test.js has the other end of that); render `err.message` alone
+ * for a 409 and both clash cases fail, while reading `existing` without a guard turns the in-use
+ * 409 — which carries none — into a sentence about `undefined`; guard the order field with
  * `Number.isFinite` alone and the cleared-box cases fail with `order: 0` in the body, while
  * dropping every falsy order instead loses the deliberate 0.
  */
@@ -165,11 +170,30 @@ describe('EntityTypeSettings', () => {
     expect(wrapper.find('.type-error').exists()).toBe(false);
   });
 
-  it('a duplicate name is 409 and says so without adding a row', async () => {
+  it('a duplicate name is 409 naming the row that holds it, without adding one', async () => {
     routes['POST /entity-types'] = () => [409, { error: 'Entity type already exists', existing: WORLDS }];
     const wrapper = mount(EntityTypeSettings);
 
     await wrapper.get('.type-add input').setValue('worlds');
+    await wrapper.get('.type-add').trigger('submit');
+    await flushPromises();
+
+    // The 409 carried the taker as `existing` all along (KOL-171), in the spelling the workspace
+    // stores — "worlds" was typed, and the check is case-insensitive, so the name to look for on
+    // screen is not the name that was refused.
+    expect(wrapper.get('.type-error').text()).toBe('"Worlds" already holds that name.');
+    expect(names(wrapper)).toEqual(['Characters', 'Airships', 'Worlds']);
+    // Nothing was created, so the form keeps what was typed to be fixed (KOL-156).
+    expect(wrapper.get('.type-add input').element.value).toBe('worlds');
+  });
+
+  it('a 409 that carries no row falls back to the sentence the server sent', async () => {
+    // What the create's duplicate-key race answers with, and an older server too. Better the
+    // sentence that arrived than one built around an `existing` that is not there.
+    routes['POST /entity-types'] = () => [409, { error: 'Entity type already exists' }];
+    const wrapper = mount(EntityTypeSettings);
+
+    await wrapper.get('.type-add input').setValue('Worlds');
     await wrapper.get('.type-add').trigger('submit');
     await flushPromises();
 
@@ -196,7 +220,7 @@ describe('EntityTypeSettings', () => {
     expect(names(wrapper)).not.toContain('Characters');
   });
 
-  it('a rename refused 409 leaves the old name on screen, with the server\'s sentence beside it', async () => {
+  it('a rename refused 409 names the row holding the name, and keeps the old one on screen', async () => {
     routes['PUT /entity-types/t1'] = () => [409, { error: 'Entity type already exists', existing: WORLDS }];
     const wrapper = mount(EntityTypeSettings);
 
@@ -207,10 +231,51 @@ describe('EntityTypeSettings', () => {
 
     const row = itemFor(wrapper, 'Characters');
     expect(row.get('.type-pill').text()).toBe('🧍 Characters');
-    expect(row.get('.type-error').text()).toBe('Entity type already exists');
+    expect(row.get('.type-error').text()).toBe('"Worlds" already holds that name.');
     // The editor stays open with what was typed (KOL-156), and the registry is untouched.
     expect(row.get('.type-edit input[type="text"]').element.value).toBe('Worlds');
     expect(wrapper.emitted('changed')).toBeUndefined();
+  });
+
+  it('leaves every refusal that is not a name clash in the server\'s own words', async () => {
+    // Only the 409 that carries a row is rewritten (KOL-171). Each of these already names what the
+    // caller needs — the field, the count, the limit — and a screen that paraphrased them would
+    // lose it.
+    const refusals = [
+      [400, 'Name is required'],
+      [404, 'Not found'],
+      [413, '"Characters" is the entity type of 240 entities; one rename may move at most 200.'],
+    ];
+
+    for (const [status, error] of refusals) {
+      routes['PUT /entity-types/t1'] = () => [status, { error }];
+      const wrapper = mount(EntityTypeSettings);
+
+      await button(wrapper, 'Edit', itemFor(wrapper, 'Characters')).trigger('click');
+      await itemFor(wrapper, 'Characters').get('.type-edit input[type="text"]').setValue('People');
+      await itemFor(wrapper, 'Characters').get('.type-edit').trigger('submit');
+      await flushPromises();
+
+      expect(itemFor(wrapper, 'Characters').get('.type-error').text()).toBe(error);
+      expect(wrapper.emitted('changed')).toBeUndefined();
+    }
+  });
+
+  it('a refused write names the write gate when the role is the reason', async () => {
+    // `requireWriteRole` answers `NOT_WORKSPACE_EDITOR`, which is a code and not a sentence — the
+    // one refusal here the screen has always had to put into words of its own.
+    routes['PUT /entity-types/t1'] = () => [403, { error: 'NOT_WORKSPACE_EDITOR' }];
+    const wrapper = mount(EntityTypeSettings);
+
+    await button(wrapper, 'Edit', itemFor(wrapper, 'Characters')).trigger('click');
+    await itemFor(wrapper, 'Characters').get('.type-edit input[type="text"]').setValue('People');
+    await itemFor(wrapper, 'Characters').get('.type-edit').trigger('submit');
+    await flushPromises();
+
+    expect(itemFor(wrapper, 'Characters').get('.type-error').text())
+      .toBe('You do not have permission to change this workspace\'s entity types.');
+    // Mid-edit the row's name is in the input, so the pill is what still reads the stored one.
+    expect(itemFor(wrapper, 'Characters').get('.type-pill').text()).toBe('🧍 Characters');
   });
 
   it('sends an icon, both colour halves and an order, each only when it changed', async () => {

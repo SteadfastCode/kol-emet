@@ -16,9 +16,11 @@ async function req(path, options = {}) {
   if (!res.ok) {
     // Status *and* parsed body on the error, as in api/entityTypes.js: every
     // refusal this route gives is a sentence a person has to read to recover
-    // from it — the 409 names the type that already holds the name and carries
-    // it as `existing`, the 400 names the scopes that are allowed — and the
-    // settings screen shows those words beside the row that was refused.
+    // from it — the 400 names the scopes that are allowed — and the settings
+    // screen shows those words beside the row that was refused. The body matters
+    // as much as the message: the 409 carries the type that already holds the
+    // name as `existing`, and that row and its scope are what the screen's
+    // refusal sentence is built from, not the message (KOL-171).
     const body = await res.json().catch(() => null);
     throw Object.assign(
       new Error(body?.error ?? `${res.status} ${res.statusText}`),
@@ -65,7 +67,9 @@ export const getRelationshipTypes = ({ q } = {}) =>
  *
  * `name` is trimmed by the server. 409 means a type already holds the name,
  * **in either scope** — the check has never been per-scope — and the body
- * carries it as `existing`. `scope` is validated against `SCOPES`: anything
+ * carries it as `existing`, which is the row `RelationshipTypeSettings.vue`
+ * names beside the add form it refused (KOL-171). `scope` is validated
+ * against `SCOPES`: anything
  * else is a 400 and nothing is written (KOL-159). Omitting it leaves the
  * model's `member` default, which is what every create got before KOL-159
  * whatever it sent.
@@ -81,8 +85,9 @@ export const createRelationshipType = (type) =>
  *
  * Refused the same way a create is (KOL-165): **409** when another type in the
  * workspace already holds the name — case-insensitive, **in either scope**, and
- * carrying that row as `existing` — which is what `RelationshipTypeSettings.vue`
- * shows beside the row it refused to rename; 400 for a blank name or a `scope`
+ * carrying that row as `existing`, which is the row and scope
+ * `RelationshipTypeSettings.vue` names beside the one it refused to rename
+ * (KOL-171); 400 for a blank name or a `scope`
  * outside `SCOPES`; 404 for an id this workspace does not own, answered before
  * any name is compared. Nothing is written by any of them. A change of case
  * alone on the row's own name is a rename, not a clash. The near-duplicate
