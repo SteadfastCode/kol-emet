@@ -9,11 +9,17 @@
           <span class="block-type-label">Timeline — editing events</span>
           <button class="btn-sm" @click="isEditingTimeline = false">Done</button>
         </div>
+        <!-- The lock listeners are bound here too (KOL-177). Without them an
+             editor opened in this sub-mode armed nothing, so a text block in
+             the main list could hold a second draft of the same entity — the
+             bug KOL-166 fixed, surviving in the one list it left out. -->
         <div class="block-wrap" v-for="block in timelineEvents" :key="block._id">
           <TimelineEventBlock
             :block="block"
             :can-edit="blockEditable(block)"
             @save="data => saveBlock(block, data)"
+            @edit-start="armLock(block)"
+            @edit-end="why => onEditEnd(block, why)"
           />
         </div>
       </template>
@@ -220,6 +226,20 @@ const nonTimelineBlocks = computed(() =>
 );
 
 /**
+ * The blocks whose editors are on screen *with the lock's listeners bound* —
+ * so the only blocks that can release the lock themselves.
+ *
+ * This is not every block of the entity (KOL-177). From two timeline events on,
+ * the fold moves all of them out of the main list, and while it is collapsed
+ * they render inside `TimelineView`, which has no editor and emits no
+ * `edit-end`. In the fold's expanded sub-mode they are editors again and are
+ * bound like the main list's, so the whole of `sorted` can hold the lock.
+ */
+const lockListenerBlocks = computed(() =>
+  isEditingTimeline.value ? sorted.value : nonTimelineBlocks.value
+);
+
+/**
  * Passes one block's edited data up to the page and reports back whether the
  * entity was written — the block's own editor closes on nothing less (KOL-156).
  *
@@ -240,14 +260,31 @@ async function saveBlock(block, newData) {
 /**
  * A lock whose block is no longer on screen can never be released by that
  * block — it is unmounted, so it emits nothing — and a stuck lock reads as a
- * read-only entity. `BlockList` is mounted without a key, so moving the detail
- * panel to another entity replaces `blocks` under a live instance; a block
- * removed from the list is the same shape of event.
+ * read-only entity: every pencil dead, no per-block ✕, no "+ Add block", and
+ * no way out of it but navigating away.
+ *
+ * Two different events leave a holder unmounted, so this watches the list that
+ * carries the lock's listeners rather than every block of the entity (KOL-177):
+ *
+ *   - the block left the entity. `BlockList` is mounted without a key, so
+ *     moving the detail panel to another entity replaces `blocks` under a live
+ *     instance; a block removed from the list is the same shape of event.
+ *   - the block is still in `blocks`, but the timeline fold took it off screen:
+ *     a second timeline event arrived — another actor's, through a live-sync
+ *     refetch of the open entity — so every timeline event moved into the
+ *     collapsed `TimelineView`, or the expanded sub-mode was closed with Done.
+ *
+ * Guarding on `sorted` caught only the first. It still found a folded-away
+ * holder among the entity's blocks and returned early, which is how an entity
+ * with one timeline event and an open editor went fully read-only the moment
+ * someone else added a second.
  */
-watch(sorted, (blocks) => {
+watch(lockListenerBlocks, (blocks) => {
   const held = editingBlockId.value;
   if (!held || blocks.some(b => b._id === held)) return;
-  releaseLock(held, 'the block holding it is no longer in this list — the panel moved to another entity, or that block was removed');
+  releaseLock(held, sorted.value.some(b => b._id === held)
+    ? 'the timeline fold took the block holding it off screen — its events render inside the collapsed timeline, which has no editor to close'
+    : 'the block holding it is no longer in this list — the panel moved to another entity, or that block was removed');
 });
 
 /**
