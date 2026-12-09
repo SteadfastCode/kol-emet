@@ -1,19 +1,29 @@
 /**
  * The drafts list — the generator overlay's first stage (KOL-160), over the real client API
  * module. fetch is stubbed rather than api/drafts.js mocked, so what is pinned here is the routes
- * the list calls — method and path — and what it does with their answers. `GET /drafts`' own rules
- * (newest first, `discarded` excluded, the lazy sweep that ages a stuck `generating` row into
- * `failed`) and `DELETE /drafts/:id`' soft discard are the server's and are unchanged by this item.
+ * the list calls — method, path and query — and what it does with their answers. `GET /drafts`' own
+ * rules (newest first, `discarded` excluded, the lazy sweep that ages a stuck `generating` row into
+ * `failed`, the cursor itself) and `DELETE /drafts/:id`' soft discard are the server's, and are
+ * pinned in `server/tests/http/drafts.test.js`.
  *
  * What this exists to stop coming back: the generating screen promised "the draft will be waiting
  * in your list" and the applied screen "{n} failed. Reopen the draft to see why.", and there was
  * neither a list nor a way back in — `listDrafts` and `discardDraft` were wrapped in
  * `api/drafts.js` and called by nothing.
  *
+ * And, since KOL-172, that the list is **not a one-page view**. The route served 50 rows and said
+ * nothing about the 51st, so a workspace that had generated 51 times could not reach its oldest
+ * draft — not to review it, not to finish a half-reviewed one, not to discard it — and nothing on
+ * screen said a row was missing. A list built by concatenation can paint only the first page, repeat
+ * a row across the boundary or drop one, and every symptom reads as "that draft is not in the
+ * workspace", so the pages have to be seen to **add up**: that is what no server test can see.
+ *
  * Falsification: re-sort the rows here and the newest-first case fails on the order the route sent;
  * drop the `canWrite` guard and the viewer case finds a Discard; delete the row from the list on a
  * refused discard and the refusal case loses the row it has to report on; offer Review on a
- * `generating` row and that case fails.
+ * `generating` row and that case fails; return only the last page from the walk and the first paging
+ * case fails; throw away the rows that arrived when a later page fails and the partial case loses
+ * them; drop the notice and a half-walked list is indistinguishable from a complete one.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
@@ -45,10 +55,26 @@ const MIDDLE = draft({
   counts: { proposed: 6, accepted: 2, edited: 1, rejected: 0, pending: 3, dropped: 0, applied: 2, failed: 1 },
 });
 const OLDEST = draft({ _id: 'd-oldest', createdAt: '2026-11-20T09:30:00.000Z' });
+const FOURTH = draft({
+  _id: 'd-fourth', title: 'schema.sql', status: 'applied',
+  createdAt: '2026-11-19T11:00:00.000Z',
+  source: { producer: 'sql-schema', producerVersion: 'sql@1', droppedSpans: [] },
+  counts: { proposed: 5, accepted: 5, pending: 0, applied: 5 },
+});
+const FIFTH = draft({
+  _id: 'd-fifth', title: 'the very first evening of notes', status: 'ready',
+  createdAt: '2026-11-18T20:15:00.000Z',
+});
+/** Five rows, newest first — the order the route answers in, across three pages of two. */
+const FIVE = [NEWEST, MIDDLE, OLDEST, FOURTH, FIFTH];
+const FIVE_TITLES = FIVE.map((d) => d.title);
 
-/** `{ 'METHOD /path': (init) => [status, body] }`, answered by the stubbed fetch. */
+/**
+ * `{ 'METHOD /path': (init, url) => [status, body] }`, answered by the stubbed fetch. A handler may
+ * return a promise, so a case can hold a page open and assert what is on screen mid-walk.
+ */
 let routes;
-/** Every request made, as `{ key, body }` with key `'METHOD /path'`. */
+/** Every request made, as `{ key, search, body }` with key `'METHOD /path'`. */
 let calls;
 
 beforeEach(() => {
@@ -59,10 +85,11 @@ beforeEach(() => {
   calls = [];
   routes = {};
   vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
-    const key = `${init.method ?? 'GET'} ${new URL(url, 'http://localhost').pathname}`;
-    calls.push({ key, body: init.body });
+    const parsed = new URL(url, 'http://localhost');
+    const key = `${init.method ?? 'GET'} ${parsed.pathname}`;
+    calls.push({ key, search: parsed.search, body: init.body });
     if (!routes[key]) throw new Error(`unexpected request: ${key}`);
-    const [status, body] = routes[key](init);
+    const [status, body] = await routes[key](init, parsed);
     return {
       ok: status >= 200 && status < 300,
       status,
@@ -79,10 +106,29 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-async function mountList(listed = [NEWEST, MIDDLE, OLDEST], { canWrite = true } = {}) {
-  // A copy per answer: a refused discard marks the row it came from, and the
-  // fixtures are shared between cases.
-  routes['GET /drafts'] = () => [200, listed.map((d) => ({ ...d }))];
+/**
+ * The route, as a handler: it reads `?limit=` and `?after=` off the request and answers
+ * `{ items, nextAfter }` over `listed`, which is the keyset contract rather than a slice count.
+ * `pageSize` is the server's own cap — a page is never longer than it, whatever was asked for — so
+ * a case forces a multi-page walk by lowering it rather than by listing 51 fixtures.
+ *
+ * A copy per answer: a refused discard marks the row it came from, and the fixtures are shared
+ * between cases.
+ */
+function pageRoute(listed, { pageSize = 50 } = {}) {
+  return (init, url) => {
+    const asked = Number(url.searchParams.get('limit'));
+    const after = url.searchParams.get('after');
+    const size = Math.min(Number.isFinite(asked) && asked > 0 ? asked : listed.length, pageSize);
+    const start = after ? listed.findIndex((d) => d._id === after) + 1 : 0;
+    const items = listed.slice(start, start + size);
+    const nextAfter = items.length && start + items.length < listed.length ? items[items.length - 1]._id : null;
+    return [200, { items: items.map((d) => ({ ...d })), nextAfter }];
+  };
+}
+
+async function mountList(listed = [NEWEST, MIDDLE, OLDEST], { canWrite = true, pageSize = 50 } = {}) {
+  routes['GET /drafts'] = pageRoute(listed, { pageSize });
   const wrapper = mount(DraftList, { props: { canWrite } });
   await flushPromises();
   return wrapper;
@@ -101,11 +147,145 @@ const button = (within, text) => {
 };
 const hasButton = (within, text) => within.findAll('button').some((b) => b.text() === text);
 
+/**
+ * The walk. A workspace that has generated more than one page's worth is the ordinary case this
+ * list could not serve at all: the route stopped at 50 and said nothing about the 51st.
+ */
+describe('DraftList paging', () => {
+  it('ends a three-page walk with every draft listed once, in the order the route sent them', async () => {
+    const wrapper = await mountList(FIVE, { pageSize: 2 });
+
+    expect(rows(wrapper).map((li) => li.get('.draft-title').text())).toEqual(FIVE_TITLES);
+    // Nothing repeated across either boundary, which is the symptom that reads as a missing draft.
+    expect(rows(wrapper)).toHaveLength(5);
+
+    expect(calls.map((c) => c.key)).toEqual(['GET /drafts', 'GET /drafts', 'GET /drafts']);
+    // Page one carries no cursor; each later page sends the previous page's `nextAfter` verbatim —
+    // a bare id, which is this route's whole sort key. The limit asked for is the client's page
+    // size throughout; what made this a three-page walk is the *server's* cap, which is the only
+    // thing that decides how long a page is (`?limit=9999` is clamped, not refused).
+    expect(calls.map((c) => c.search)).toEqual([
+      '?limit=50',
+      '?limit=50&after=d-middle',
+      '?limit=50&after=d-fourth',
+    ]);
+  });
+
+  it('paints the first page while the rest is still arriving, and appends the second at the end', async () => {
+    const base = pageRoute(FIVE, { pageSize: 2 });
+    let release;
+    let page = 0;
+    routes['GET /drafts'] = (init, url) => {
+      page += 1;
+      if (page !== 2) return base(init, url);
+      return new Promise((resolve) => { release = resolve; });
+    };
+
+    const wrapper = mount(DraftList);
+    await flushPromises();
+
+    // Page two has not resolved: this is the list mid-walk — rows, not "Loading drafts…".
+    expect(rows(wrapper).map((li) => li.get('.draft-title').text())).toEqual(FIVE_TITLES.slice(0, 2));
+    expect(wrapper.text()).not.toContain('Loading drafts…');
+    expect(wrapper.find('.draft-empty').exists()).toBe(false);
+
+    release([200, { items: [OLDEST, FOURTH].map((d) => ({ ...d })), nextAfter: 'd-fourth' }]);
+    await flushPromises();
+
+    expect(rows(wrapper).map((li) => li.get('.draft-title').text())).toEqual(FIVE_TITLES);
+    expect(rows(wrapper)).toHaveLength(5);
+  });
+
+  it('keeps the drafts that arrived when a later page fails, says so, and finishes on the retry', async () => {
+    const base = pageRoute(FIVE, { pageSize: 2 });
+    let page = 0;
+    const failOn = new Set([2]);
+    routes['GET /drafts'] = (init, url) => {
+      page += 1;
+      if (failOn.has(page)) return [500, { error: 'nope' }];
+      return base(init, url);
+    };
+
+    const walked = mount(DraftList);
+    await flushPromises();
+
+    // The two rows that did arrive are the only way back into a review that was interrupted, so
+    // they stay — and the list says it is short, because otherwise it reads as complete.
+    expect(rows(walked).map((li) => li.get('.draft-title').text())).toEqual(FIVE_TITLES.slice(0, 2));
+    const notice = walked.get('.draft-load-failed').text();
+    expect(notice).toContain('Some of this workspace’s drafts could not be loaded.');
+    expect(notice).toContain('Showing 2 drafts.');
+
+    failOn.clear();
+    await button(walked.get('.draft-load-failed'), 'Retry').trigger('click');
+    await flushPromises();
+
+    expect(rows(walked).map((li) => li.get('.draft-title').text())).toEqual(FIVE_TITLES);
+    expect(walked.find('.draft-load-failed').exists()).toBe(false);
+  });
+
+  it('discards a row only a later page brought, and leaves the rest of the walked list alone', async () => {
+    routes['DELETE /drafts/d-fifth'] = () => [204, null];
+    const wrapper = await mountList(FIVE, { pageSize: 2 });
+    expect(rows(wrapper)).toHaveLength(5);
+
+    await button(rowFor(wrapper, FIFTH.title), 'Discard').trigger('click');
+    await button(rowFor(wrapper, FIFTH.title), 'Discard').trigger('click');
+    await flushPromises();
+
+    // Dropped from the list rather than re-walked — the server would stop listing it too.
+    expect(calls.filter((c) => c.key === 'GET /drafts')).toHaveLength(3);
+    expect(calls.at(-1).key).toBe('DELETE /drafts/d-fifth');
+    expect(rows(wrapper).map((li) => li.get('.draft-title').text())).toEqual(FIVE_TITLES.slice(0, 4));
+  });
+
+  it('takes the bare array an API from before the cursor answers with', async () => {
+    // The client and the API deploy independently (Netlify and Railway), so this build can be
+    // talking to an older one. Then the array is the whole answer and there is nothing to page.
+    routes['GET /drafts'] = () => [200, FIVE.map((d) => ({ ...d }))];
+    const wrapper = mount(DraftList);
+    await flushPromises();
+
+    expect(rows(wrapper).map((li) => li.get('.draft-title').text())).toEqual(FIVE_TITLES);
+    expect(calls.filter((c) => c.key === 'GET /drafts')).toHaveLength(1);
+  });
+
+  it('names each page and a failed one at the tiers that carry them', async () => {
+    localStorage.setItem('DRAFT_LOG_LEVEL', 'normal');
+    const lines = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((msg) => lines.push(String(msg)));
+    try {
+      const base = pageRoute(FIVE, { pageSize: 2 });
+      let page = 0;
+      routes['GET /drafts'] = (init, url) => {
+        page += 1;
+        if (page === 3) return [500, { error: 'nope' }];
+        return base(init, url);
+      };
+      mount(DraftList);
+      await flushPromises();
+
+      // Every page that landed says what it brought and what it hands out next, so a boundary that
+      // drops a row leaves a trace: nothing else about this list survives the session.
+      expect(lines.some((l) => l.includes('page 1 brought 2 draft(s), 2 on screen, next d-middle'))).toBe(true);
+      expect(lines.some((l) => l.includes('page 2 brought 2 draft(s), 4 on screen, next d-fourth'))).toBe(true);
+      // And the failure names the source that asked for the walk, not just the status.
+      const failed = lines.find((l) => l.includes('failed on page 3'));
+      expect(failed).toContain('4 draft(s) on screen');
+      expect(failed).toContain('the list opening');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
 describe('DraftList', () => {
   it('renders a row per draft, in the order GET /drafts sent them, with its counts and status', async () => {
     const wrapper = await mountList();
 
     expect(calls.map((c) => c.key)).toEqual(['GET /drafts']);
+    // `?limit=` is what opts into the envelope at all; page one carries no cursor.
+    expect(calls[0].search).toBe('?limit=50');
     expect(rows(wrapper).map((li) => li.get('.draft-title').text())).toEqual([
       'docker-compose.yml',
       'The Conductor keeps the key on a chain.',
@@ -266,8 +446,21 @@ describe('DraftList', () => {
     const wrapper = mount(DraftList);
     await flushPromises();
 
+    // "No drafts yet" would be a claim about the workspace, and this request cannot make one.
     expect(wrapper.find('.draft-empty').exists()).toBe(false);
     expect(wrapper.get('.draft-error').text()).toBe('Could not load your drafts.');
+    // Nothing arrived, so there is nothing to count — and a retry to offer.
+    expect(wrapper.get('.draft-load-failed').text()).not.toContain('Showing');
+    expect(hasButton(wrapper, 'Retry')).toBe(true);
+  });
+
+  it('says so, rather than nothing, when the session expired mid-load', async () => {
+    routes['GET /drafts'] = () => [401, { error: 'Unauthorized' }];
+    const wrapper = mount(DraftList);
+    await flushPromises();
+
+    expect(wrapper.get('.draft-error').text())
+      .toBe('Your session has expired. Sign in again to see your drafts.');
   });
 
   it('names a draft and the row it came from at the light tier', async () => {
@@ -322,7 +515,7 @@ describe('GeneratorOverlay', () => {
 
   async function openOverlay(listed = [NEWEST, MIDDLE, OLDEST]) {
     routes['GET /drafts/quota'] = () => [200, ALLOWANCE];
-    routes['GET /drafts'] = () => [200, listed.map((d) => ({ ...d }))];
+    routes['GET /drafts'] = pageRoute(listed);
     const wrapper = mount(GeneratorOverlay);
     await flushPromises();
     return wrapper;

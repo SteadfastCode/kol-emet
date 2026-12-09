@@ -161,8 +161,22 @@ is still unbuilt:
   `partially_applied` and `applied` rows open the existing `DraftReview` by id, `generating` and
   `failed` rows are shown as what they are, and a Discard per finished row asks first. Covered by
   `DraftList.test.js`; `DRAFT_LOG_LEVEL` names the draft and the row at `light`. Out of scope and
-  still unbuilt: paging (the route caps at 50 and says so), and resuming a generation whose stream
-  is gone — the sweep that marks it `failed` is the honest answer.
+  still unbuilt at the time: paging, and resuming a generation whose stream is gone — the sweep that
+  marks it `failed` is the honest answer.
+- ✅ **Paging the drafts list** — shipped 2026-12-09 (KOL-172): `GET /drafts` serves the bare-id
+  cursor `GET /open-questions` has served since KOL-092 (`?limit=` opting into
+  `{ items, nextAfter }`, `?after=` the previous page's cursor, an unusable one refused with 400),
+  and `DraftList.vue` walks it — append, paint after the first page, and a page that fails keeps
+  what arrived and says so. The route stopped at 50 and said nothing about the 51st, so a workspace
+  that had generated 51 times could not reach its oldest draft: not to review it, not to finish a
+  half-reviewed one, not to discard it — and nothing on screen said a row was missing, which is the
+  property `/entities` and `/open-questions` both carry cursors for. The rows do not age out on
+  their own either, since `DELETE` is a soft discard precisely because the row is the training
+  corpus. The lazy sweep of stuck `generating` rows stays on the first page: it is a per-workspace
+  pass, not a per-page one. Covered by `server/tests/http/drafts.test.js` and the paging group in
+  `DraftList.test.js`; `DRAFT_LIST_LOG_LEVEL` (server) and `DRAFT_LOG_LEVEL` (browser) name every
+  page and every refused cursor. Still out of scope: a total count (the sidebar walks without one),
+  filtering the list by status or producer, and resuming a generation whose stream is gone.
 - **Post-trial self-hosted fallback** (item 1 above).
 
 ## Build sequence

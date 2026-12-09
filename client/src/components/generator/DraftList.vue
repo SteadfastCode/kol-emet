@@ -9,13 +9,23 @@
       <button type="button" class="btn-sm primary" @click="$emit('new-draft')">New draft</button>
     </div>
 
+    <!-- A walk that stopped partway leaves a list that looks finished — the
+         spinner is cleared after the first page — so it says so, with the
+         retry that finishes it. The sentence is in its own span so the rows it
+         is counting are not inside the thing announcing them. -->
+    <div v-if="loadError" class="draft-load-failed" role="status">
+      <span class="draft-error">{{ loadError.message }}<template v-if="loadError.loaded"> Showing {{ loadError.loaded }} draft{{ loadError.loaded === 1 ? '' : 's' }}.</template></span>
+      <button type="button" class="mini" @click="reload('the Retry button on the failed-load notice')">Retry</button>
+    </div>
+
     <p v-if="loading" class="draft-note">Loading drafts…</p>
-    <p v-else-if="loadError" class="draft-error" role="alert">{{ loadError }}</p>
     <template v-else>
-      <p v-if="!drafts.length" class="draft-empty">
+      <!-- Only when the walk actually finished: an empty list and a lost page
+           look identical, and this sentence would be a lie about the second. -->
+      <p v-if="!drafts.length && !loadError" class="draft-empty">
         No drafts yet. Paste or import some notes and the first one will be waiting here.
       </p>
-      <ul v-else class="draft-rows">
+      <ul v-else-if="drafts.length" class="draft-rows">
         <li v-for="(d, i) in drafts" :key="d._id" class="draft-row">
           <div class="draft-info">
             <span class="draft-title">{{ titleOf(d) }}</span>
@@ -78,7 +88,7 @@
 
 <script setup>
 import { ref, onMounted, nextTick } from 'vue';
-import { listDrafts, discardDraft } from '../../api/drafts.js';
+import { listDrafts, discardDraft, DRAFT_PAGE_SIZE } from '../../api/drafts.js';
 
 /**
  * The drafts list — the generator overlay's first stage (KOL-160).
@@ -92,9 +102,21 @@ import { listDrafts, discardDraft } from '../../api/drafts.js';
  * a half-reviewed draft could never be finished, and nothing could discard one.
  *
  * The rows are rendered in the order the route sends them — newest first,
- * `discarded` excluded, capped at 50. Deliberately not re-sorted here: the
- * order is the server's (`sort({ createdAt: -1 })`), and a second copy of that
- * rule in the client is a copy that can disagree with it.
+ * `discarded` excluded. Deliberately not re-sorted here: the order is the
+ * server's (`sort({ _id: -1 })`), and a second copy of that rule in the client
+ * is a copy that can disagree with it.
+ *
+ * **Not a one-page view** (KOL-172). The route served 50 rows and said nothing
+ * about the 51st, and this component rendered whatever arrived: a workspace that
+ * had generated 51 times could not reach its oldest draft — not to review it,
+ * not to finish a half-reviewed one, not to discard it — and nothing on screen
+ * said a row was missing. The rows do not age out on their own either; `DELETE`
+ * is a soft discard precisely because the row is the training corpus. So it
+ * walks pages exactly as the sidebar walks entities
+ * (`composables/useEntities.js`) and the question panel walks questions
+ * (`OpenQuestionPanel.vue`): append, paint after the *first* page, and a page
+ * that fails keeps what arrived and says so, because a walk that stops halfway
+ * leaves a list indistinguishable from a complete one.
  *
  * `GET /drafts` projects away `items`, the source text and the raw model output
  * — the list view only needs counts — so a row shows exactly what that
@@ -131,8 +153,11 @@ import { listDrafts, discardDraft } from '../../api/drafts.js';
  * entire content is a session that has already ended, so the light tier names
  * the row a change came from and not just the id:
  *   light   — every draft opened and every discard sent from here and how it
- *             ended, naming the row it came from, plus a failed load
- *   normal  — light, plus each list load and what it held, by status
+ *             ended, naming the row it came from, plus every failed page with
+ *             how many rows were already on screen when it failed
+ *   normal  — light, plus each load and page that landed with the source that
+ *             asked for it, every page discarded because a newer load took the
+ *             list, and what a finished load held, by status
  *   verbose — normal, plus every row listed
  */
 
@@ -151,7 +176,15 @@ function log(level, msg) {
 
 const drafts    = ref([]);
 const loading   = ref(true);
-const loadError = ref('');
+/** `{ message, loaded }` when a page of the walk failed, null otherwise. */
+const loadError = ref(null);
+/**
+ * Which `load` run owns `drafts`. A load is several requests and two things
+ * start one — the mount and the retry — so two can overlap; without this the
+ * slower run's later pages would append onto the faster run's list and the same
+ * draft would be listed twice.
+ */
+let loadToken = 0;
 /** The id of the row whose Discard is asking, or null. One asks at a time. */
 const confirmingId = ref(null);
 /** The id of the discard in flight, or null. */
@@ -167,6 +200,11 @@ const rowErrors = ref({});
 let confirmButton = null;
 
 const SESSION_EXPIRED = 'Your session has expired. Sign in again to discard a draft.';
+const SESSION_EXPIRED_LOAD = 'Your session has expired. Sign in again to see your drafts.';
+/** A first page that failed: there is nothing on screen to qualify. */
+const LOAD_FAILED = 'Could not load your drafts.';
+/** A later page that failed: the rows that did arrive are worth keeping. */
+const PARTIAL_LOAD_FAILED = 'Some of this workspace’s drafts could not be loaded.';
 
 const PRODUCERS = {
   'braindump':        'notes',
@@ -235,27 +273,87 @@ function tallyOf(d) {
 /** `row 2 of 5` — which row a change came from, which is the point of the log. */
 const rowRef = (d, i) => `row ${i + 1} of ${drafts.value.length}, "${titleOf(d)}" (${d._id}, ${d.status})`;
 
-async function load() {
+/** What a finished load holds, by status — the one line worth a tier of its own. */
+function logWhatLanded(source, pageNo) {
+  const byStatus = drafts.value.reduce((acc, d) => {
+    acc[d.status] = (acc[d.status] ?? 0) + 1;
+    return acc;
+  }, {});
+  const summary = Object.entries(byStatus).map(([s, n]) => `${n} ${s}`).join(', ') || 'none';
+  log('normal', `${drafts.value.length} draft(s) listed over ${pageNo} page(s) — ${summary} (source: ${source})`);
+  drafts.value.forEach((d, i) => log('verbose', `${rowRef(d, i)} made ${d.createdAt} from ${producerLabel(d)} — ${tallyOf(d)}`));
+}
+
+/**
+ * The workspace's drafts, a page at a time.
+ *
+ * Shaped on `loadEntities` (`composables/useEntities.js`): append, clear
+ * `loading` after the first page so the list paints while the rest arrives, and
+ * record a failed page instead of throwing — there is no caller above to catch
+ * one, and the rows that did arrive are the only way back into a review that
+ * was interrupted.
+ *
+ * A server from before KOL-172's cursor answers the bare array however it is
+ * asked; the client and the API deploy independently (Netlify and Railway), so
+ * a browser on this build can be talking to an older API. Then the array is the
+ * whole answer and there is nothing to page.
+ */
+async function load(source = 'GET /drafts on the list opening') {
+  const token = ++loadToken;
   loading.value = true;
+  loadError.value = null;
+  const collected = [];
+  let after = null;
+  let pageNo = 0;
+
   try {
-    const listed = await listDrafts();
-    drafts.value = Array.isArray(listed) ? listed : [];
-    loadError.value = '';
-    const byStatus = drafts.value.reduce((acc, d) => {
-      acc[d.status] = (acc[d.status] ?? 0) + 1;
-      return acc;
-    }, {});
-    const summary = Object.entries(byStatus).map(([s, n]) => `${n} ${s}`).join(', ') || 'none';
-    log('normal', `${drafts.value.length} draft(s) listed — ${summary} (source: GET /drafts on the list opening)`);
-    drafts.value.forEach((d, i) => log('verbose', `${rowRef(d, i)} made ${d.createdAt} from ${producerLabel(d)} — ${tallyOf(d)}`));
+    do {
+      const page = await listDrafts({ limit: DRAFT_PAGE_SIZE, after });
+      if (token !== loadToken) {
+        log('normal', `discarded page ${pageNo + 1} of the load from ${source}: a newer load owns the list`);
+        return;
+      }
+      pageNo += 1;
+
+      if (Array.isArray(page)) {
+        drafts.value = page;
+        loading.value = false;
+        log('normal', `load from ${source}: an unpaged bare array of ${page.length} draft(s) — an API from before the page cursor`);
+        logWhatLanded(source, pageNo);
+        return;
+      }
+
+      collected.push(...page.items);
+      // Replaced rather than mutated, so the list repaints on the new array.
+      drafts.value = [...collected];
+      loading.value = false;
+      after = page.nextAfter;
+      log('normal', `load from ${source}: page ${pageNo} brought ${page.items.length} draft(s), ${collected.length} on screen, next ${after ?? '(none)'}`);
+    } while (after);
+
+    logWhatLanded(source, pageNo);
   } catch (err) {
-    log('light', `loading the drafts list failed: ${err.status ?? 'no status'} ${err.message} (source: GET /drafts on the list opening)`);
-    loadError.value = err.status === 401
-      ? 'Your session has expired. Sign in again to see your drafts.'
-      : 'Could not load your drafts.';
+    if (token !== loadToken) {
+      log('normal', `ignored a failed page ${pageNo + 1} from the load from ${source}: a newer load owns the list (${err.message})`);
+      return;
+    }
+    // What is on screen, which is not always what this walk collected: a retry
+    // whose own first page fails leaves the previous walk's rows up, and
+    // "Could not load your drafts" would be a sentence contradicted by the
+    // list under it.
+    const onScreen = collected.length || drafts.value.length;
+    let message = onScreen ? PARTIAL_LOAD_FAILED : LOAD_FAILED;
+    if (err.status === 401) message = SESSION_EXPIRED_LOAD;
+    loadError.value = { message, loaded: onScreen };
+    log('light', `load from ${source} failed on page ${pageNo + 1} with ${onScreen} draft(s) on screen: ${err.status ?? 'no status'} ${err.message}`);
   } finally {
-    loading.value = false;
+    if (token === loadToken) loading.value = false;
   }
+}
+
+/** Awaitable, and named, so the retry says what asked for the walk. */
+function reload(source) {
+  return load(source);
 }
 
 function open(d, i) {
@@ -303,7 +401,7 @@ async function discard(d, i) {
   }
 }
 
-onMounted(load);
+onMounted(() => load('GET /drafts on the list opening'));
 </script>
 
 <style scoped>
@@ -314,6 +412,17 @@ onMounted(load);
 .draft-empty { margin: 32px 0 0; text-align: center; font-size: 13px; line-height: 1.6; color: #666; }
 .draft-error { margin: 0; font-size: 12px; line-height: 1.5; color: #e07070; }
 .draft-row-error { flex: 1 0 100%; }
+
+.draft-load-failed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  background: #1a1210;
+  border: 1px solid #3a2420;
+  border-radius: 8px;
+}
 
 .draft-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 
