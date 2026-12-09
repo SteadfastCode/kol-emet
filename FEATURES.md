@@ -64,7 +64,7 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [ ] **(KOL-176) A text block's markdown reaches `v-html` unsanitized: one note runs script in every reader's browser**
+- [x] **(KOL-176) A text block's markdown reaches `v-html` unsanitized: one note runs script in every reader's browser**
   `TextBlock.vue:12` renders stored content with `v-html="renderedMarkdown"`, and `renderedMarkdown` is
   `marked.parse(processWikiLinks(...))` with nothing between the two and the DOM (`:81-84`). There is no
   sanitizer anywhere in the client — `grep -rn 'sanitiz\|DOMPurify' client/src` finds nothing, and
