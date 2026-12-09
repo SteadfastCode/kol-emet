@@ -65,34 +65,6 @@ registration, or removes a feature.
   for `diff-policy`).
 
 
-- [x] **(KOL-171) A refused rename says the name is taken, not which row holds it — though the 409 carries it**
-  Found by the grader of KOL-165 (low, `client/src/api/relationshipTypes.js:84`). All four of the two
-  registries' 409s answer with the row that holds the name as `existing`
-  (`server/src/routes/relationshipTypes.js:141`, `:219`; `server/src/routes/entityTypes.js:356`, `:411`),
-  `req()` puts the parsed body on the error it throws (`client/src/api/relationshipTypes.js:16-27`), and two
-  doc blocks promise the screen shows it: the 409 "carries that row as `existing` — which is what
-  `RelationshipTypeSettings.vue` shows beside the row it refused to rename" (`:83-86`), and the `req`
-  comment, "the settings screen shows those words beside the row that was refused" (`:18-22`). Both
-  screens' `messageFor` render `err.message` and nothing else for a 409
-  (`client/src/components/RelationshipTypeSettings.vue:260-264`, `EntityTypeSettings.vue:255-258`), and the
-  string `existing` appears **nowhere under `client/src`**. So a refused rename says "Relationship type
-  already exists" and stops — and the relationship clash is deliberately *across scopes*, so the row holding
-  the name is often in the half of the list the user is not looking at. They are told the name is taken and
-  left to find the taker.
-  Build: the 409 message names the row — and, for a relationship type, its scope — from `err.body.existing`.
-  The server already sends both, so this is a sentence, not a request. The same for each screen's create
-  form, which gets the same body and drops it the same way. Where `existing` is absent (an older server, a
-  body that failed to parse), fall back to today's message rather than rendering `undefined`.
-  Files: `client/src/components/RelationshipTypeSettings.vue`, `client/src/components/EntityTypeSettings.vue`,
-  `client/src/components/RelationshipTypeSettings.test.js`,
-  `client/src/components/EntityTypeSettings.test.js`, `client/src/api/relationshipTypes.js` and
-  `client/src/api/entityTypes.js` (the doc blocks, once they are true).
-  Verify: `cd client && yarn test --run` with cases, on both screens, for: a refused rename naming the
-  clashing row (and the scope, for relationship types) with the form still open on what was typed (KOL-156);
-  a refused create doing the same; a 409 whose body has no `existing` falling back to the server's sentence;
-  and the 400, 403, 404 and 413 messages unchanged. `cd client && yarn build`.
-  Out of scope: scrolling to or highlighting the clashing row; the near-duplicate create `warning`, which
-  already names what it resembles; and any server change — all four refusals already carry the row.
 
 - [ ] **(KOL-172) The drafts list stops at 50 with no cursor, and a truncated list looks complete**
   KOL-160's own out-of-scope note: "paging (the route caps at 50 and says so)". `GET /drafts` sorts
@@ -361,6 +333,34 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-171) A refused rename says the name is taken, not which row holds it — though the 409 carries it** (routine 2026-12-09, eea10a0)
+  Found by the grader of KOL-165 (low, `client/src/api/relationshipTypes.js:84`). All four of the two
+  registries' 409s answer with the row that holds the name as `existing`
+  (`server/src/routes/relationshipTypes.js:141`, `:219`; `server/src/routes/entityTypes.js:356`, `:411`),
+  `req()` puts the parsed body on the error it throws (`client/src/api/relationshipTypes.js:16-27`), and two
+  doc blocks promise the screen shows it: the 409 "carries that row as `existing` — which is what
+  `RelationshipTypeSettings.vue` shows beside the row it refused to rename" (`:83-86`), and the `req`
+  comment, "the settings screen shows those words beside the row that was refused" (`:18-22`). Both
+  screens' `messageFor` render `err.message` and nothing else for a 409
+  (`client/src/components/RelationshipTypeSettings.vue:260-264`, `EntityTypeSettings.vue:255-258`), and the
+  string `existing` appears **nowhere under `client/src`**. So a refused rename says "Relationship type
+  already exists" and stops — and the relationship clash is deliberately *across scopes*, so the row holding
+  the name is often in the half of the list the user is not looking at. They are told the name is taken and
+  left to find the taker.
+  Build: the 409 message names the row — and, for a relationship type, its scope — from `err.body.existing`.
+  The server already sends both, so this is a sentence, not a request. The same for each screen's create
+  form, which gets the same body and drops it the same way. Where `existing` is absent (an older server, a
+  body that failed to parse), fall back to today's message rather than rendering `undefined`.
+  Files: `client/src/components/RelationshipTypeSettings.vue`, `client/src/components/EntityTypeSettings.vue`,
+  `client/src/components/RelationshipTypeSettings.test.js`,
+  `client/src/components/EntityTypeSettings.test.js`, `client/src/api/relationshipTypes.js` and
+  `client/src/api/entityTypes.js` (the doc blocks, once they are true).
+  Verify: `cd client && yarn test --run` with cases, on both screens, for: a refused rename naming the
+  clashing row (and the scope, for relationship types) with the form still open on what was typed (KOL-156);
+  a refused create doing the same; a 409 whose body has no `existing` falling back to the server's sentence;
+  and the 400, 403, 404 and 413 messages unchanged. `cd client && yarn build`.
+  Out of scope: scrolling to or highlighting the clashing row; the near-duplicate create `warning`, which
+  already names what it resembles; and any server change — all four refusals already carry the row.
 - [x] **(KOL-170) `POST /relationship-types` answers 500 for a non-string name, which three places call a 400** (routine 2026-12-08, 5c9e1a9)
   Found by the grader of KOL-165 (low, `server/src/routes/relationshipTypes.js:41`). `POST` guards the name
   with `if (!name?.trim())` (`:125`), so `{ name: 42 }` throws `name.trim is not a function` and

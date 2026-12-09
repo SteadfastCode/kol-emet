@@ -65,7 +65,7 @@
     "KOL-171": {
       "order": 4,
       "title": "A refused rename says the name is taken, not which row holds it — though the 409 carries it",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-171",
