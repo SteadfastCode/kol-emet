@@ -29,10 +29,8 @@
 <script setup>
 import { ref, computed, inject } from 'vue';
 import PencilIcon from '../icons/PencilIcon.vue';
-import { marked } from 'marked';
+import { renderMarkdown, escapeHtml } from '../../lib/markdown.js';
 import { commitInlineEdit } from '../../lib/inlineEdit.js';
-
-marked.use({ breaks: true, gfm: true });
 
 const props = defineProps({
   block: Object,
@@ -69,18 +67,35 @@ const isEditing = ref(false);
 const isSaving = ref(false);
 const draft = ref('');
 
+/**
+ * Turns `[[Title]]` into the span `handleClick` reads.
+ *
+ * Every interpolated value is escaped (KOL-176). This used to drop the raw
+ * title straight into `class`, `data-wiki-title` and the span's text, and the
+ * `[^\]]+` the title is captured by admits a double quote — so
+ * `[[a" onmouseover="…]]` closed the attribute and opened one of its own,
+ * which `marked` passed through untouched and `v-html` then executed. The
+ * title is a user's text, not markup, and is rendered as text.
+ */
 function processWikiLinks(text) {
   return text.replace(/\[\[([^\]]+)\]\]/g, (_, title) => {
     const entity = entities.value?.find(e => e.title.toLowerCase() === title.toLowerCase());
     const cls = entity ? 'wiki-link' : 'wiki-link wiki-link--dangling';
     const id = entity?._id ?? '';
-    return `<span class="${cls}" data-wiki-id="${id}" data-wiki-title="${title}">${title}</span>`;
+    return `<span class="${escapeHtml(cls)}" data-wiki-id="${escapeHtml(id)}" data-wiki-title="${escapeHtml(title)}">${escapeHtml(title)}</span>`;
   });
 }
 
+/**
+ * Parsed *and sanitized* — see lib/markdown.js. `marked` has no `sanitize`
+ * option any more, so without that pass the stored markdown's raw HTML reached
+ * `v-html` verbatim, and a block written by another member of the workspace,
+ * by the generator from a pasted document, or by an import ran script in the
+ * reader's session (KOL-176).
+ */
 const renderedMarkdown = computed(() => {
   const processed = processWikiLinks(props.block.data.markdown ?? '');
-  return marked.parse(processed);
+  return renderMarkdown(processed, { source: `text block ${props.block?._id ?? '(unsaved)'}` });
 });
 
 function handleClick(e) {
