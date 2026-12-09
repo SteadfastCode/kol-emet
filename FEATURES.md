@@ -66,36 +66,6 @@ registration, or removes a feature.
 
 
 
-- [x] **(KOL-172) The drafts list stops at 50 with no cursor, and a truncated list looks complete**
-  KOL-160's own out-of-scope note: "paging (the route caps at 50 and says so)". `GET /drafts` sorts
-  newest-first and `.limit(50)` (`server/src/routes/drafts.js:102-113`), `listDrafts` sends no query string
-  at all (`client/src/api/drafts.js:24`), and `DraftList.vue` renders whatever arrives (`:95`). A workspace
-  that has generated 51 times cannot reach its oldest draft: not to review it, not to finish a half-reviewed
-  one, not to discard it — and nothing on screen says a row is missing, which is the property `/entities`
-  and `/open-questions` both carry cursors for and the property KOL-092 put a warning strip on the graph
-  for. The rows do not age out on their own either: `DELETE` is a soft discard (`:872-876`) precisely
-  because "the row is the training corpus".
-  Build: the cursor convention already in the tree, not a new one — `?limit=` through `boundedInteger` and a
-  bare-id `?after=` through `idCursor` (`server/src/lib/searchFilter.js:135`, `:175`), as
-  `GET /open-questions` has used since KOL-092 (`server/src/routes/openQuestions.js:85-100`) — and a walk in
-  `DraftList.vue` on the `OpenQuestionPanel`/`useEntities` terms: append, paint after the *first* page, and a
-  page that fails keeps what arrived and says so, because a walk that stops halfway leaves a list
-  indistinguishable from a complete one. `expireStuckGenerations` (`:83`) stays on the first page: it is a
-  per-workspace sweep, not a per-page one.
-  Files: `server/src/routes/drafts.js`, `client/src/api/drafts.js`,
-  `client/src/components/generator/DraftList.vue`, `server/tests/http/drafts.test.js`,
-  `client/src/components/generator/DraftList.test.js`, `docs/api.md` (the `/drafts` row),
-  `docs/generator-v1-plan.md` ("Remaining work").
-  Verify: `cd server && yarn test` with cases for: a page honouring `?limit=`; `?after=<id>` continuing
-  strictly after that row in the same newest-first order; a malformed `after` answering 400 rather than a
-  CastError 500 (`:45`); `?limit[$gt]=1` and a repeated `?limit=` falling back rather than reaching
-  `.limit()`; `discarded` still excluded on every page; another workspace's drafts never appearing on any
-  page; and `expireStuckGenerations` running on the first page and not on a continued one. `cd client &&
-  yarn test --run` with cases for: a second page appended in order; the list painted after the first page; a
-  failed second page keeping the first and saying so; and a discard removing one row from a walked list.
-  `cd client && yarn build`.
-  Out of scope: a total count (the sidebar walks without one); filtering the list by status or producer;
-  resuming a generation whose stream is gone, which KOL-160 settled; and any change to a draft row's fields.
 
 - [ ] **(KOL-173) A question can only be born inside an entity: the workspace panel reads every question and creates none**
   `docs/wishlist.md` keeps it open in as many words — "**Creating a question from it is still open** — every
@@ -333,6 +303,36 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-172) The drafts list stops at 50 with no cursor, and a truncated list looks complete** (routine 2026-12-09, dd6bb62)
+  KOL-160's own out-of-scope note: "paging (the route caps at 50 and says so)". `GET /drafts` sorts
+  newest-first and `.limit(50)` (`server/src/routes/drafts.js:102-113`), `listDrafts` sends no query string
+  at all (`client/src/api/drafts.js:24`), and `DraftList.vue` renders whatever arrives (`:95`). A workspace
+  that has generated 51 times cannot reach its oldest draft: not to review it, not to finish a half-reviewed
+  one, not to discard it — and nothing on screen says a row is missing, which is the property `/entities`
+  and `/open-questions` both carry cursors for and the property KOL-092 put a warning strip on the graph
+  for. The rows do not age out on their own either: `DELETE` is a soft discard (`:872-876`) precisely
+  because "the row is the training corpus".
+  Build: the cursor convention already in the tree, not a new one — `?limit=` through `boundedInteger` and a
+  bare-id `?after=` through `idCursor` (`server/src/lib/searchFilter.js:135`, `:175`), as
+  `GET /open-questions` has used since KOL-092 (`server/src/routes/openQuestions.js:85-100`) — and a walk in
+  `DraftList.vue` on the `OpenQuestionPanel`/`useEntities` terms: append, paint after the *first* page, and a
+  page that fails keeps what arrived and says so, because a walk that stops halfway leaves a list
+  indistinguishable from a complete one. `expireStuckGenerations` (`:83`) stays on the first page: it is a
+  per-workspace sweep, not a per-page one.
+  Files: `server/src/routes/drafts.js`, `client/src/api/drafts.js`,
+  `client/src/components/generator/DraftList.vue`, `server/tests/http/drafts.test.js`,
+  `client/src/components/generator/DraftList.test.js`, `docs/api.md` (the `/drafts` row),
+  `docs/generator-v1-plan.md` ("Remaining work").
+  Verify: `cd server && yarn test` with cases for: a page honouring `?limit=`; `?after=<id>` continuing
+  strictly after that row in the same newest-first order; a malformed `after` answering 400 rather than a
+  CastError 500 (`:45`); `?limit[$gt]=1` and a repeated `?limit=` falling back rather than reaching
+  `.limit()`; `discarded` still excluded on every page; another workspace's drafts never appearing on any
+  page; and `expireStuckGenerations` running on the first page and not on a continued one. `cd client &&
+  yarn test --run` with cases for: a second page appended in order; the list painted after the first page; a
+  failed second page keeping the first and saying so; and a discard removing one row from a walked list.
+  `cd client && yarn build`.
+  Out of scope: a total count (the sidebar walks without one); filtering the list by status or producer;
+  resuming a generation whose stream is gone, which KOL-160 settled; and any change to a draft row's fields.
 - [x] **(KOL-171) A refused rename says the name is taken, not which row holds it — though the 409 carries it** (routine 2026-12-09, eea10a0)
   Found by the grader of KOL-165 (low, `client/src/api/relationshipTypes.js:84`). All four of the two
   registries' 409s answer with the row that holds the name as `existing`

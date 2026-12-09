@@ -65,7 +65,7 @@
     "KOL-172": {
       "order": 4,
       "title": "The drafts list stops at 50 with no cursor, and a truncated list looks complete",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-172",
