@@ -21,6 +21,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
+import { ref } from 'vue';
 import EntityHeader from './EntityHeader.vue';
 
 const question = (id, text, status = 'open') => ({ _id: id, question: text, status });
@@ -48,6 +49,7 @@ let calls;
 
 beforeEach(() => {
   localStorage.setItem('OPEN_QUESTION_LOG_LEVEL', 'off');
+  localStorage.setItem('ENTITY_PICKER_LOG_LEVEL', 'off');
   calls = [];
   routes = {};
   vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
@@ -88,8 +90,21 @@ const rowFor = (wrapper, text) => {
 const addField = (wrapper) => wrapper.get('.oq-new');
 const addButton = (wrapper) => wrapper.get('.oq-add button');
 
-const mountHeader = (rowsIn = [], props = {}) =>
-  mount(EntityHeader, { props: { entity: entityWith(rowsIn), ...props } });
+/**
+ * The workspace's entities, as the layout provides them (`provide('entities', …)`) — the same ref
+ * `RelationshipsSection` injects for its member picker. The entity picker on a question row reads
+ * it, so picking an entity already loaded costs no request.
+ */
+const WORKSPACE = [
+  { _id: 'ent-brakeman', title: 'The Brakeman', category: 'Characters' },
+  { _id: 'ent-caboose', title: 'The Caboose', category: 'Worlds' },
+];
+
+const mountHeader = (rowsIn = [], props = {}, workspace = WORKSPACE) =>
+  mount(EntityHeader, {
+    props: { entity: entityWith(rowsIn), ...props },
+    global: { provide: { entities: ref(workspace) } },
+  });
 
 /** Opens the inline editor on a row and types `text` into it. */
 async function typeInEditor(wrapper, rowText, text) {
@@ -419,5 +434,170 @@ describe('EntityHeader editor against a refused save', () => {
 
     expect(editing(wrapper)).toBe(true);
     expect(wrapper.get('input.edit-title').element.value).toBe('The Brakewoman');
+  });
+});
+
+/**
+ * Moving a question to other entities, from the entity it is read on (KOL-173).
+ *
+ * `setOpenQuestionEntries` had no caller anywhere under `client/src`, so a question's entity links
+ * were write-once — fixed by whichever entity's panel it was asked from. A question that belongs
+ * to two entities could name one, and one the generator attached to the wrong entity could never
+ * be moved.
+ *
+ * Two things this write needs that nothing else in this section does, and both are pinned here:
+ *
+ *   **The question's current links, read from the route.** The row does not carry them —
+ *   `GET /entities/:id` populates `open_questions` with `question status` (`lib/scopedPopulate.js`)
+ *   — and `PUT { entry_ids }` is a *replacement*. A picker seeded with this entity alone would
+ *   silently unlink the question from every other entity it is about.
+ *
+ *   **A row that leaves when the question does.** The list is this entity's questions, and the
+ *   badge counts the unanswered among them, so a question moved elsewhere is no longer either.
+ *
+ * Falsification: seed the picker from `[props.entity]` and the first case fails on the second
+ * entity it does not hold; keep the row after a move and the badge case fails; send the whole row
+ * instead of `entry_ids` alone and the body assertion fails.
+ */
+describe('EntityHeader open questions — relinking (KOL-173)', () => {
+  const relinkButton = (wrapper, text) => rowFor(wrapper, text).get('button[title="Change entities"]');
+  const chosen = (wrapper) => wrapper.findAll('.oq-relink-picker .entity-picker-chip-title').map((c) => c.text());
+  const picker = (wrapper) => wrapper.get('.oq-relink-picker');
+
+  /** Names an entity in the picker: type enough of its title, then Enter takes the top match. */
+  async function pickEntity(wrapper, query) {
+    const field = picker(wrapper).get('.entity-picker-input');
+    await field.trigger('focus');
+    await field.setValue(query);
+    await field.trigger('keydown.enter');
+  }
+
+  /** The links `GET /open-questions/:id` answers with — populated, as that route populates them. */
+  const linkedTo = (...ids) => ids.map((id) => ({ _id: id, title: WORKSPACE.find((e) => e._id === id)?.title }));
+
+  it('reads the question’s own links before offering the picker', async () => {
+    routes['GET /open-questions/oq-who'] = () => [200, { ...WHO, entry_ids: linkedTo('ent-brakeman', 'ent-caboose') }];
+    const wrapper = mountHeader([WHO]);
+
+    await relinkButton(wrapper, WHO.question).trigger('click');
+    await flushPromises();
+
+    expect(calls.map((c) => c.key)).toEqual(['GET /open-questions/oq-who']);
+    // Both ends, not just the entity this section belongs to.
+    expect(chosen(wrapper)).toEqual(['The Brakeman', 'The Caboose']);
+  });
+
+  it('writes entry_ids alone, drops the row when the question moves away, and recounts', async () => {
+    routes['GET /open-questions/oq-who'] = () => [200, { ...WHO, entry_ids: linkedTo('ent-brakeman') }];
+    routes['PUT /open-questions/oq-who'] = () => [200, { ...WHO, entry_ids: linkedTo('ent-caboose') }];
+    const wrapper = mountHeader([WHO, WHERE]);
+    expect(wrapper.get('.oq-count').text()).toBe('2');
+
+    await relinkButton(wrapper, WHO.question).trigger('click');
+    await flushPromises();
+    await picker(wrapper).get('.entity-picker-drop').trigger('click');
+    await pickEntity(wrapper, 'Caboose');
+    expect(chosen(wrapper)).toEqual(['The Caboose']);
+
+    await wrapper.get('form.oq-relink-form').trigger('submit');
+    await flushPromises();
+
+    // `entry_ids` alone: a body built from the whole row would carry back a status that may be
+    // somebody else's by now — the rule `renameOpenQuestion` follows from the other side.
+    const put = calls.find((c) => c.key === 'PUT /open-questions/oq-who');
+    expect(JSON.parse(put.body)).toEqual({ entry_ids: ['ent-caboose'] });
+    // This entity's list, and this entity's badge, are about this entity's questions.
+    expect(rows(wrapper).map((r) => r.get('.oq-text').text())).toEqual([WHERE.question]);
+    expect(wrapper.get('.oq-count').text()).toBe('1');
+    expect(wrapper.find('.oq-relink-picker').exists()).toBe(false);
+  });
+
+  it('keeps the row when the question is still about this entity too', async () => {
+    routes['GET /open-questions/oq-who'] = () => [200, { ...WHO, entry_ids: linkedTo('ent-brakeman') }];
+    routes['PUT /open-questions/oq-who'] = () =>
+      [200, { ...WHO, entry_ids: linkedTo('ent-brakeman', 'ent-caboose') }];
+    const wrapper = mountHeader([WHO]);
+
+    await relinkButton(wrapper, WHO.question).trigger('click');
+    await flushPromises();
+    await pickEntity(wrapper, 'Caboose');
+    await wrapper.get('form.oq-relink-form').trigger('submit');
+    await flushPromises();
+
+    expect(JSON.parse(calls.at(-1).body)).toEqual({ entry_ids: ['ent-brakeman', 'ent-caboose'] });
+    expect(rows(wrapper).map((r) => r.get('.oq-text').text())).toEqual([WHO.question]);
+    expect(wrapper.get('.oq-count').text()).toBe('1');
+  });
+
+  it('refuses to unlink a question from everything, before any request', async () => {
+    routes['GET /open-questions/oq-who'] = () => [200, { ...WHO, entry_ids: linkedTo('ent-brakeman') }];
+    const wrapper = mountHeader([WHO]);
+
+    await relinkButton(wrapper, WHO.question).trigger('click');
+    await flushPromises();
+    await picker(wrapper).get('.entity-picker-drop').trigger('click');
+    await wrapper.get('form.oq-relink-form').trigger('submit');
+    await flushPromises();
+
+    expect(calls.filter((c) => c.key.startsWith('PUT'))).toEqual([]);
+    expect(wrapper.get('.oq-error').text()).toMatch(/at least one entity/i);
+    expect(wrapper.find('.oq-relink-picker').exists()).toBe(true);
+  });
+
+  it('keeps the picker, and what was chosen in it, when the write is refused', async () => {
+    routes['GET /open-questions/oq-who'] = () => [200, { ...WHO, entry_ids: linkedTo('ent-brakeman') }];
+    routes['PUT /open-questions/oq-who'] = () => [403, { error: 'NOT_WORKSPACE_EDITOR' }];
+    const wrapper = mountHeader([WHO]);
+
+    await relinkButton(wrapper, WHO.question).trigger('click');
+    await flushPromises();
+    await pickEntity(wrapper, 'Caboose');
+    await wrapper.get('form.oq-relink-form').trigger('submit');
+    await flushPromises();
+
+    expect(wrapper.get('.oq-error').text()).toContain('NOT_WORKSPACE_EDITOR');
+    expect(chosen(wrapper)).toEqual(['The Brakeman', 'The Caboose']);
+    // Above the list, not instead of it: the row is still here, with the links it still has.
+    expect(rows(wrapper).map((r) => r.get('.oq-text').text())).toEqual([WHO.question]);
+  });
+
+  it('opens no picker when the links cannot be read', async () => {
+    // A picker seeded from a failed read would write the wrong set, and a replacement cannot be
+    // recovered from — this collection keeps no history.
+    routes['GET /open-questions/oq-who'] = () => [500, { error: 'boom' }];
+    const wrapper = mountHeader([WHO]);
+
+    await relinkButton(wrapper, WHO.question).trigger('click');
+    await flushPromises();
+
+    expect(wrapper.find('.oq-relink-picker').exists()).toBe(false);
+    expect(wrapper.get('.oq-error').text()).toContain('boom');
+    // And the row is usable again rather than stuck disabled.
+    expect(relinkButton(wrapper, WHO.question).element.disabled).toBe(false);
+  });
+
+  it('keeps an open picker across a re-seed of this entity, and drops it when the panel moves on', async () => {
+    routes['GET /open-questions/oq-who'] = () => [200, { ...WHO, entry_ids: linkedTo('ent-brakeman') }];
+    const wrapper = mountHeader([WHO]);
+
+    await relinkButton(wrapper, WHO.question).trigger('click');
+    await flushPromises();
+    await pickEntity(wrapper, 'Caboose');
+
+    // Somebody else wrote this entity: the rows are the server's, the half-named set is the
+    // reader's (KOL-117).
+    await wrapper.setProps({ entity: entityWith([WHO, WHERE]) });
+    expect(chosen(wrapper)).toEqual(['The Brakeman', 'The Caboose']);
+
+    await wrapper.setProps({ entity: entityWith([WHO], 'ent-caboose') });
+    expect(wrapper.find('.oq-relink-picker').exists()).toBe(false);
+  });
+
+  it('gives a viewer no way to move a question', async () => {
+    const wrapper = mountHeader([WHO], { canWrite: false });
+    await flushPromises();
+
+    expect(wrapper.find('button[title="Change entities"]').exists()).toBe(false);
+    expect(calls).toEqual([]);
   });
 });

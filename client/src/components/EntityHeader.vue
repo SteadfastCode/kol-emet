@@ -40,7 +40,7 @@
           <div
             v-for="oq in questions" :key="oq._id"
             class="oq-item"
-            :class="{ 'oq-resolved': oq.status === 'resolved' }"
+            :class="{ 'oq-resolved': oq.status === 'resolved', 'oq-relinking': relinkingId === oq._id }"
           >
             <button
               v-if="canWrite"
@@ -67,6 +67,35 @@
                 @click.stop="commitEdit(oq)"
               >Save</button>
             </template>
+            <!-- Relinking a question, from the entity it is read on (KOL-173).
+                 The links are not on the row: `GET /entities/:id` populates
+                 `open_questions` with `question status` and nothing else
+                 (`lib/scopedPopulate.js`), so the picker is seeded from
+                 `GET /open-questions/:id` — a relink built from this entity
+                 alone would silently unlink the question from every *other*
+                 entity it is about. -->
+            <template v-else-if="relinkingId === oq._id">
+              <span class="oq-text">{{ oq.question }}</span>
+              <form class="oq-relink-form" @submit.prevent="commitRelink(oq)">
+                <EntityPickerInput
+                  v-model:selected="relinkSelection"
+                  class="oq-relink-picker"
+                  :entities="allEntities"
+                  aria-label="Entities this question is about"
+                  :disabled="pendingId === oq._id"
+                />
+                <button
+                  type="button" class="btn-sm"
+                  :disabled="pendingId === oq._id"
+                  @click.stop="cancelRelink()"
+                >Cancel</button>
+                <button
+                  type="submit" class="btn-sm primary"
+                  :disabled="pendingId === oq._id"
+                >{{ pendingId === oq._id ? 'Saving…' : 'Save' }}</button>
+              </form>
+            </template>
+
             <template v-else>
               <span class="oq-text">{{ oq.question }}</span>
 
@@ -99,6 +128,13 @@
                   :disabled="pendingId === oq._id"
                   @click.stop="startQuestionEdit(oq)"
                 ><PencilIcon /></button>
+                <button
+                  v-if="canWrite"
+                  type="button" class="icon-btn oq-action"
+                  title="Change entities"
+                  :disabled="pendingId === oq._id"
+                  @click.stop="startRelink(oq)"
+                >⇄</button>
                 <button
                   v-if="canWrite"
                   type="button" class="icon-btn oq-action"
@@ -160,15 +196,18 @@
 </template>
 
 <script setup>
-import { ref, computed, reactive, watch, nextTick } from 'vue';
+import { ref, computed, reactive, watch, nextTick, inject } from 'vue';
 import { useEntityTypes } from '../composables/useEntityTypes.js';
 import {
   createOpenQuestion,
+  getOpenQuestion,
   renameOpenQuestion,
   setOpenQuestionStatus,
+  setOpenQuestionEntries,
   deleteOpenQuestion,
 } from '../api/openQuestions.js';
 import PencilIcon from './icons/PencilIcon.vue';
+import EntityPickerInput from './EntityPickerInput.vue';
 import { commitInlineEdit } from '../lib/inlineEdit.js';
 
 /**
@@ -187,6 +226,20 @@ import { commitInlineEdit } from '../lib/inlineEdit.js';
  * text, the new status — because the server is the one that decides (it drops
  * `entry_ids` outside the workspace, and could normalize or refuse the text).
  * A refused write leaves the list exactly as it was and says so above it.
+ *
+ * A question can be moved to other entities from here too (KOL-173), beside the
+ * pencil that rewrites its text. It is the same write the workspace-wide panel
+ * makes (`setOpenQuestionEntries`, which had no caller anywhere under
+ * `client/src` until then): a question's entity links used to be fixed by
+ * whichever entity's panel it was asked from, so a question that belongs to two
+ * entities could name one, and one the generator attached to the wrong entity
+ * could never be moved. Two things it needs that the rest of this section does
+ * not: the question's *current* links, which are not on the row — the populate
+ * selects `question status` — so the picker is seeded from
+ * `GET /open-questions/:id`; and the workspace's entity list to pick from,
+ * injected as `entities`, the same ref `RelationshipsSection` injects for its
+ * member picker. A relink that takes the question off this entity drops its row
+ * from this list, because that is what it now means.
  *
  * Deleting asks first (KOL-115). The delete is the one write here with nothing
  * behind it: `/open-questions` writes no ChangeLog and has no rollback route,
@@ -222,8 +275,10 @@ import { commitInlineEdit } from '../lib/inlineEdit.js';
  *             from the entity prop, naming what it kept of the reader's own
  *             state and what it dropped — a re-seed that silently keeps state
  *             is exactly what a surprised reader asks about
- *   normal  — light, plus every delete that was asked for and then kept — the
- *             write that did not happen is the one a surprised reader asks about
+ *   normal  — light, plus every delete that was asked for and then kept, and
+ *             every entity picker opened and closed with nothing written — the
+ *             write that did not happen is the one a surprised reader asks
+ *             about
  *   verbose — normal, plus each row as the server returned it
  */
 
@@ -271,6 +326,28 @@ const editText = ref('');
 const newQuestion = ref('');
 /** The id of the question whose ✕ has been clicked and not yet answered, or null. */
 const confirmingId = ref(null);
+/** The id of the question whose entity picker is open, or null. */
+const relinkingId = ref(null);
+/**
+ * The entities that question will be written with, seeded from the ones it has
+ * — read from `GET /open-questions/:id`, since the row does not carry them.
+ */
+const relinkSelection = ref([]);
+/**
+ * The workspace's entities, to pick from. The same ref the layout provides for
+ * `RelationshipsSection`'s member picker and the `[[link]]` autocomplete, so
+ * the common case — an entity the sidebar has already loaded — costs no
+ * request. Empty (a layout that provides nothing, a walk that failed) leaves a
+ * picker that offers nothing rather than one that breaks.
+ */
+const allEntities = inject('entities', ref([]));
+
+/**
+ * Refused before the request, as the panel refuses it: `PUT` would take an
+ * empty `entry_ids` and the question would be left reachable from the
+ * workspace-wide list and nowhere else — not from this entity, not from any.
+ */
+const NEEDS_AN_ENTITY = 'Name at least one entity this question is about.';
 /**
  * The Delete button of the row being confirmed, so the keyboard can reach it:
  * the ✕ that had focus is the element the confirmation replaces, and without
@@ -325,6 +402,21 @@ watch(() => props.entity?.open_questions, (rows) => {
       dropped.push(`the editor open on ${editingId.value} (${sameEntity ? 'no longer on the list' : 'another entity'})`);
       editingId.value = null;
       editText.value = '';
+    }
+  }
+
+  // An open entity picker survives on the same terms as the editor, and for the
+  // same reason: the entities chosen in it are the reader's half-finished
+  // sentence, and a row the incoming list no longer holds has nothing to write
+  // them to. Its seed came from `GET /open-questions/:id`, so a re-seed of the
+  // entity cannot refresh it anyway.
+  if (relinkingId.value) {
+    if (sameEntity && incoming.some(q => q._id === relinkingId.value)) {
+      kept.push(`the entity picker open on ${relinkingId.value} (${relinkSelection.value.length} chosen)`);
+    } else {
+      dropped.push(`the entity picker open on ${relinkingId.value} (${sameEntity ? 'no longer on the list' : 'another entity'})`);
+      relinkingId.value = null;
+      relinkSelection.value = [];
     }
   }
 
@@ -402,6 +494,99 @@ function startQuestionEdit(oq) {
   editText.value = oq.question;
   questionError.value = '';
   confirmingId.value = null;   // rewriting a question is not deleting it
+  relinkingId.value = null;    // nor moving it
+}
+
+/** An entity as the picker holds it, from a populated link or a bare id. */
+function linkedEntity(link) {
+  if (link && typeof link === 'object' && link._id) {
+    return { _id: String(link._id), title: link.title ?? titleOf(String(link._id)) };
+  }
+  const id = String(link);
+  return { _id: id, title: titleOf(id) };
+}
+
+/** A title for an id the injected list has not loaded — still a real link. */
+function titleOf(id) {
+  return allEntities.value?.find(e => String(e._id) === id)?.title ?? 'An entity';
+}
+
+/**
+ * Opens the entity picker on a row, holding the entities that question is
+ * linked to **now**. That costs the one request this section makes for a read:
+ * the row carries `question` and `status` only, and a relink sent from a
+ * picker seeded with this entity alone would unlink the question from every
+ * other entity it is about — the write is a replacement, not an addition.
+ */
+async function startRelink(oq) {
+  if (pendingId.value) return;
+  pendingId.value = oq._id;
+  questionError.value = '';
+  confirmingId.value = null;   // moving a question is not deleting it
+  editingId.value = null;      // nor rewriting it
+  try {
+    const full = await getOpenQuestion(oq._id);
+    relinkSelection.value = (full.entry_ids ?? []).map(linkedEntity);
+    relinkingId.value = oq._id;
+    log('normal', `opened the entity picker on ${oq._id} holding [${relinkSelection.value.map(e => e._id).join(', ')}] (source: the ⇄ on that row)`);
+    log('verbose', `server returned ${JSON.stringify(full)}`);
+  } catch (err) {
+    // Nothing opens: a picker seeded from a failed read would write the wrong
+    // set, and a replacement is not recoverable from.
+    failed('reading the entities of question', oq._id, err);
+  } finally {
+    pendingId.value = null;
+  }
+}
+
+function cancelRelink(source = 'the Cancel button on that row') {
+  log('normal', `closed the entity picker open on ${relinkingId.value} with nothing written (source: ${source})`);
+  relinkingId.value = null;
+  relinkSelection.value = [];
+}
+
+/**
+ * Writes the question's entities — `entry_ids` alone, for the reason
+ * `renameOpenQuestion` sends `question` alone: a body built from the whole row
+ * would carry a status that may be somebody else's by now.
+ *
+ * The server syncs the back-links on both ends and drops ids outside the
+ * workspace, so what came back decides what happened: the question is still on
+ * this entity (the row is replaced with the server's version) or it is not (the
+ * row leaves this list, and the badge above counts one fewer).
+ */
+async function commitRelink(oq) {
+  if (pendingId.value) return;
+  const chosen = relinkSelection.value.map(e => String(e._id));
+  if (!chosen.length) {
+    questionError.value = NEEDS_AN_ENTITY;
+    log('light', `refused to unlink ${oq._id} from every entity (source: the entity picker on that row)`);
+    return;
+  }
+  // The list this write belongs to, read before it goes: a re-seed can land
+  // first, and the panel may be showing another entity by the time it answers.
+  const listEntity = seededFor;
+  pendingId.value = oq._id;
+  questionError.value = '';
+  try {
+    const saved = await setOpenQuestionEntries(oq._id, chosen);
+    const links = (saved.entry_ids ?? []).map(l => String(l?._id ?? l));
+    if (seededFor !== listEntity) {
+      log('light', `updated ${oq._id}: entities → [${links.join(', ')}]; not applied, the panel is on ${seededFor} now (source: the entity picker on that row)`);
+    } else if (links.includes(String(listEntity))) {
+      replaceRow(saved);
+      log('light', `updated ${oq._id}: entities → [${links.join(', ')}], still one of this entity's (source: the entity picker on that row)`);
+    } else {
+      questions.value = questions.value.filter(q => q._id !== oq._id);
+      log('light', `updated ${oq._id}: entities → [${links.join(', ')}], and dropped from ${listEntity}'s list (source: the entity picker on that row)`);
+    }
+    cancelRelink('the write landing');
+  } catch (err) {
+    // The picker stays open holding what was chosen; the row keeps its links.
+    failed('relinking question', oq._id, err);
+  } finally {
+    pendingId.value = null;
+  }
 }
 
 function cancelQuestionEdit() {
@@ -576,6 +761,9 @@ async function save() {
 .oq-action:hover:not(:disabled) { color: #f0a040; }
 .oq-action:disabled { cursor: default; opacity: 0.5; }
 .oq-edit { flex: 1; min-width: 0; font-size: 12px; }
+.oq-item.oq-relinking { flex-wrap: wrap; }
+.oq-relink-form { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; }
+.oq-relink-picker { flex: 1 1 200px; min-width: 0; }
 .oq-add { display: flex; gap: 6px; align-items: center; }
 .oq-new { flex: 1; font-size: 12px; }
 

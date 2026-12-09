@@ -30,18 +30,22 @@ import { beforeEach, describe, it, expect, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import OpenQuestionPanel from './OpenQuestionPanel.vue';
 
-const { getOpenQuestionPage, setOpenQuestionStatus } = vi.hoisted(() => ({
+const {
+  getOpenQuestionPage, setOpenQuestionStatus, createOpenQuestion, setOpenQuestionEntries,
+} = vi.hoisted(() => ({
   getOpenQuestionPage: vi.fn(),
   setOpenQuestionStatus: vi.fn(),
+  createOpenQuestion: vi.fn(),
+  setOpenQuestionEntries: vi.fn(),
 }));
 vi.mock('../api/openQuestions.js', () => ({
   QUESTION_PAGE_SIZE: 200,
   getOpenQuestionPage,
   setOpenQuestionStatus,
+  createOpenQuestion,
+  setOpenQuestionEntries,
   getOpenQuestion: vi.fn(),
-  createOpenQuestion: vi.fn(),
   renameOpenQuestion: vi.fn(),
-  setOpenQuestionEntries: vi.fn(),
   deleteOpenQuestion: vi.fn(),
 }));
 
@@ -72,12 +76,36 @@ const texts = (wrapper) => wrapper.findAll('.oq-question').map((q) => q.text());
 const statuses = (wrapper) => wrapper.findAll('.oq-status').map((s) => s.text());
 const pill = (wrapper, label) => wrapper.findAll('.oq-pill').find((p) => p.text() === label);
 
+/** The entity chips on one row, as the panel named them. */
+const chipsOf = (row) => row.findAll('.oq-entity').map((c) => c.text());
+const rowAt = (wrapper, i) => wrapper.findAll('.oq-row')[i];
+
+const addForm = (wrapper) => wrapper.get('form.oq-add');
+const addText = (wrapper) => wrapper.get('.oq-add-text');
+
+/**
+ * Names an entity in a picker the way a reader does: type enough of its title, then Enter, which
+ * takes the top suggestion. The list is only ever open while the field has focus.
+ */
+async function pickEntity(picker, query) {
+  const field = picker.get('.entity-picker-input');
+  await field.trigger('focus');
+  await field.setValue(query);
+  await field.trigger('keydown.enter');
+}
+
+/** The chips a picker is holding — its value, which is not the text in the box. */
+const chosenIn = (picker) => picker.findAll('.entity-picker-chip-title').map((c) => c.text());
+
 beforeEach(() => {
-  // The panel logs every frame and every write at the light tier by default. Off here: these
-  // cases assert the list, not the console.
+  // The panel logs every frame and every write at the light tier by default, and the picker logs
+  // every pick. Off here: these cases assert the list, not the console.
   localStorage.setItem('OPEN_QUESTION_PANEL_LOG_LEVEL', 'off');
+  localStorage.setItem('ENTITY_PICKER_LOG_LEVEL', 'off');
   getOpenQuestionPage.mockReset();
   setOpenQuestionStatus.mockReset();
+  createOpenQuestion.mockReset();
+  setOpenQuestionEntries.mockReset();
 });
 
 describe('OpenQuestionPanel paging', () => {
@@ -500,5 +528,294 @@ describe('OpenQuestionPanel live frames', () => {
     expect(chip.text()).toBe('An entity');
     await chip.trigger('click');
     expect(wrapper.emitted('open-entry')).toEqual([['e-unknown', 'An entity']]);
+  });
+});
+
+/**
+ * Asking a question from the list of what is unanswered, and moving one (KOL-173).
+ *
+ * Until this, a question's entity links were **write-once**, fixed by whichever entity happened to
+ * be open when it was asked: `createOpenQuestion` was called from one entity's header with that
+ * entity's id, and `setOpenQuestionEntries` had no caller anywhere under `client/src`. So "the
+ * graph does not know X" could only be recorded from inside one entity, a question about two
+ * entities could name one, and a question the generator attached to the wrong entity could never
+ * be moved. The route had taken `{ question, entry_ids }` and synced the back-links on both sides
+ * the whole time.
+ *
+ * What is pinned here is the part no server test can see:
+ *
+ *   The row that goes on the list is **the one the server answered with**. `entry_ids` outside the
+ *   workspace are dropped silently rather than stored, so the response is the only honest account
+ *   of what was linked — rendering the request would show a link that does not exist.
+ *
+ *   A question **attached to nothing is refused in the form**, before the request. The route would
+ *   take it; the row it made would be readable from this one list and nowhere else.
+ *
+ *   A refused write **leaves the form as it was**, with the server's own sentence beside it: what
+ *   has to be fixed is in the form, and the question should not have to be typed again.
+ *
+ *   Neither write **refetches**. The list already holds the answer.
+ *
+ * Falsification: insert the typed row instead of the answered one and the dropped-id cases fail;
+ * send the add with no entity and the refusal case fails on the request it made; clear the form in
+ * the `catch` and the refused cases fail on the text they no longer hold.
+ */
+describe('OpenQuestionPanel asking a question', () => {
+  const ready = async (items = PAGE_1, props = {}) => {
+    getOpenQuestionPage.mockResolvedValueOnce({ items, nextAfter: null });
+    const wrapper = open(props);
+    await flushPromises();
+    getOpenQuestionPage.mockClear();
+    return wrapper;
+  };
+
+  it('posts the trimmed question with the ids picked, and lists the row that came back', async () => {
+    const wrapper = await ready();
+    // `POST` answers the document it created — `entry_ids` unpopulated, bare ids.
+    createOpenQuestion.mockResolvedValueOnce({
+      _id: 'q10', question: 'Who owns the shed?', status: 'open', entry_ids: ['e9'],
+    });
+
+    await addText(wrapper).setValue('  Who owns the shed?  ');
+    await pickEntity(wrapper.get('.oq-add-picker'), 'Coupling');
+    await addForm(wrapper).trigger('submit');
+    await flushPromises();
+
+    expect(createOpenQuestion).toHaveBeenCalledWith({
+      question: 'Who owns the shed?', entry_ids: ['e9'],
+    });
+    // Newest first, so it goes where the route would have it, and its entity is named from the
+    // list the layout holds — the answer's ids are bare.
+    expect(texts(wrapper)[0]).toBe('Who owns the shed?');
+    expect(chipsOf(rowAt(wrapper, 0))).toEqual(['Coupling Rod']);
+    expect(wrapper.findAll('.oq-row')).toHaveLength(3);
+    expect(getOpenQuestionPage).not.toHaveBeenCalled();
+
+    // The form is empty again, both halves of it.
+    expect(addText(wrapper).element.value).toBe('');
+    expect(chosenIn(wrapper.get('.oq-add-picker'))).toEqual([]);
+  });
+
+  it('lists what the server said was linked, not what was picked', async () => {
+    const wrapper = await ready();
+    // Two picked; the server kept one. An id outside the workspace is dropped rather than stored,
+    // and there is nothing in the refusal to say so — the answer is the only account there is.
+    createOpenQuestion.mockResolvedValueOnce({
+      _id: 'q10', question: 'Which of them owns the shed?', status: 'open', entry_ids: ['e1'],
+    });
+
+    await addText(wrapper).setValue('Which of them owns the shed?');
+    await pickEntity(wrapper.get('.oq-add-picker'), 'Boiler');
+    await pickEntity(wrapper.get('.oq-add-picker'), 'Coupling');
+    expect(chosenIn(wrapper.get('.oq-add-picker'))).toEqual(['Boiler Room', 'Coupling Rod']);
+
+    await addForm(wrapper).trigger('submit');
+    await flushPromises();
+
+    expect(createOpenQuestion.mock.calls[0][0].entry_ids).toEqual(['e1', 'e9']);
+    expect(chipsOf(rowAt(wrapper, 0))).toEqual(['Boiler Room']);
+  });
+
+  it('refuses a question attached to nothing, in the form, before any request', async () => {
+    const wrapper = await ready();
+
+    await addText(wrapper).setValue('Whose idea was the second engine?');
+    await addForm(wrapper).trigger('submit');
+    await flushPromises();
+
+    expect(createOpenQuestion).not.toHaveBeenCalled();
+    expect(wrapper.get('.oq-add .oq-form-error').text()).toMatch(/at least one entity/i);
+    // The typed question is still there, so naming an entity is all that is left to do.
+    expect(addText(wrapper).element.value).toBe('Whose idea was the second engine?');
+    expect(wrapper.findAll('.oq-row')).toHaveLength(2);
+  });
+
+  it('keeps the question and the entity picked when the write is refused, and says what the server said', async () => {
+    const wrapper = await ready();
+    createOpenQuestion.mockRejectedValueOnce(
+      Object.assign(new Error('NOT_WORKSPACE_EDITOR'), { status: 403 }),
+    );
+
+    await addText(wrapper).setValue('Who owns the shed?');
+    await pickEntity(wrapper.get('.oq-add-picker'), 'Coupling');
+    await addForm(wrapper).trigger('submit');
+    await flushPromises();
+
+    expect(wrapper.get('.oq-add .oq-form-error').text()).toContain('NOT_WORKSPACE_EDITOR');
+    expect(addText(wrapper).element.value).toBe('Who owns the shed?');
+    expect(chosenIn(wrapper.get('.oq-add-picker'))).toEqual(['Coupling Rod']);
+    // Nothing was listed, and the questions that were there are untouched.
+    expect(texts(wrapper)).toEqual(['Who stokes the boiler?', 'How fast does the train run?']);
+  });
+
+  it('tells the layout, so the entity under the overlay repaints', async () => {
+    const wrapper = await ready();
+    const created = { _id: 'q10', question: 'Who owns the shed?', status: 'open', entry_ids: ['e9'] };
+    createOpenQuestion.mockResolvedValueOnce(created);
+
+    await addText(wrapper).setValue('Who owns the shed?');
+    await pickEntity(wrapper.get('.oq-add-picker'), 'Coupling');
+    await addForm(wrapper).trigger('submit');
+    await flushPromises();
+
+    // Frame-shaped, because the layout's rule for a frame is the rule here: the server leaves this
+    // tab out of its own `question:*` frames, so nothing else would say the entity on screen has
+    // just gained a question.
+    expect(wrapper.emitted('written')).toEqual([[{ question: created, entry_ids: ['e9'] }]]);
+  });
+
+  it('keeps a question asked mid-walk on the list when the next page lands', async () => {
+    let releasePage2;
+    getOpenQuestionPage
+      .mockResolvedValueOnce({ items: PAGE_1, nextAfter: 'q2' })
+      .mockReturnValueOnce(new Promise((resolve) => { releasePage2 = resolve; }));
+    createOpenQuestion.mockResolvedValueOnce({
+      _id: 'q10', question: 'Who owns the shed?', status: 'open', entry_ids: ['e9'],
+    });
+
+    const wrapper = open();
+    await flushPromises();
+
+    await addText(wrapper).setValue('Who owns the shed?');
+    await pickEntity(wrapper.get('.oq-add-picker'), 'Coupling');
+    await addForm(wrapper).trigger('submit');
+    await flushPromises();
+    expect(texts(wrapper)[0]).toBe('Who owns the shed?');
+
+    // The page was fetched before the question existed, so it cannot carry it — and a walk that
+    // painted over it would leave an add that looks like it failed.
+    releasePage2({ items: PAGE_2, nextAfter: null });
+    await flushPromises();
+
+    expect(texts(wrapper)).toEqual([
+      'Who owns the shed?',
+      'Who stokes the boiler?',
+      'How fast does the train run?',
+      'Where does the northern line end?',
+    ]);
+  });
+
+  it('gives a viewer no form at all', async () => {
+    const wrapper = await ready(PAGE_1, { canWrite: false });
+
+    expect(wrapper.find('form.oq-add').exists()).toBe(false);
+    expect(wrapper.find('.entity-picker-input').exists()).toBe(false);
+  });
+});
+
+/**
+ * Moving a question already asked (KOL-173) — the other half of the same gap. `PUT` syncs the
+ * back-links on both ends, so this is the only way a question attached to the wrong entity, or to
+ * one of the two it is about, is ever corrected.
+ *
+ * Falsification: seed the picker from nothing and the first case fails on the entity it does not
+ * hold; apply `relinkSelection` instead of the answer and the dropped-id case fails; close the
+ * picker in the `catch` and the refused case fails.
+ */
+describe('OpenQuestionPanel relinking a question', () => {
+  const ready = async (items = PAGE_1, props = {}) => {
+    getOpenQuestionPage.mockResolvedValueOnce({ items, nextAfter: null });
+    const wrapper = open(props);
+    await flushPromises();
+    getOpenQuestionPage.mockClear();
+    return wrapper;
+  };
+
+  /** Opens the picker on a row, seeded with the entities that row names. */
+  const openPicker = async (wrapper, i) => {
+    await wrapper.findAll('button[title="Change entities"]')[i].trigger('click');
+    return wrapper.get('.oq-relink-picker');
+  };
+
+  it('replaces a question’s entities with the ones the server answered with', async () => {
+    const wrapper = await ready();
+    const moved = question('q1', 'Who stokes the boiler?', 'open', [
+      { _id: 'e9', title: 'Coupling Rod', category: 'Lore & Mechanics' },
+    ]);
+    setOpenQuestionEntries.mockResolvedValueOnce(moved);
+
+    const picker = await openPicker(wrapper, 0);
+    // Seeded with what it is linked to now, which is what makes this a *move* rather than a write
+    // over whatever the reader happens to name.
+    expect(chosenIn(picker)).toEqual(['Boiler Room']);
+
+    await picker.get('.entity-picker-drop').trigger('click');
+    await pickEntity(picker, 'Coupling');
+    await wrapper.get('form.oq-relink-form').trigger('submit');
+    await flushPromises();
+
+    expect(setOpenQuestionEntries).toHaveBeenCalledWith('q1', ['e9']);
+    expect(chipsOf(rowAt(wrapper, 0))).toEqual(['Coupling Rod']);
+    expect(wrapper.find('.oq-relink-form').exists()).toBe(false);
+    expect(getOpenQuestionPage).not.toHaveBeenCalled();
+    // Both ends are stale in the detail panel underneath: one lost it, the other gained it.
+    expect(wrapper.emitted('written')).toEqual([[{ question: moved, entry_ids: ['e9'] }]]);
+  });
+
+  it('adds a second entity to a question that belongs to two', async () => {
+    const wrapper = await ready();
+    setOpenQuestionEntries.mockResolvedValueOnce(question('q1', 'Who stokes the boiler?', 'open', [
+      { _id: 'e1', title: 'Boiler Room', category: 'Worlds' },
+      { _id: 'e9', title: 'Coupling Rod', category: 'Lore & Mechanics' },
+    ]));
+
+    const picker = await openPicker(wrapper, 0);
+    await pickEntity(picker, 'Coupling');
+    await wrapper.get('form.oq-relink-form').trigger('submit');
+    await flushPromises();
+
+    expect(setOpenQuestionEntries).toHaveBeenCalledWith('q1', ['e1', 'e9']);
+    expect(chipsOf(rowAt(wrapper, 0))).toEqual(['Boiler Room', 'Coupling Rod']);
+  });
+
+  it('refuses to unlink a question from everything, before any request', async () => {
+    const wrapper = await ready();
+
+    const picker = await openPicker(wrapper, 0);
+    await picker.get('.entity-picker-drop').trigger('click');
+    await wrapper.get('form.oq-relink-form').trigger('submit');
+    await flushPromises();
+
+    expect(setOpenQuestionEntries).not.toHaveBeenCalled();
+    expect(wrapper.get('.oq-relink-form .oq-form-error').text()).toMatch(/at least one entity/i);
+    expect(wrapper.find('.oq-relink-form').exists()).toBe(true);
+  });
+
+  it('keeps the picker open with what was chosen when the write is refused', async () => {
+    const wrapper = await ready();
+    setOpenQuestionEntries.mockRejectedValueOnce(
+      Object.assign(new Error('Cast to ObjectId failed'), { status: 400 }),
+    );
+
+    const picker = await openPicker(wrapper, 0);
+    await pickEntity(picker, 'Coupling');
+    await wrapper.get('form.oq-relink-form').trigger('submit');
+    await flushPromises();
+
+    expect(wrapper.get('.oq-relink-form .oq-form-error').text()).toContain('Cast to ObjectId failed');
+    expect(chosenIn(wrapper.get('.oq-relink-picker'))).toEqual(['Boiler Room', 'Coupling Rod']);
+    // The row keeps the links it has until a write lands, and the other row is untouched.
+    expect(chipsOf(rowAt(wrapper, 1))).toEqual(['Alder Street']);
+    expect(wrapper.emitted('written')).toBeUndefined();
+  });
+
+  it('closes a picker open on a row a frame has just taken off the list', async () => {
+    const wrapper = await ready();
+    await openPicker(wrapper, 0);
+
+    wrapper.vm.applyFrame('question:deleted', { questionId: 'q1', entry_ids: ['e1'] });
+    await wrapper.vm.$nextTick();
+
+    // There is nothing left to write those entities to.
+    expect(wrapper.find('.oq-relink-form').exists()).toBe(false);
+    expect(texts(wrapper)).toEqual(['How fast does the train run?']);
+  });
+
+  it('gives a viewer no way to move a question', async () => {
+    const wrapper = await ready(PAGE_1, { canWrite: false });
+
+    expect(wrapper.find('button[title="Change entities"]').exists()).toBe(false);
+    // The links are still readable, and still a way in to the entity.
+    expect(chipsOf(rowAt(wrapper, 0))).toEqual(['Boiler Room']);
   });
 });
