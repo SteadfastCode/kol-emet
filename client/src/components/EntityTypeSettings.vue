@@ -129,9 +129,12 @@ import { useEntityTypes } from '../composables/useEntityTypes.js';
  *   registry refuses in sentences a person has to read to recover: the in-use
  *   409 names the entities and relationship types still holding the type, the
  *   last-type 409 says a workspace keeps at least one, and the 413 names the
- *   count and the limit. Each of those lands beside the row it is about, and
- *   the row goes on showing its **stored** name — a refused rename must not
- *   leave the new name on screen, which would read as a change that landed.
+ *   count and the limit. The duplicate-name 409 is the one that did not name
+ *   anything — it says the name exists, and the body has carried the row that
+ *   holds it as `existing` all along, so a clash now reads as that row
+ *   (KOL-171). Each of those lands beside the row it is about, and the row goes
+ *   on showing its **stored** name — a refused rename must not leave the new
+ *   name on screen, which would read as a change that landed.
  *
  *   **The near-duplicate `warning` is a warning.** `POST /entity-types` creates
  *   the type *and* says a similar name exists, so showing that as an error
@@ -157,7 +160,8 @@ import { useEntityTypes } from '../composables/useEntityTypes.js';
  * to end.
  *   light   — every write sent from here and how it ended, naming the control
  *             that started it and, for a refusal, the status and the server's
- *             own sentence; and an order box holding nothing (or something
+ *             own sentence and the row a duplicate-name 409 named as holding
+ *             it; and an order box holding nothing (or something
  *             non-numeric), which sends no `order` at all (KOL-168) — the one
  *             slip here that leaves no trace in the ChangeLog to read back
  *   normal  — light, plus the patch a save actually sent (a save that posts
@@ -256,20 +260,48 @@ function startRemove(t) {
 }
 
 /**
- * What a refusal says. The 409s, the 413 and a 400 are the server's own
- * sentences and each names what the caller needs — "3 entities use
- * \"Characters\"", "a workspace keeps at least one entity type" — so they are
- * shown as written; a 403 is the write gate, and anything else is a fallback.
+ * The row a 409 says already holds the name, or null (KOL-171).
+ *
+ * The duplicate-name 409s on create and rename answer with that row as
+ * `existing` and `req()` puts the parsed body on the error it throws, so the
+ * taker is already in hand — the only question was whether anything said it.
+ * "Entity type already exists" told the user the name was taken and left them
+ * to find which row has it, which in a long vocabulary is a scroll and a
+ * case-insensitive guess: the clash is case-insensitive, so the row may be
+ * spelled differently from what was typed, and its stored spelling is exactly
+ * what `existing` carries.
+ *
+ * The other refusals here carry no `existing` and need none — the in-use 409
+ * names the counts, the last-type 409 and the 413 name the type — and nor does
+ * the duplicate-key 409 the create falls back to, or an older server: all of
+ * them are null here and keep the server's own sentence rather than rendering
+ * an `undefined`.
+ */
+function clashRow(err) {
+  const existing = err.status === 409 ? err.body?.existing : null;
+  return typeof existing?.name === 'string' && existing.name.trim() ? existing : null;
+}
+
+/**
+ * What a refusal says. A duplicate-name 409 names the row that already holds
+ * the name, from the body the server sent. The other 409s, the 413 and a 400
+ * are the server's own sentences and each names what the caller needs — "3
+ * entities use \"Characters\"", "a workspace keeps at least one entity type" —
+ * so they are shown as written; a 403 is the write gate, and anything else is a
+ * fallback.
  */
 function messageFor(err, verb) {
   if (err.status === 401) return SESSION_EXPIRED;
   if (err.status === 403) return 'You do not have permission to change this workspace\'s entity types.';
+  const clash = clashRow(err);
+  if (clash) return `"${clash.name.trim()}" already holds that name.`;
   if ([400, 404, 409, 413].includes(err.status)) return err.message;
   return `Could not ${verb} the entity type. Please try again.`;
 }
 
 function failed(id, err, verb, source) {
-  log('light', `${verb} failed: ${err.status ?? 'no status'} ${err.message} (source: ${source})`);
+  const clash = clashRow(err);
+  log('light', `${verb} failed: ${err.status ?? 'no status'} ${err.message}${clash ? `, held by "${clash.name}"` : ''} (source: ${source})`);
   rowError.value = { id, message: messageFor(err, verb) };
 }
 
@@ -386,7 +418,8 @@ async function add() {
     if (similar) warning.value = { id: row._id, message: similar };
     log('light', `added "${row.name ?? name}"${similar ? ` with a warning: ${similar}` : ''} (source: Settings → Entity types → Add)`);
   } catch (err) {
-    log('light', `adding "${name}" failed: ${err.status ?? 'no status'} ${err.message} (source: Settings → Entity types → Add)`);
+    const clash = clashRow(err);
+    log('light', `adding "${name}" failed: ${err.status ?? 'no status'} ${err.message}${clash ? `, held by "${clash.name}"` : ''} (source: Settings → Entity types → Add)`);
     addError.value = messageFor(err, 'add');
   } finally {
     busy.value = null;

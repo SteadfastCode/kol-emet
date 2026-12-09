@@ -21,9 +21,13 @@
  *   claim about the workspace, and must not be made about a request that failed; the error keeps a
  *   Retry, for a viewer as much as for an editor.
  *
- *   **Every refusal is shown beside the row it is about** (KOL-150's rule), in the server's own
- *   words, and the row goes on showing its stored name and scope — a screen showing the new name
- *   beside an error reads as a change that landed. The editor stays open with what was typed
+ *   **Every refusal is shown beside the row it is about** (KOL-150's rule), and a clash names the
+ *   row that holds the name — with its scope, because the clash is deliberately across scopes, so
+ *   the taker is as often as not in the half of the list the user is not looking at. "Relationship
+ *   type already exists" said the name was taken and left them to find the taker, while the 409 had
+ *   carried that row as `existing` all along (KOL-171). Every other refusal is the server's own
+ *   words. The row goes on showing its stored name and scope — a screen showing the new name beside
+ *   an error reads as a change that landed — and the editor stays open with what was typed
  *   (KOL-156).
  *
  *   **The near-duplicate `warning` is a warning.** `POST` creates the type *and* says a similar
@@ -38,7 +42,9 @@
  * Falsification: drop `scope` from the add body and the group-label case fails; show a failed load
  * as an empty list and that case loses its Retry; close the editor on a refusal and the refused
  * rename loses its input; render the `warning` in `.rtype-error` and that case fails; drop the
- * `canWrite` gate and the viewer case fails.
+ * `canWrite` gate and the viewer case fails; render `err.message` alone for a 409 and both clash
+ * cases fail, while reading `existing` without a guard turns the 409 that carries none into a
+ * sentence about `undefined`, which the fallback case catches.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
@@ -160,7 +166,7 @@ describe('RelationshipTypeSettings', () => {
     expect(wrapper.find('.rtype-error').exists()).toBe(false);
   });
 
-  it('a name another scope already holds is 409 and says so without adding a row', async () => {
+  it('a name another scope already holds is 409 naming that row, without adding one', async () => {
     routes['POST /relationship-types'] = () => [409, { error: 'Relationship type already exists', existing: WIFE }];
     const wrapper = await open();
 
@@ -169,8 +175,13 @@ describe('RelationshipTypeSettings', () => {
     await wrapper.get('.rtype-add').trigger('submit');
     await flushPromises();
 
-    expect(wrapper.get('.rtype-error').text()).toBe('Relationship type already exists');
+    // The 409 carried the taker as `existing` all along (KOL-171), and it is the half of the list
+    // this user is not looking at: a group label was asked for and a member role holds the name.
+    // Its *stored* spelling, too — "wife" was typed, and the check is case-insensitive.
+    expect(wrapper.get('.rtype-error').text()).toBe('"Wife", a member role, already holds that name.');
     expect(names(wrapper)).toEqual(['Marriage', 'Crew of', 'Wife']);
+    // Nothing was created, so the form keeps what was typed to be fixed (KOL-156).
+    expect(wrapper.get('.rtype-add input').element.value).toBe('wife');
   });
 
   it('renames through PUT /relationship-types/:id with only the field that changed', async () => {
@@ -217,7 +228,7 @@ describe('RelationshipTypeSettings', () => {
     expect(calls.length).toBe(before);
   });
 
-  it('a refused rename leaves the stored name and scope on the row, with the server\'s sentence beside it', async () => {
+  it('a refused rename names the row holding the name, and its scope', async () => {
     routes['PUT /relationship-types/r2'] = () => [409, { error: 'Relationship type already exists', existing: MARRIAGE }];
     const wrapper = await open();
 
@@ -228,11 +239,52 @@ describe('RelationshipTypeSettings', () => {
 
     const row = itemFor(wrapper, 'Wife');
     expect(row.get('.rtype-scope').text()).toBe('Member role');
-    expect(row.get('.rtype-error').text()).toBe('Relationship type already exists');
+    // "Relationship type already exists" is a dead end on a screen whose two vocabularies are
+    // listed apart: the sentence names the taker and which of the two it is in (KOL-171).
+    expect(row.get('.rtype-error').text()).toBe('"Marriage", a group label, already holds that name.');
     // The editor stays open with what was typed (KOL-156), and the list is untouched.
     expect(row.get('.rtype-edit input').element.value).toBe('Marriage');
     expect(names(wrapper)).not.toContain('Marriage: Wife');
     expect(wrapper.findAll('.rtype-item')).toHaveLength(3);
+  });
+
+  it('a 409 that carries no row falls back to the sentence the server sent', async () => {
+    // An older server, or a body that failed to parse. Better the sentence that arrived than one
+    // built around an `existing` that is not there, which would name `undefined` as the taker.
+    routes['PUT /relationship-types/r2'] = () => [409, { error: 'Relationship type already exists' }];
+    const wrapper = await open();
+
+    await button(wrapper, 'Rename', itemFor(wrapper, 'Wife')).trigger('click');
+    await itemFor(wrapper, 'Wife').get('.rtype-edit input').setValue('Marriage');
+    await itemFor(wrapper, 'Wife').get('.rtype-edit').trigger('submit');
+    await flushPromises();
+
+    const row = itemFor(wrapper, 'Wife');
+    expect(row.get('.rtype-error').text()).toBe('Relationship type already exists');
+    expect(row.get('.rtype-edit input').element.value).toBe('Marriage');
+  });
+
+  it('leaves every refusal that is not a name clash in the server\'s own words', async () => {
+    // Only the 409 is rewritten (KOL-171). Each of these already names what the caller needs, and
+    // a screen that paraphrased them would lose the scopes, the id and the count they carry. The
+    // 413 slot is in `messageFor`'s table though no refusal here gives one today.
+    const refusals = [
+      [400, 'scope must be one of: group, member'],
+      [404, 'Not found'],
+      [413, '"Wife" is the member role of too many relationships'],
+    ];
+
+    for (const [status, error] of refusals) {
+      routes['PUT /relationship-types/r2'] = () => [status, { error }];
+      const wrapper = await open();
+
+      await button(wrapper, 'Rename', itemFor(wrapper, 'Wife')).trigger('click');
+      await itemFor(wrapper, 'Wife').get('.rtype-edit input').setValue('Spouse');
+      await itemFor(wrapper, 'Wife').get('.rtype-edit').trigger('submit');
+      await flushPromises();
+
+      expect(itemFor(wrapper, 'Wife').get('.rtype-error').text()).toBe(error);
+    }
   });
 
   it('a refused write names the write gate when the role is the reason', async () => {

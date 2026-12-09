@@ -138,12 +138,16 @@ import {
  *   types" is a claim about the workspace and must not be made about a request
  *   that failed.
  *
- *   **Every refusal is shown where it happened** (KOL-150's rule), in the
- *   server's own words. The exact-name 409 is across scopes — one workspace
- *   cannot hold "Owner" as both a group label and a member role — so its
- *   sentence is the only thing that explains a refused rename, and it lands
- *   beside the row, which goes on showing its **stored** name and scope. A
- *   refused write keeps its editor open with what was typed (KOL-156). The
+ *   **Every refusal is shown where it happened** (KOL-150's rule), and a clash
+ *   names the row it clashed with. The exact-name 409 is across scopes — one
+ *   workspace cannot hold "Owner" as both a group label and a member role — so
+ *   the row holding the name is as often as not in the half of the list the user
+ *   is not looking at: the server's sentence alone said the name was taken and
+ *   left them to find the taker, while the body had carried it as `existing` all
+ *   along (KOL-171). So a 409 reads as that row and its scope, and it lands
+ *   beside the row that was refused, which goes on showing its **stored** name
+ *   and scope. Every other refusal is still the server's own words. A refused
+ *   write keeps its editor open with what was typed (KOL-156). The
  *   server only learned to run that check on a *rename* in KOL-165: until then
  *   `PUT /relationship-types/:id` had no exact-name check at all and this path
  *   was unreachable, so Rename could quietly put a second "owned by" in a
@@ -166,8 +170,8 @@ import {
  * off | light | normal | verbose (default light) — the same key the suggestion
  * lists and the server route read, so one setting narrates a write end to end.
  *   light   — every write sent from here and how it ended, naming the control
- *             that started it and, for a refusal, the status and the server's
- *             own sentence
+ *             that started it and, for a refusal, the status, the server's own
+ *             sentence and the row a 409 named as holding the name
  *   normal  — light, plus the load and the patch a save actually sent (a save
  *             that posts nothing because nothing changed is the quiet failure)
  *   verbose — normal, plus each row the list was built from, with its scope
@@ -253,13 +257,49 @@ function startRemove(t) {
 }
 
 /**
- * What a refusal says. The 409 names the type that already holds the name and
- * the 400 names the scopes that are allowed, so both are shown as written; a
- * 403 is the write gate, and anything else is a fallback.
+ * A scope mid-sentence. `SCOPE_LABELS` is the badge — "Member role" — and this
+ * is the same fact where a refusal has to say it in prose.
+ */
+const SCOPE_PROSE = { group: 'a group label', member: 'a member role' };
+
+/**
+ * The row a 409 says already holds the name, or null (KOL-171).
+ *
+ * Both of this route's 409s answer with that row as `existing` and `req()` puts
+ * the parsed body on the error it throws, so the taker is already in hand — the
+ * only question was whether anything said it. It has to: this clash is
+ * deliberately **across scopes**, so the row holding the name is as often as not
+ * in the half of the list the user is not looking at, and "Relationship type
+ * already exists" told them the name was taken and left them to find the taker.
+ *
+ * A 409 with no `existing` — an older server, a body that failed to parse — is
+ * null here, and the server's own sentence stands rather than a rendered
+ * `undefined`.
+ */
+function clashRow(err) {
+  const existing = err.status === 409 ? err.body?.existing : null;
+  return typeof existing?.name === 'string' && existing.name.trim() ? existing : null;
+}
+
+/** The clashing row for a light-tier log line, or '' when the 409 carried none. */
+function clashNote(err) {
+  const clash = clashRow(err);
+  return clash ? `, held by "${clash.name}" (${clash.scope ?? 'member'})` : '';
+}
+
+/**
+ * What a refusal says. A 409 names the row that already holds the name and the
+ * scope it is offered in, both from the body the server sent; the 400 names the
+ * scopes that are allowed and is shown as written; a 403 is the write gate, and
+ * anything else is a fallback.
  */
 function messageFor(err, verb) {
   if (err.status === 401) return SESSION_EXPIRED;
   if (err.status === 403) return 'You do not have permission to change this workspace\'s relationship types.';
+  const clash = clashRow(err);
+  if (clash) {
+    return `"${clash.name.trim()}", ${SCOPE_PROSE[clash.scope] ?? SCOPE_PROSE.member}, already holds that name.`;
+  }
   if ([400, 404, 409, 413].includes(err.status)) return err.message;
   return `Could not ${verb} the relationship type. Please try again.`;
 }
@@ -299,7 +339,7 @@ async function save(t) {
   } catch (err) {
     // The form stays open with what was typed (KOL-156), and the badge beside it
     // still reads the stored name and scope: nothing changed, and the screen says so.
-    log('light', `saving "${t.name}" failed: ${err.status ?? 'no status'} ${err.message} (source: Settings → Relationship types → Save)`);
+    log('light', `saving "${t.name}" failed: ${err.status ?? 'no status'} ${err.message}${clashNote(err)} (source: Settings → Relationship types → Save)`);
     rowError.value = { id: t._id, message: messageFor(err, 'save') };
   } finally {
     busy.value = null;
@@ -344,7 +384,7 @@ async function add() {
     if (similar) warning.value = { id: row._id, message: similar };
     log('light', `added "${row.name ?? name}" scope ${row.scope ?? newScope.value}${similar ? ` with a warning: ${similar}` : ''} (source: Settings → Relationship types → Add)`);
   } catch (err) {
-    log('light', `adding "${name}" failed: ${err.status ?? 'no status'} ${err.message} (source: Settings → Relationship types → Add)`);
+    log('light', `adding "${name}" failed: ${err.status ?? 'no status'} ${err.message}${clashNote(err)} (source: Settings → Relationship types → Add)`);
     addError.value = messageFor(err, 'add');
   } finally {
     busy.value = null;
