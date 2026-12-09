@@ -66,7 +66,7 @@ registration, or removes a feature.
 
 
 
-- [ ] **(KOL-172) The drafts list stops at 50 with no cursor, and a truncated list looks complete**
+- [x] **(KOL-172) The drafts list stops at 50 with no cursor, and a truncated list looks complete**
   KOL-160's own out-of-scope note: "paging (the route caps at 50 and says so)". `GET /drafts` sorts
   newest-first and `.limit(50)` (`server/src/routes/drafts.js:102-113`), `listDrafts` sends no query string
   at all (`client/src/api/drafts.js:24`), and `DraftList.vue` renders whatever arrives (`:95`). A workspace
