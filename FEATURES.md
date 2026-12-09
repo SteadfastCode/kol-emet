@@ -65,34 +65,6 @@ registration, or removes a feature.
   for `diff-policy`).
 
 
-- [x] **(KOL-177) The timeline fold strands the block edit lock, and every pencil on the entity dies with it**
-  Found by the grader of KOL-166 (low, `client/src/components/BlockList.vue:247`). The watcher that releases a
-  lock whose block has left the list guards on `sorted` — every block of the entity (`:247-251`) — while the
-  list that actually renders the lock's listeners is `nonTimelineBlocks` (`:22`, `:216-220`). When a second
-  `timeline_event` arrives, `timelineEvents.length >= 2` moves every timeline event out of the main list into
-  the collapsed `TimelineView` (`:3-19`). So: an entity with exactly one timeline event, its inline editor open
-  (arming the lock, KOL-166), and a live-sync refetch of the open entity picking up another actor's new timeline
-  event — the holder unmounts, so it can emit nothing, while `sorted.some(b => b._id === held)` still finds it
-  and the watcher returns early. Every pencil is dead, there is no per-block ✕ and no "+ Add block", with no way
-  out but navigating away: the exact stuck-lock symptom the watcher exists to prevent. The fold has a second
-  half of the same bug: the `TimelineEventBlock`s it renders in its expanded sub-mode take `blockEditable` but
-  **no** `edit-start` / `edit-end` bindings (`:12-18`), so an editor opened in there arms nothing and a text
-  block elsewhere can hold a second draft of the same entity — which is KOL-166's bug surviving in the one
-  place KOL-166 left out of scope as "a separate switch over the same list".
-  Build: the watcher guards the list that holds the listeners, not every block, so a holder swallowed by the
-  fold is released — with its own sentence in the existing light-tier release line (`:190`), naming the fold
-  rather than reusing "no longer in this list", because the two causes want different answers from a reader.
-  Then bind `edit-start` / `edit-end` on the fold's expanded editors the way the four in the main list are
-  bound, so the timeline sub-mode arms the same one-at-a-time rule instead of being the hole in it.
-  Files: `client/src/components/BlockList.vue`, `client/src/components/BlockList.test.js`.
-  Verify: `cd client && yarn test --run` with cases for: one timeline event holding the lock and a second
-  arriving in `blocks` — the lock released, every pencil, the ✕ and "+ Add block" back, and the light line
-  naming the fold; a text block holding the lock while a second timeline event arrives — the lock untouched; a
-  block removed from the list, and the panel moving to another entity, both still released as today; an editor
-  opened inside the expanded timeline locking the rest of the list; and that lock released on cancel and on a
-  landed save. `cd client && yarn build`.
-  Out of scope: whether the fold should collapse at two events at all, and `TimelineView`'s own layout; the
-  drag-to-reorder question, which is its own item; and any change to what a save sends.
 
 ## Proposed
 
@@ -226,6 +198,34 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-177) The timeline fold strands the block edit lock, and every pencil on the entity dies with it** (routine 2026-12-09, 9db1639)
+  Found by the grader of KOL-166 (low, `client/src/components/BlockList.vue:247`). The watcher that releases a
+  lock whose block has left the list guards on `sorted` — every block of the entity (`:247-251`) — while the
+  list that actually renders the lock's listeners is `nonTimelineBlocks` (`:22`, `:216-220`). When a second
+  `timeline_event` arrives, `timelineEvents.length >= 2` moves every timeline event out of the main list into
+  the collapsed `TimelineView` (`:3-19`). So: an entity with exactly one timeline event, its inline editor open
+  (arming the lock, KOL-166), and a live-sync refetch of the open entity picking up another actor's new timeline
+  event — the holder unmounts, so it can emit nothing, while `sorted.some(b => b._id === held)` still finds it
+  and the watcher returns early. Every pencil is dead, there is no per-block ✕ and no "+ Add block", with no way
+  out but navigating away: the exact stuck-lock symptom the watcher exists to prevent. The fold has a second
+  half of the same bug: the `TimelineEventBlock`s it renders in its expanded sub-mode take `blockEditable` but
+  **no** `edit-start` / `edit-end` bindings (`:12-18`), so an editor opened in there arms nothing and a text
+  block elsewhere can hold a second draft of the same entity — which is KOL-166's bug surviving in the one
+  place KOL-166 left out of scope as "a separate switch over the same list".
+  Build: the watcher guards the list that holds the listeners, not every block, so a holder swallowed by the
+  fold is released — with its own sentence in the existing light-tier release line (`:190`), naming the fold
+  rather than reusing "no longer in this list", because the two causes want different answers from a reader.
+  Then bind `edit-start` / `edit-end` on the fold's expanded editors the way the four in the main list are
+  bound, so the timeline sub-mode arms the same one-at-a-time rule instead of being the hole in it.
+  Files: `client/src/components/BlockList.vue`, `client/src/components/BlockList.test.js`.
+  Verify: `cd client && yarn test --run` with cases for: one timeline event holding the lock and a second
+  arriving in `blocks` — the lock released, every pencil, the ✕ and "+ Add block" back, and the light line
+  naming the fold; a text block holding the lock while a second timeline event arrives — the lock untouched; a
+  block removed from the list, and the panel moving to another entity, both still released as today; an editor
+  opened inside the expanded timeline locking the rest of the list; and that lock released on cancel and on a
+  landed save. `cd client && yarn build`.
+  Out of scope: whether the fold should collapse at two events at all, and `TimelineView`'s own layout; the
+  drag-to-reorder question, which is its own item; and any change to what a save sends.
 - [x] **(KOL-176) A text block's markdown reaches `v-html` unsanitized: one note runs script in every reader's browser** (routine 2026-12-09, 3a3931e)
   `TextBlock.vue:12` renders stored content with `v-html="renderedMarkdown"`, and `renderedMarkdown` is
   `marked.parse(processWikiLinks(...))` with nothing between the two and the DOM (`:81-84`). There is no
