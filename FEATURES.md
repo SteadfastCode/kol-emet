@@ -64,44 +64,6 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [x] **(KOL-176) A text block's markdown reaches `v-html` unsanitized: one note runs script in every reader's browser**
-  `TextBlock.vue:12` renders stored content with `v-html="renderedMarkdown"`, and `renderedMarkdown` is
-  `marked.parse(processWikiLinks(...))` with nothing between the two and the DOM (`:81-84`). There is no
-  sanitizer anywhere in the client — `grep -rn 'sanitiz\|DOMPurify' client/src` finds nothing, and
-  `client/package.json:17` carries `marked ^18`, which has had no `sanitize` option since v5 — so raw HTML in a
-  block passes straight through: `marked.parse("<img src=x onerror=alert(1)>")` returns it verbatim, verified in
-  this tree. Three writers put text that is not the reader's own into a text block. A **collaborating editor**:
-  invites shipped with KOL-124, so a workspace holds an owner, editors and viewers, and auth is a session cookie
-  — a block written by an editor executes with the owner's session when the owner reads the entity. The
-  **generator**: `draftNormalizer.js:326` turns the model's `body` into `{ type: 'text', data: { markdown } }`
-  from a document the user pasted or uploaded, so a hostile source file reaches the same `v-html`. And
-  `POST /import`, which takes a graph file whole. The chat panel is the second surface: `ChatPanel.vue:105` and
-  `:113` hand `renderMarkdown` (`:160`) straight to `v-html` for both the settled and the streaming message, so
-  model output — which echoes workspace content — renders as HTML too. `processWikiLinks` (`TextBlock.vue:73-79`)
-  adds a second hole of its own: it interpolates the raw `[[…]]` title into `class` and `data-wiki-title`, and
-  `[^\]]+` admits a double quote, so `[[a" onmouseover="…]]` closes the attribute and opens its own.
-  Build: one shared `client/src/lib/markdown.js` exporting the render both surfaces call — parse, then sanitize
-  against an allowlist — with `dompurify` as the dependency rather than a hand-rolled pass over `innerHTML`.
-  Keep what the wiki renders today: headings, lists, tables, fenced code, links, emphasis, blockquotes, `img`,
-  and the `class` / `data-wiki-id` / `data-wiki-title` attributes `handleClick` reads (`:86-92`). Drop `script`,
-  `style`, `iframe`, `object`, `embed`, `form`, every `on*` handler and `javascript:` / `data:` URLs. Build the
-  wiki-link span with escaped attribute values instead of interpolation. Storage is untouched — markdown is
-  kept verbatim and sanitized at render, so there is no migration and nothing a user wrote is lost. A render
-  that dropped nodes logs at `light` on the existing `INLINE_EDIT_LOG_LEVEL` naming the block and what was
-  stripped: content silently vanishing from a note is the one failure a sanitizer introduces.
-  Files: new `client/src/lib/markdown.js`, `client/src/components/blocks/TextBlock.vue`,
-  `client/src/components/ChatPanel.vue`, `client/package.json`, `client/yarn.lock`, new
-  `client/src/lib/markdown.test.js`, `client/src/components/blocks/TextBlock.test.js`, the Decision Log.
-  Verify: `cd client && yarn test --run` with cases for: a `<script>` block and an `onerror` attribute gone from
-  a rendered text block while the prose around them survives; a `javascript:` link rendered inert; headings,
-  lists, tables, fenced code and an `img` still rendered; a wiki link still carrying `data-wiki-id` and still
-  opening its entity through `followLink`; a `[[title]]` holding a quote and an angle bracket rendered as text
-  and not as markup; ChatPanel's assistant message sanitized on both the streaming and the settled path; and the
-  light-tier line naming a stripped node. `cd client && yarn build`.
-  Out of scope: rejecting HTML on write — storage keeps the source, and a write-time filter would both mangle
-  legitimate markdown and leave every existing row unprotected; a Content-Security-Policy header, which lives in
-  the Netlify dashboard and not in this repo; the gallery block's URL validation, already parsed on write
-  (KOL-142); and `oauth.js` / `bridge.js`'s server-rendered pages, which escape already.
 
 - [ ] **(KOL-177) The timeline fold strands the block edit lock, and every pencil on the entity dies with it**
   Found by the grader of KOL-166 (low, `client/src/components/BlockList.vue:247`). The watcher that releases a
@@ -264,6 +226,44 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-176) A text block's markdown reaches `v-html` unsanitized: one note runs script in every reader's browser** (routine 2026-12-09, 3a3931e)
+  `TextBlock.vue:12` renders stored content with `v-html="renderedMarkdown"`, and `renderedMarkdown` is
+  `marked.parse(processWikiLinks(...))` with nothing between the two and the DOM (`:81-84`). There is no
+  sanitizer anywhere in the client — `grep -rn 'sanitiz\|DOMPurify' client/src` finds nothing, and
+  `client/package.json:17` carries `marked ^18`, which has had no `sanitize` option since v5 — so raw HTML in a
+  block passes straight through: `marked.parse("<img src=x onerror=alert(1)>")` returns it verbatim, verified in
+  this tree. Three writers put text that is not the reader's own into a text block. A **collaborating editor**:
+  invites shipped with KOL-124, so a workspace holds an owner, editors and viewers, and auth is a session cookie
+  — a block written by an editor executes with the owner's session when the owner reads the entity. The
+  **generator**: `draftNormalizer.js:326` turns the model's `body` into `{ type: 'text', data: { markdown } }`
+  from a document the user pasted or uploaded, so a hostile source file reaches the same `v-html`. And
+  `POST /import`, which takes a graph file whole. The chat panel is the second surface: `ChatPanel.vue:105` and
+  `:113` hand `renderMarkdown` (`:160`) straight to `v-html` for both the settled and the streaming message, so
+  model output — which echoes workspace content — renders as HTML too. `processWikiLinks` (`TextBlock.vue:73-79`)
+  adds a second hole of its own: it interpolates the raw `[[…]]` title into `class` and `data-wiki-title`, and
+  `[^\]]+` admits a double quote, so `[[a" onmouseover="…]]` closes the attribute and opens its own.
+  Build: one shared `client/src/lib/markdown.js` exporting the render both surfaces call — parse, then sanitize
+  against an allowlist — with `dompurify` as the dependency rather than a hand-rolled pass over `innerHTML`.
+  Keep what the wiki renders today: headings, lists, tables, fenced code, links, emphasis, blockquotes, `img`,
+  and the `class` / `data-wiki-id` / `data-wiki-title` attributes `handleClick` reads (`:86-92`). Drop `script`,
+  `style`, `iframe`, `object`, `embed`, `form`, every `on*` handler and `javascript:` / `data:` URLs. Build the
+  wiki-link span with escaped attribute values instead of interpolation. Storage is untouched — markdown is
+  kept verbatim and sanitized at render, so there is no migration and nothing a user wrote is lost. A render
+  that dropped nodes logs at `light` on the existing `INLINE_EDIT_LOG_LEVEL` naming the block and what was
+  stripped: content silently vanishing from a note is the one failure a sanitizer introduces.
+  Files: new `client/src/lib/markdown.js`, `client/src/components/blocks/TextBlock.vue`,
+  `client/src/components/ChatPanel.vue`, `client/package.json`, `client/yarn.lock`, new
+  `client/src/lib/markdown.test.js`, `client/src/components/blocks/TextBlock.test.js`, the Decision Log.
+  Verify: `cd client && yarn test --run` with cases for: a `<script>` block and an `onerror` attribute gone from
+  a rendered text block while the prose around them survives; a `javascript:` link rendered inert; headings,
+  lists, tables, fenced code and an `img` still rendered; a wiki link still carrying `data-wiki-id` and still
+  opening its entity through `followLink`; a `[[title]]` holding a quote and an angle bracket rendered as text
+  and not as markup; ChatPanel's assistant message sanitized on both the streaming and the settled path; and the
+  light-tier line naming a stripped node. `cd client && yarn build`.
+  Out of scope: rejecting HTML on write — storage keeps the source, and a write-time filter would both mangle
+  legitimate markdown and leave every existing row unprotected; a Content-Security-Policy header, which lives in
+  the Netlify dashboard and not in this repo; the gallery block's URL validation, already parsed on write
+  (KOL-142); and `oauth.js` / `bridge.js`'s server-rendered pages, which escape already.
 - [x] **(KOL-173) A question can only be born inside an entity: the workspace panel reads every question and creates none** (routine 2026-12-09, ec39f19)
   `docs/wishlist.md` keeps it open in as many words — "**Creating a question from it is still open** — every
   question is attached to an entity, so that needs an entity picker" — and `OpenQuestionPanel.vue:146-151`
