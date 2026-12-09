@@ -275,3 +275,215 @@ describe('BlockList one-at-a-time rule', () => {
     });
   });
 });
+
+/**
+ * The timeline fold and the edit lock (KOL-177).
+ *
+ * From two timeline events on, the fold moves every timeline event out of the
+ * main list and into `TimelineView` (`timelineEvents.length >= 2`), which has
+ * no inline editor. Both halves of the lock had been written against the wrong
+ * list:
+ *
+ *   - the watcher that releases a stranded lock guarded on every block of the
+ *     entity, while the listeners that could release it are bound on the main
+ *     list. An entity with exactly one timeline event, that event's editor open,
+ *     and another actor's second event arriving through live sync: the holder
+ *     unmounts into the collapsed timeline so it emits nothing, the watcher
+ *     still finds it among the entity's blocks and returns early, and the whole
+ *     entity goes read-only — every pencil dead, no per-block ✕, no "+ Add
+ *     block" — with no way out but navigating away.
+ *   - the editors the fold renders in its expanded sub-mode took `canEdit` but
+ *     no `edit-start`/`edit-end`, so an editor opened in there armed nothing and
+ *     a text block elsewhere could hold a second draft of the same entity.
+ *
+ * Falsification: guard the watcher on `sorted` again and the first case here
+ * fails with the lock still held; drop the sub-mode's `edit-start` and the
+ * sub-mode cases fail with the rest of the list still editable.
+ */
+describe('BlockList timeline fold', () => {
+  /** One timeline event, so the fold is not rendered yet and that event is an
+   *  ordinary block in the main list with a pencil of its own. */
+  const blocks = () => [
+    { _id: 'b1', type: 'text', order: 0, data: { markdown: 'The stored paragraph.' } },
+    { _id: 'b2', type: 'attribute', order: 1, data: { label: 'Gauge', value: '1435 mm' } },
+    { _id: 'b4', type: 'timeline_event', order: 2, data: { date: 'Year 42', sortKey: 42, era: 'Steam', description: 'The first run.', linkedEntryId: null } },
+  ];
+
+  /** Another actor's new event, as a live-sync refetch of the open entity
+   *  delivers it — the second one, so it springs the fold. */
+  const secondEvent = () => ({ _id: 'b7', type: 'timeline_event', order: 3, data: { date: 'Year 51', sortKey: 51, era: 'Steam', description: 'Added in another session.', linkedEntryId: null } });
+
+  const mountReal = (blockList = blocks(), onSaveBlock = vi.fn(async () => true)) =>
+    mount(BlockList, { props: { blocks: blockList, canEdit: true, onSaveBlock } });
+
+  /**
+   * The pencils on blocks — the collapsed timeline's own pencil excluded,
+   * because that one is the fold's expand toggle rather than a block editor.
+   * It stays live while another block holds the lock, and may: the sub-mode it
+   * opens reads `blockEditable`, so it cannot produce a second draft.
+   */
+  const blockPencils = (w) => w.findAll('.block-wrap:not(.timeline-wrap) .block-toolbar .icon-btn');
+  const allPencils = (w) => w.findAll('.block-toolbar .icon-btn');
+  const deleteButtons = (w) => w.findAll('.block-delete-btn');
+  const addTrigger = (w) => w.find('.add-block-trigger');
+  const dimmed = (w) => w.findAll('.block-wrap.other-editing');
+  const openEditors = (w) => w.findAll('.block-edit');
+  const releasedLines = (said) =>
+    said.mock.calls.map(([line]) => line).filter((l) => l.includes('released the edit lock'));
+
+  beforeEach(() => {
+    localStorage.setItem('INLINE_EDIT_LOG_LEVEL', 'off');
+  });
+
+  it('releases the lock when the fold swallows the block holding it', async () => {
+    const wrapper = mountReal();
+    await blockPencils(wrapper)[2].trigger('click');
+    expect(openEditors(wrapper)).toHaveLength(1);
+    expect(addTrigger(wrapper).exists()).toBe(false);
+
+    await wrapper.setProps({ blocks: [...blocks(), secondEvent()] });
+
+    // Two events now, so every timeline event — including the holder — moved
+    // into the collapsed timeline, unmounting without emitting `edit-end`.
+    expect(wrapper.find('.timeline-wrap').exists()).toBe(true);
+    expect(openEditors(wrapper)).toHaveLength(0);
+    // Every pencil the folded list renders: text, attribute, and the fold's.
+    expect(allPencils(wrapper)).toHaveLength(3);
+    expect(blockPencils(wrapper)).toHaveLength(2);
+    expect(deleteButtons(wrapper)).toHaveLength(2);
+    expect(addTrigger(wrapper).exists()).toBe(true);
+    expect(dimmed(wrapper)).toHaveLength(0);
+
+    // And the lock is free, not merely invisible: another block can open.
+    await blockPencils(wrapper)[0].trigger('click');
+    expect(openEditors(wrapper)).toHaveLength(1);
+  });
+
+  it('names the fold in the light-tier release line rather than the block leaving the list', async () => {
+    localStorage.setItem('INLINE_EDIT_LOG_LEVEL', 'light');
+    const said = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const wrapper = mountReal();
+
+    await blockPencils(wrapper)[2].trigger('click');
+    await wrapper.setProps({ blocks: [...blocks(), secondEvent()] });
+
+    expect(releasedLines(said)).toHaveLength(1);
+    expect(releasedLines(said)[0]).toContain('timeline_event block b4');
+    expect(releasedLines(said)[0]).toContain('source: the timeline fold');
+    // The two causes want different answers from a reader: nothing left the
+    // entity here, so the older sentence would send one looking for a delete.
+    expect(releasedLines(said)[0]).not.toContain('no longer in this list');
+    said.mockRestore();
+  });
+
+  it('leaves the lock alone when the arriving event does not fold the holder away', async () => {
+    const wrapper = mountReal();
+    await blockPencils(wrapper)[0].trigger('click');
+    await wrapper.get('textarea').setValue('Half a thought, not yet retypeable.');
+
+    await wrapper.setProps({ blocks: [...blocks(), secondEvent()] });
+
+    // The text block is still in the main list, still holding its draft:
+    // handing the other blocks back now would let a second draft of the same
+    // entity overwrite it.
+    expect(openEditors(wrapper)).toHaveLength(1);
+    expect(wrapper.get('textarea').element.value).toBe('Half a thought, not yet retypeable.');
+    expect(blockPencils(wrapper)).toHaveLength(0);
+    expect(deleteButtons(wrapper)).toHaveLength(0);
+    expect(addTrigger(wrapper).exists()).toBe(false);
+  });
+
+  it('still releases, with the other sentence, when the holder leaves the entity', async () => {
+    localStorage.setItem('INLINE_EDIT_LOG_LEVEL', 'light');
+    const said = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const wrapper = mountReal();
+    await blockPencils(wrapper)[0].trigger('click');
+
+    // That block removed under the open editor; the panel moving to another
+    // entity is the same event and has its own case above.
+    await wrapper.setProps({ blocks: blocks().slice(1) });
+
+    expect(releasedLines(said)).toHaveLength(1);
+    expect(releasedLines(said)[0]).toContain('source: the block holding it is no longer in this list');
+    expect(openEditors(wrapper)).toHaveLength(0);
+    expect(blockPencils(wrapper)).toHaveLength(2);
+    expect(addTrigger(wrapper).exists()).toBe(true);
+    said.mockRestore();
+  });
+
+  describe('expanded sub-mode', () => {
+    const mountFolded = (onSaveBlock = vi.fn(async () => true)) =>
+      mountReal([...blocks(), secondEvent()], onSaveBlock);
+
+    /** The collapsed timeline's pencil, which opens the editing sub-mode. */
+    const expand = (w) => w.get('.timeline-wrap .block-toolbar .icon-btn').trigger('click');
+
+    it('locks the rest of the list when an editor inside it opens', async () => {
+      const wrapper = mountFolded();
+      await expand(wrapper);
+
+      // Both events as editors, above the main list's text and attribute.
+      expect(blockPencils(wrapper)).toHaveLength(4);
+
+      await blockPencils(wrapper)[0].trigger('click');
+
+      expect(openEditors(wrapper)).toHaveLength(1);
+      expect(blockPencils(wrapper)).toHaveLength(0);
+      expect(deleteButtons(wrapper)).toHaveLength(0);
+      expect(addTrigger(wrapper).exists()).toBe(false);
+      // The main list's two wraps dim as they do for any other holder; the
+      // sub-mode's own wraps carry no `.other-editing` binding, which this
+      // item did not change.
+      expect(dimmed(wrapper)).toHaveLength(2);
+    });
+
+    it('releases that lock on Cancel and on a save that landed', async () => {
+      const cancelled = mountFolded();
+      await expand(cancelled);
+      await blockPencils(cancelled)[0].trigger('click');
+      // Held, so what follows is a release and not a lock that never armed.
+      expect(blockPencils(cancelled)).toHaveLength(0);
+
+      await cancelled.get('.block-edit-actions .btn-sm:not(.primary)').trigger('click');
+
+      expect(openEditors(cancelled)).toHaveLength(0);
+      expect(blockPencils(cancelled)).toHaveLength(4);
+      expect(addTrigger(cancelled).exists()).toBe(true);
+
+      const onSaveBlock = vi.fn(async () => true);
+      const saved = mountFolded(onSaveBlock);
+      await expand(saved);
+      await blockPencils(saved)[0].trigger('click');
+      expect(blockPencils(saved)).toHaveLength(0);
+      await saved.get('.block-edit .input').setValue('Year 43');
+
+      await saved.get('.block-edit-actions .primary').trigger('click');
+      await flushPromises();
+
+      expect(onSaveBlock).toHaveBeenCalledWith(expect.objectContaining({
+        _id: 'b4',
+        data: expect.objectContaining({ date: 'Year 43', description: 'The first run.' }),
+      }));
+      expect(openEditors(saved)).toHaveLength(0);
+      expect(blockPencils(saved)).toHaveLength(4);
+      expect(addTrigger(saved).exists()).toBe(true);
+    });
+
+    it('releases the lock when Done closes the sub-mode over the open editor', async () => {
+      localStorage.setItem('INLINE_EDIT_LOG_LEVEL', 'light');
+      const said = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const wrapper = mountFolded();
+      await expand(wrapper);
+      await blockPencils(wrapper)[0].trigger('click');
+
+      // Done is not gated on the lock, so it can unmount the holder — the same
+      // stranding as the fold closing over it, and the same sentence.
+      await wrapper.get('.timeline-edit-header .btn-sm').trigger('click');
+
+      expect(releasedLines(said).at(-1)).toContain('source: the timeline fold');
+      expect(blockPencils(wrapper)).toHaveLength(2);
+      expect(addTrigger(wrapper).exists()).toBe(true);
+      said.mockRestore();
+    });
+  });
+});
