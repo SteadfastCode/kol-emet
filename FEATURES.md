@@ -64,7 +64,7 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [ ] **(KOL-178) Reordering a block means leaving the detail panel for the whole-entity editor**
+- [x] **(KOL-178) Reordering a block means leaving the detail panel for the whole-entity editor**
   `docs/wishlist.md` keeps it open — "Drag-to-reorder blocks in EntryDetail (currently only in EntryEditor)" —
   and KOL-166 and KOL-168 both listed it out of scope, so it has been deferred three times without being
   checked. It is still true: `EntityEditor.vue:72-153` wraps its block list in `vuedraggable`, and `BlockList`,
