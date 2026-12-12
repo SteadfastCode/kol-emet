@@ -65,7 +65,7 @@ registration, or removes a feature.
   for `diff-policy`).
 
 
-- [ ] **(KOL-179) The activity feed's unopenable-rows line counts the whole feed and blames the page just fetched**
+- [x] **(KOL-179) The activity feed's unopenable-rows line counts the whole feed and blames the page just fetched**
   Found by the grader of KOL-175 (low, `client/src/components/ActivityFeed.vue:226`). `logGone` filters
   `entries.value` (`:224-233`) — the cumulative list `loadMore` appends to (`:267`) — so the line it writes
   after a second page reports every suppressed row in the feed while naming that page as the source ("source:
