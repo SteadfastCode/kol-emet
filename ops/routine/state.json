@@ -65,7 +65,7 @@
     "KOL-179": {
       "order": 4,
       "title": "The activity feed's unopenable-rows line counts the whole feed and blames the page just fetched",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-179",

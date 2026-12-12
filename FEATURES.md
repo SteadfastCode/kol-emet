@@ -65,28 +65,6 @@ registration, or removes a feature.
   for `diff-policy`).
 
 
-- [x] **(KOL-179) The activity feed's unopenable-rows line counts the whole feed and blames the page just fetched**
-  Found by the grader of KOL-175 (low, `client/src/components/ActivityFeed.vue:226`). `logGone` filters
-  `entries.value` (`:224-233`) — the cumulative list `loadMore` appends to (`:267`) — so the line it writes
-  after a second page reports every suppressed row in the feed while naming that page as the source ("source:
-  Load older changes, after X"), which contradicts its own docstring: "The rows the page just landed left
-  unopenable". A second page that brings no unopenable row of its own still logs the first page's count against
-  it, and the id list grows every page. That is misleading in exactly the diagnostic the line exists for — a
-  row that looks like every other row and does nothing when pressed (KOL-175), where the question a reader
-  brings to the log is *which* rows this page left dead.
-  Build: `logGone` takes the page it is reporting on and filters those rows against the cumulative
-  `goneEntityIds` — cumulative is right for the *decision*, since the newest row per entity may have arrived
-  on an earlier page, and wrong for the *count*. The first-page call passes the first page, so its line is
-  unchanged. A page with no suppressed rows stays silent, as today.
-  Files: `client/src/components/ActivityFeed.vue`, `client/src/components/ActivityFeed.test.js`.
-  Verify: `cd client && yarn test --run` with cases, driven the way the two existing log cases are
-  (`localStorage.ACTIVITY_LOG_LEVEL = 'light'` plus a `console.log` spy, `:228`, `:299`), for: a first page
-  with two suppressed rows logging 2; a second page with none logging nothing; a second page with one logging 1
-  and naming only that entity; a second page whose rows are suppressed by a delete that arrived on the first
-  page still counted (the cumulative decision); and the rendered rows and their `isGone` state unchanged.
-  `cd client && yarn build`.
-  Out of scope: live-updating the feed on `entity:*` frames (KOL-163's own out-of-scope); the 30-day horizon
-  (KOL-019); `logRows`, which is already per-page; and any change to `goneEntityIds` itself.
 
 ## Proposed
 
@@ -164,6 +142,28 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-179) The activity feed's unopenable-rows line counts the whole feed and blames the page just fetched** (routine 2026-12-11, 1d41ce8)
+  Found by the grader of KOL-175 (low, `client/src/components/ActivityFeed.vue:226`). `logGone` filters
+  `entries.value` (`:224-233`) — the cumulative list `loadMore` appends to (`:267`) — so the line it writes
+  after a second page reports every suppressed row in the feed while naming that page as the source ("source:
+  Load older changes, after X"), which contradicts its own docstring: "The rows the page just landed left
+  unopenable". A second page that brings no unopenable row of its own still logs the first page's count against
+  it, and the id list grows every page. That is misleading in exactly the diagnostic the line exists for — a
+  row that looks like every other row and does nothing when pressed (KOL-175), where the question a reader
+  brings to the log is *which* rows this page left dead.
+  Build: `logGone` takes the page it is reporting on and filters those rows against the cumulative
+  `goneEntityIds` — cumulative is right for the *decision*, since the newest row per entity may have arrived
+  on an earlier page, and wrong for the *count*. The first-page call passes the first page, so its line is
+  unchanged. A page with no suppressed rows stays silent, as today.
+  Files: `client/src/components/ActivityFeed.vue`, `client/src/components/ActivityFeed.test.js`.
+  Verify: `cd client && yarn test --run` with cases, driven the way the two existing log cases are
+  (`localStorage.ACTIVITY_LOG_LEVEL = 'light'` plus a `console.log` spy, `:228`, `:299`), for: a first page
+  with two suppressed rows logging 2; a second page with none logging nothing; a second page with one logging 1
+  and naming only that entity; a second page whose rows are suppressed by a delete that arrived on the first
+  page still counted (the cumulative decision); and the rendered rows and their `isGone` state unchanged.
+  `cd client && yarn build`.
+  Out of scope: live-updating the feed on `entity:*` frames (KOL-163's own out-of-scope); the 30-day horizon
+  (KOL-019); `logRows`, which is already per-page; and any change to `goneEntityIds` itself.
 - [x] **(KOL-178) Reordering a block means leaving the detail panel for the whole-entity editor** (routine 2026-12-11, d1eb6e0)
   `docs/wishlist.md` keeps it open — "Drag-to-reorder blocks in EntryDetail (currently only in EntryEditor)" —
   and KOL-166 and KOL-168 both listed it out of scope, so it has been deferred three times without being
