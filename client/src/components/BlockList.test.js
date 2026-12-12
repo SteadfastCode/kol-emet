@@ -487,3 +487,372 @@ describe('BlockList timeline fold', () => {
     });
   });
 });
+
+/**
+ * Drag-to-reorder in the detail panel's block list (KOL-178).
+ *
+ * Reordering two blocks used to mean leaving this panel: `EntityEditor` wrapped
+ * its list in `vuedraggable` and this one had no handle and no move control of
+ * any kind, so the only way to change the order was to open the whole-entity
+ * editor, drag there, and save the entity. The write itself needed nothing new
+ * — `EntityDetail` turns every block event into a whole-`blocks`
+ * `onSaved(id, { blocks })` and `PUT /entities/:id` renumbers what it is given.
+ *
+ * Three rules the existing code dictates, and each has a case below:
+ *
+ *   - the new sequence travels as distinct `order` values, because the server's
+ *     `normalizeBlockOrder` **sorts by `order`** before renumbering and would
+ *     otherwise throw array position away;
+ *   - a handle is off for a viewer, off for a deleted entity's snapshot and off
+ *     while an inline editor holds the lock, for the same reason the ✕ and
+ *     "+ Add block" are — a reorder writes the whole array and would carry an
+ *     open draft's stored content over the top of it;
+ *   - a refused write puts the order on screen back to the server's, because
+ *     KOL-156's rule for this panel is that the screen shows what landed.
+ *
+ * Sortable's pointer sequence does not run in jsdom (it needs real layout), so
+ * what is driven here is the one thing it hands the component:
+ * `update:modelValue` with the list in its new order. Everything under test is
+ * on this side of that event.
+ *
+ * Falsification: send array position instead of renumbered `order` and the
+ * first case's `normalizeBlockOrder` assertion fails; drop the `canReorder`
+ * gate from the handle and the viewer/lock cases fail; keep the dragged
+ * sequence on a refusal and the refused case fails.
+ */
+describe('BlockList reordering', () => {
+  /** Three distinguishable blocks: the first span of each wrap's toolbar names
+   *  it on screen ('Text', the attribute's label, 'Quote'). */
+  const blocks = () => [
+    { _id: 'b1', type: 'text', order: 0, data: { markdown: 'The stored paragraph.' } },
+    { _id: 'b2', type: 'attribute', order: 1, data: { label: 'Gauge', value: '1435 mm' } },
+    { _id: 'b3', type: 'quote', order: 2, data: { text: 'All aboard.', attribution: 'The Conductor' } },
+  ];
+
+  /** What `PUT /entities/:id` does with the array it is given: sort by `order`,
+   *  then renumber 0…n-1 (`normalizeBlockOrder`, server/src/routes/entities.js).
+   *  Mirrored here because the whole point of writing `order` rather than
+   *  relying on array position is to survive this. */
+  const normalizeBlockOrder = (blocks) =>
+    [...blocks].sort((a, b) => a.order - b.order).map((block, i) => ({ ...block, order: i }));
+
+  /** A promise the test settles, to hold a write open mid-flight. */
+  function gateway() {
+    let open;
+    return { promise: new Promise((resolve) => { open = resolve; }), open: () => open() };
+  }
+
+  /**
+   * Mounts the list with a reorder handler that behaves like the real chain:
+   * `WikiLayout.onEntityUpdated` → `editEntity`, which replaces the panel's
+   * entity with the server's answer, so a landed write comes back as new props.
+   */
+  function mountList({ list = blocks(), canEdit = true, landed = true, gate = null } = {}) {
+    const sent = [];
+    let wrapper;
+    const onReorderBlocks = vi.fn(async (next) => {
+      sent.push(next);
+      if (gate) await gate.promise;
+      if (!landed) return false;
+      await wrapper.setProps({ blocks: normalizeBlockOrder(next) });
+      return true;
+    });
+    const onSaveBlock = vi.fn(async () => true);
+    wrapper = mount(BlockList, { props: { blocks: list, canEdit, onReorderBlocks, onSaveBlock } });
+    return { wrapper, onReorderBlocks, onSaveBlock, sent };
+  }
+
+  const dragList = (w) => w.findComponent({ name: 'draggable' });
+  const handles = (w) => w.findAll('.drag-handle');
+  /** The blocks as they are rendered, named by the first span in each toolbar. */
+  const onScreen = (w) =>
+    w.findAll('.block-wrap:not(.timeline-wrap)').map((el) => el.get('.block-toolbar > span').text());
+
+  /** A drop, as vuedraggable reports one: the list in its new order. `order`
+   *  is indices into the list currently on screen. */
+  function drop(wrapper, order) {
+    const current = dragList(wrapper).props('modelValue');
+    return dragList(wrapper).vm.$emit('update:modelValue', order.map((i) => current[i]));
+  }
+
+  beforeEach(() => {
+    localStorage.setItem('INLINE_EDIT_LOG_LEVEL', 'off');
+  });
+
+  it('writes the whole array with order renumbered into the new sequence, and paints it', async () => {
+    const { wrapper, onReorderBlocks, sent } = mountList();
+    expect(onScreen(wrapper)).toEqual(['Text', 'Gauge', 'Quote']);
+
+    // The quote dragged to the top.
+    drop(wrapper, [2, 0, 1]);
+    await flushPromises();
+
+    // One write, and it carries every block of the entity — not the one that
+    // moved — because `PUT /entities/:id` replaces the array wholesale.
+    expect(onReorderBlocks).toHaveBeenCalledTimes(1);
+    expect(sent[0]).toHaveLength(3);
+    expect(sent[0].map((b) => [b._id, b.order])).toEqual([['b3', 0], ['b1', 1], ['b2', 2]]);
+    // Distinct `order` values in the new sequence, so the server's sort-then-
+    // renumber reproduces exactly what was dragged.
+    expect(normalizeBlockOrder(sent[0]).map((b) => b._id)).toEqual(['b3', 'b1', 'b2']);
+    // Nothing but the order changed: the block content travels untouched.
+    expect(sent[0].find((b) => b._id === 'b1').data).toEqual({ markdown: 'The stored paragraph.' });
+
+    expect(onScreen(wrapper)).toEqual(['Quote', 'Text', 'Gauge']);
+    expect(wrapper.find('.reorder-error').exists()).toBe(false);
+  });
+
+  it('paints the new order while the write is still in flight', async () => {
+    const gate = gateway();
+    const { wrapper } = mountList({ gate });
+
+    drop(wrapper, [1, 2, 0]);
+    await flushPromises();
+
+    // The panel shows what the user did before the server has answered; the
+    // refusal case below is what takes it back.
+    expect(onScreen(wrapper)).toEqual(['Gauge', 'Quote', 'Text']);
+
+    gate.open();
+    await flushPromises();
+    expect(onScreen(wrapper)).toEqual(['Gauge', 'Quote', 'Text']);
+  });
+
+  it('puts the order back and says why when the write is refused', async () => {
+    const { wrapper, onReorderBlocks } = mountList({ landed: false });
+
+    drop(wrapper, [2, 1, 0]);
+    await flushPromises();
+
+    expect(onReorderBlocks).toHaveBeenCalledTimes(1);
+    // A 403 for a viewer whose role landed after the first paint, or a 400 from
+    // the block validator: the panel shows what the server has, not what was
+    // asked for.
+    expect(onScreen(wrapper)).toEqual(['Text', 'Gauge', 'Quote']);
+    // And the reason is beside the blocks it is about, not instead of them.
+    const said = wrapper.get('.reorder-error');
+    expect(said.attributes('role')).toBe('alert');
+    expect(said.text()).toContain('not saved');
+    expect(said.text()).toContain('order the server has');
+    expect(onScreen(wrapper)).toHaveLength(3);
+  });
+
+  it('puts the order back when the write throws rather than reporting a refusal', async () => {
+    const { wrapper } = mountList();
+    await wrapper.setProps({ onReorderBlocks: async () => { throw new Error('offline'); } });
+
+    drop(wrapper, [2, 1, 0]);
+    await flushPromises();
+
+    // `WikiLayout` catches and toasts, so this should not happen — but a
+    // handler that threw wrote nothing either, and a drag left stuck would be
+    // the worse failure: the next one has to be able to start.
+    expect(onScreen(wrapper)).toEqual(['Text', 'Gauge', 'Quote']);
+    expect(wrapper.get('.reorder-error').text()).toContain('not saved');
+    expect(handles(wrapper)).toHaveLength(3);
+
+    await wrapper.setProps({ onReorderBlocks: async () => false });
+    drop(wrapper, [2, 1, 0]);
+    await flushPromises();
+    expect(wrapper.find('.reorder-error').exists()).toBe(true);
+  });
+
+  it('clears that message once a reorder lands', async () => {
+    const { wrapper } = mountList({ landed: false });
+    drop(wrapper, [2, 1, 0]);
+    await flushPromises();
+    expect(wrapper.find('.reorder-error').exists()).toBe(true);
+
+    await wrapper.setProps({ onReorderBlocks: async (next) => {
+      await wrapper.setProps({ blocks: normalizeBlockOrder(next) });
+      return true;
+    } });
+    drop(wrapper, [2, 1, 0]);
+    await flushPromises();
+
+    expect(wrapper.find('.reorder-error').exists()).toBe(false);
+    expect(onScreen(wrapper)).toEqual(['Quote', 'Gauge', 'Text']);
+  });
+
+  it('writes nothing when the drop left the order as it was', async () => {
+    const { wrapper, onReorderBlocks } = mountList();
+
+    drop(wrapper, [0, 1, 2]);
+    await flushPromises();
+
+    expect(onReorderBlocks).not.toHaveBeenCalled();
+    expect(onScreen(wrapper)).toEqual(['Text', 'Gauge', 'Quote']);
+  });
+
+  it('ignores a second drop while a write is in flight', async () => {
+    const gate = gateway();
+    const { wrapper, onReorderBlocks } = mountList({ gate });
+
+    drop(wrapper, [2, 0, 1]);
+    await flushPromises();
+    drop(wrapper, [1, 0, 2]);
+    await flushPromises();
+
+    // Two whole-array writes in flight at once are two answers to the same
+    // question, and the loser's paint would survive the winner's.
+    expect(onReorderBlocks).toHaveBeenCalledTimes(1);
+    gate.open();
+    await flushPromises();
+  });
+
+  it('offers no drag affordance for a viewer or a deleted entity’s snapshot, and refuses a drop anyway', async () => {
+    const { wrapper, onReorderBlocks } = mountList({ canEdit: false });
+
+    expect(handles(wrapper)).toHaveLength(0);
+    // `canEdit` is false for both reasons, and the gate is the same one the ✕
+    // and "+ Add block" already read.
+    expect(wrapper.findAll('.block-delete-btn')).toHaveLength(0);
+    expect(wrapper.find('.add-block-section').exists()).toBe(false);
+
+    drop(wrapper, [2, 1, 0]);
+    await flushPromises();
+
+    expect(onReorderBlocks).not.toHaveBeenCalled();
+    expect(onScreen(wrapper)).toEqual(['Text', 'Gauge', 'Quote']);
+  });
+
+  it('offers no drag affordance while an inline editor holds the lock, and gives it back after', async () => {
+    const { wrapper, onReorderBlocks } = mountList();
+    expect(handles(wrapper)).toHaveLength(3);
+
+    await wrapper.findAll('.block-toolbar .icon-btn')[0].trigger('click');
+
+    expect(handles(wrapper)).toHaveLength(0);
+    drop(wrapper, [2, 1, 0]);
+    await flushPromises();
+    // A reorder is a write of the whole array, built from the *stored* blocks:
+    // sending one now would publish the open editor's draft as unchanged.
+    expect(onReorderBlocks).not.toHaveBeenCalled();
+
+    await wrapper.get('.block-edit-actions .btn-sm:not(.primary)').trigger('click');
+    expect(handles(wrapper)).toHaveLength(3);
+  });
+
+  it('offers no handle when there is only one block to order', async () => {
+    const { wrapper } = mountList({ list: [blocks()[0]] });
+    expect(handles(wrapper)).toHaveLength(0);
+  });
+
+  it('leaves the per-block save, the add and the delete exactly as they were', async () => {
+    const { wrapper, onSaveBlock } = mountList();
+
+    // Save: one block, through `onSaveBlock`, and the editor closes on `true`.
+    await wrapper.findAll('.block-toolbar .icon-btn')[0].trigger('click');
+    await wrapper.get('textarea').setValue('Rewritten.');
+    await wrapper.get('.block-edit-actions .primary').trigger('click');
+    await flushPromises();
+    expect(onSaveBlock).toHaveBeenCalledWith(expect.objectContaining({ _id: 'b1', data: { markdown: 'Rewritten.' } }));
+    expect(wrapper.findAll('.block-edit')).toHaveLength(0);
+
+    // Delete: still the block's own id, as an emit.
+    await wrapper.findAll('.block-delete-btn')[1].trigger('click');
+    expect(wrapper.emitted('delete-block').at(-1)).toEqual(['b2']);
+
+    // Add: still the new block alone, with `order` past the end of the list.
+    await wrapper.get('.add-block-trigger').trigger('click');
+    await wrapper.findAll('.block-type-btn').find((b) => b.text() === 'Text').trigger('click');
+    expect(wrapper.emitted('add-block').at(-1)[0]).toMatchObject({ type: 'text', order: 3 });
+  });
+
+  describe('the collapsed timeline', () => {
+    /** Two timeline events, so the fold is up and they are one row rather than
+     *  two draggable ones, with a block either side of them in storage. */
+    const folded = () => [
+      { _id: 'b1', type: 'text', order: 0, data: { markdown: 'The stored paragraph.' } },
+      { _id: 'b4', type: 'timeline_event', order: 1, data: { date: 'Year 42', sortKey: 42, era: 'Steam', description: 'The first run.', linkedEntryId: null } },
+      { _id: 'b7', type: 'timeline_event', order: 2, data: { date: 'Year 51', sortKey: 51, era: 'Steam', description: 'The second.', linkedEntryId: null } },
+      { _id: 'b2', type: 'attribute', order: 3, data: { label: 'Gauge', value: '1435 mm' } },
+    ];
+
+    it('is one row: its events are not individually draggable and keep their relative order', async () => {
+      const { wrapper, sent } = mountList({ list: folded() });
+
+      expect(wrapper.find('.timeline-wrap').exists()).toBe(true);
+      // The fold itself takes no handle, and neither event is in the list a
+      // drop can permute.
+      expect(wrapper.findAll('.timeline-wrap .drag-handle')).toHaveLength(0);
+      expect(dragList(wrapper).props('modelValue').map((b) => b._id)).toEqual(['b1', 'b2']);
+      expect(handles(wrapper)).toHaveLength(2);
+
+      // The attribute dragged above the text, around the folded events.
+      drop(wrapper, [1, 0]);
+      await flushPromises();
+
+      // The two events keep the slots they had, so their order relative to
+      // each other survives untouched — and so does the fold's own content.
+      expect(sent[0].map((b) => [b._id, b.order])).toEqual([['b2', 0], ['b4', 1], ['b7', 2], ['b1', 3]]);
+      expect(normalizeBlockOrder(sent[0]).filter((b) => b.type === 'timeline_event').map((b) => b._id))
+        .toEqual(['b4', 'b7']);
+      expect(onScreen(wrapper)).toEqual(['Gauge', 'Text']);
+    });
+  });
+
+  describe('light-tier log', () => {
+    const reorderLines = (said) =>
+      said.mock.calls.map(([line]) => line).filter((l) => l.includes('reorder:'));
+
+    it('names the block that moved, where it went, and what reported the answer', async () => {
+      localStorage.setItem('INLINE_EDIT_LOG_LEVEL', 'light');
+      const said = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const { wrapper } = mountList();
+
+      drop(wrapper, [2, 0, 1]);
+      await flushPromises();
+
+      const lines = reorderLines(said);
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toContain('quote block b3');
+      expect(lines[0]).toContain('from position 2 to 0');
+      // A light-tier line names the source of the change, not just the change.
+      expect(lines[0]).toContain('source: a drag');
+      expect(lines[1]).toContain('saved');
+      expect(lines[1]).toContain('source: the page reported the write landed');
+      said.mockRestore();
+    });
+
+    it('says the order went back, and where to look for the refusal', async () => {
+      localStorage.setItem('INLINE_EDIT_LOG_LEVEL', 'light');
+      const said = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const { wrapper } = mountList({ landed: false });
+
+      drop(wrapper, [2, 0, 1]);
+      await flushPromises();
+
+      expect(reorderLines(said).at(-1)).toContain('not saved');
+      expect(reorderLines(said).at(-1)).toContain('ENTITY_WRITE_LOG_LEVEL');
+      said.mockRestore();
+    });
+
+    it('sends the sequence at normal and the payload only at verbose', async () => {
+      localStorage.setItem('INLINE_EDIT_LOG_LEVEL', 'normal');
+      const said = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const { wrapper } = mountList();
+
+      drop(wrapper, [2, 0, 1]);
+      await flushPromises();
+
+      const lines = reorderLines(said);
+      expect(lines.some((l) => l.includes('sending b3:0 b1:1 b2:2'))).toBe(true);
+      // The payload carries the user's own text, so it is off below verbose.
+      expect(lines.some((l) => l.includes('The stored paragraph.'))).toBe(false);
+      said.mockRestore();
+    });
+
+    it('says nothing at the off tier', async () => {
+      localStorage.setItem('INLINE_EDIT_LOG_LEVEL', 'off');
+      const said = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const { wrapper } = mountList();
+
+      drop(wrapper, [2, 0, 1]);
+      await flushPromises();
+
+      expect(reorderLines(said)).toHaveLength(0);
+      said.mockRestore();
+    });
+  });
+});
