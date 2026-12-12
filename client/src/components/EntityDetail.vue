@@ -20,6 +20,7 @@
           :blocks="entity.blocks"
           :can-edit="canWrite"
           @save-block="saveBlock"
+          @reorder-blocks="reorderBlocks"
           @delete-block="deleteBlock"
           @add-block="addBlock"
         />
@@ -283,10 +284,11 @@ function describe(entry) {
 }
 
 /**
- * The four entity updates this page asks for. Each one hands the layout the
+ * The five entity updates this page asks for. Each one hands the layout the
  * whole new value of what it changed and **returns its answer** — `true` only
  * if the entity was written (KOL-156) — because the header's form and a
- * block's editor close themselves and must not do so on a refusal.
+ * block's editor close themselves and must not do so on a refusal, and a
+ * reorder puts the order on screen back to the server's (KOL-178).
  */
 function saveHeader(headerData) {
   return props.onSaved?.(props.entity._id, {
@@ -299,6 +301,17 @@ function saveBlock(updatedBlock) {
   const blocks = props.entity.blocks.map(b =>
     b._id === updatedBlock._id ? updatedBlock : b
   );
+  return props.onSaved?.(props.entity._id, { blocks });
+}
+
+/**
+ * A drag in the block list (KOL-178). `BlockList` has already renumbered
+ * `order` into the new sequence across the entity's whole `blocks` array —
+ * `PUT /entities/:id` replaces the array wholesale and sorts it by `order`
+ * before renumbering, so array position alone would be discarded — which
+ * makes this the same whole-`blocks` write as the three around it.
+ */
+function reorderBlocks(blocks) {
   return props.onSaved?.(props.entity._id, { blocks });
 }
 

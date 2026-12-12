@@ -6,7 +6,9 @@ Unordered backlog of ideas and nice-to-haves. Not committed to, just captured.
 - ✅ Keyboard shortcuts (`/` to focus search, `Esc` to close the topmost layer, `n` for a new entity) — shipped 2026-10-07 (KOL-063)
 - ✅ `?` cheatsheet overlay for the shortcuts, derived from the binding map — shipped 2026-10-10 (KOL-072); user-configurable bindings are still open
 - Mobile-optimized layout
-- Drag-to-reorder blocks in EntryDetail (currently only in EntryEditor)
+- ✅ Drag-to-reorder blocks in the entity detail panel, over the same `vuedraggable` handle the
+  whole-entity editor uses, handed up as one whole-`blocks` write — shipped 2026-12-11 (KOL-178);
+  **keyboard reordering is still open** — the accessibility half, which wants the shortcut map (KOL-072)
 - Resize handle on the list/panel split boundary
 - Entry detail panel — full styling polish pass (in progress)
 

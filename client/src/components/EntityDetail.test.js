@@ -557,3 +557,79 @@ describe('EntityDetail write controls', () => {
     expect(wrapper.find('.history-category').exists()).toBe(false);
   });
 });
+
+/**
+ * The four block writes this page makes (KOL-156, KOL-178).
+ *
+ * All four are the same request — `onSaved(id, { blocks })`, the whole new
+ * array — because `PUT /entities/:id` replaces `blocks` wholesale. The reorder
+ * is the one added last: `BlockList` has already renumbered `order` into the
+ * new sequence by the time it arrives here, because the server sorts by `order`
+ * before renumbering and would otherwise throw array position away, so this
+ * page's job is only to put it on the open entity and hand back the answer.
+ *
+ * Each handler **returns** that answer (`true` only if the entity was written),
+ * which is what lets a block's editor stay open over a refused save and the
+ * list put a refused order back.
+ *
+ * Falsification: drop `@reorder-blocks` from the template and the first case
+ * fails with no handler to call; swallow the result in any handler and that
+ * path's case fails on the answer.
+ */
+describe('EntityDetail block writes', () => {
+  const BLOCKS = [
+    { _id: 'b1', type: 'text', order: 0, data: { markdown: 'The stored paragraph.' } },
+    { _id: 'b2', type: 'attribute', order: 1, data: { label: 'Gauge', value: '1435 mm' } },
+  ];
+  const PAGE = { ...ENTITY, blocks: BLOCKS };
+
+  async function mountPage(onSaved = vi.fn(async () => true)) {
+    const { loadEntityTypes } = await import('../composables/useEntityTypes.js').then((m) => m.useEntityTypes());
+    await loadEntityTypes('EntityDetail.test.js');
+
+    const wrapper = mount(EntityDetail, {
+      props: { entity: PAGE, loading: false, breadcrumbs: [], onSaved },
+      global: { stubs: { BreadcrumbBar: true, EntityHeader: true, BlockList: true, RelationshipsSection: true } },
+    });
+    await flushPromises();
+    return { wrapper, onSaved, list: wrapper.findComponent(BlockList) };
+  }
+
+  it('hands a reorder up as one whole-blocks write on the open entity', async () => {
+    const { onSaved, list } = await mountPage();
+    // What `BlockList` sends after a drop: every block, renumbered.
+    const reordered = [{ ...BLOCKS[1], order: 0 }, { ...BLOCKS[0], order: 1 }];
+
+    await expect(list.props('onReorderBlocks')(reordered)).resolves.toBe(true);
+
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(onSaved).toHaveBeenCalledWith('e1', { blocks: reordered });
+  });
+
+  it('reports a refused reorder back to the list, which is what puts the order back', async () => {
+    const { list } = await mountPage(vi.fn(async () => false));
+
+    await expect(list.props('onReorderBlocks')([...BLOCKS])).resolves.toBe(false);
+  });
+
+  it('leaves the per-block save, the delete and the add sending the whole array', async () => {
+    const { onSaved, list } = await mountPage();
+
+    // Save: the edited block in place, the other one untouched.
+    await expect(list.props('onSaveBlock')({ ...BLOCKS[0], data: { markdown: 'Rewritten.' } })).resolves.toBe(true);
+    expect(onSaved).toHaveBeenLastCalledWith('e1', {
+      blocks: [{ ...BLOCKS[0], data: { markdown: 'Rewritten.' } }, BLOCKS[1]],
+    });
+
+    // Delete: that block gone from the array, the rest as stored.
+    await list.vm.$emit('delete-block', 'b1');
+    expect(onSaved).toHaveBeenLastCalledWith('e1', { blocks: [BLOCKS[1]] });
+
+    // Add: appended, with the `order` the list gave it.
+    const fresh = { type: 'quote', order: 2, data: { text: 'All aboard.', attribution: '' } };
+    await list.vm.$emit('add-block', fresh);
+    expect(onSaved).toHaveBeenLastCalledWith('e1', { blocks: [...BLOCKS, fresh] });
+
+    expect(onSaved).toHaveBeenCalledTimes(3);
+  });
+});
