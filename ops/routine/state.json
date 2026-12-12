@@ -65,7 +65,7 @@
     "KOL-178": {
       "order": 4,
       "title": "Reordering a block means leaving the detail panel for the whole-entity editor",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-178",

@@ -64,38 +64,6 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [x] **(KOL-178) Reordering a block means leaving the detail panel for the whole-entity editor**
-  `docs/wishlist.md` keeps it open — "Drag-to-reorder blocks in EntryDetail (currently only in EntryEditor)" —
-  and KOL-166 and KOL-168 both listed it out of scope, so it has been deferred three times without being
-  checked. It is still true: `EntityEditor.vue:72-153` wraps its block list in `vuedraggable`, and `BlockList`,
-  the detail panel's list, has no draggable, no handle and no move control of any kind. Since KOL-156 and
-  KOL-166 that panel edits a block in place, adds one and deletes one; the only way to change the order of two
-  blocks is to leave the panel, open the whole-entity editor, drag, and save the entity. The write is already
-  there and needs no server change: `EntityDetail` turns every block event into a whole-`blocks`
-  `props.onSaved(entity._id, { blocks })` (`:298-313`), and `PUT /entities/:id` renumbers what it is given
-  (`normalizeBlockOrder`, `server/src/routes/entities.js:55-59`).
-  Build: a reorder in `BlockList` over `vuedraggable` — already a dependency, and the same affordance the
-  editor uses, so the two surfaces behave alike — handed up as one more whole-`blocks` write through the
-  function-prop shape `onSaveBlock` already uses (`BlockList.vue:130-137`), so the panel keeps its single chain
-  to `WikiLayout.onEntityUpdated` (`client/src/lib/inlineEdit.js:26`). Three rules the existing code dictates:
-  `normalizeBlockOrder` **sorts by `order`** before renumbering, so the new sequence must be written as distinct
-  `order` values and not left to array position; dragging is off while an inline editor holds the lock and off
-  when `canEdit` is false, for the same reason the ✕ and "+ Add block" are (`:26`, `:76`); and a refused write
-  puts the order on screen back to the server's, since KOL-156's rule is that the screen shows what landed.
-  Timeline events folded into the collapsed `TimelineView` are not individually draggable — the fold is one row
-  in the list — and keep their relative order.
-  Files: `client/src/components/BlockList.vue`, `client/src/components/EntityDetail.vue`,
-  `client/src/components/BlockList.test.js`, `client/src/components/EntityDetail.test.js`,
-  `docs/wishlist.md`.
-  Verify: `cd client && yarn test --run` with cases for: a reorder sending the whole `blocks` array with
-  renumbered `order` in the new sequence and painting it; a refused write (403 for a viewer, 400) restoring the
-  previous order with the reason beside it; no drag affordance for a viewer or for a deleted entity's snapshot;
-  no drag while an inline editor holds the lock; the collapsed timeline keeping its events' relative order; and
-  the per-block save, add and delete paths unchanged. `cd client && yarn build`; `cd server && yarn test`
-  unchanged — no server file is touched.
-  Out of scope: reordering relationships or open questions; moving a block between entities; a visible `order`
-  number in the detail panel; keyboard reordering, which is the accessibility half and wants the shortcut map
-  (KOL-072); and `EntityEditor`'s own draggable, which stays as it is.
 
 - [ ] **(KOL-179) The activity feed's unopenable-rows line counts the whole feed and blames the page just fetched**
   Found by the grader of KOL-175 (low, `client/src/components/ActivityFeed.vue:226`). `logGone` filters
@@ -196,6 +164,38 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-178) Reordering a block means leaving the detail panel for the whole-entity editor** (routine 2026-12-11, d1eb6e0)
+  `docs/wishlist.md` keeps it open — "Drag-to-reorder blocks in EntryDetail (currently only in EntryEditor)" —
+  and KOL-166 and KOL-168 both listed it out of scope, so it has been deferred three times without being
+  checked. It is still true: `EntityEditor.vue:72-153` wraps its block list in `vuedraggable`, and `BlockList`,
+  the detail panel's list, has no draggable, no handle and no move control of any kind. Since KOL-156 and
+  KOL-166 that panel edits a block in place, adds one and deletes one; the only way to change the order of two
+  blocks is to leave the panel, open the whole-entity editor, drag, and save the entity. The write is already
+  there and needs no server change: `EntityDetail` turns every block event into a whole-`blocks`
+  `props.onSaved(entity._id, { blocks })` (`:298-313`), and `PUT /entities/:id` renumbers what it is given
+  (`normalizeBlockOrder`, `server/src/routes/entities.js:55-59`).
+  Build: a reorder in `BlockList` over `vuedraggable` — already a dependency, and the same affordance the
+  editor uses, so the two surfaces behave alike — handed up as one more whole-`blocks` write through the
+  function-prop shape `onSaveBlock` already uses (`BlockList.vue:130-137`), so the panel keeps its single chain
+  to `WikiLayout.onEntityUpdated` (`client/src/lib/inlineEdit.js:26`). Three rules the existing code dictates:
+  `normalizeBlockOrder` **sorts by `order`** before renumbering, so the new sequence must be written as distinct
+  `order` values and not left to array position; dragging is off while an inline editor holds the lock and off
+  when `canEdit` is false, for the same reason the ✕ and "+ Add block" are (`:26`, `:76`); and a refused write
+  puts the order on screen back to the server's, since KOL-156's rule is that the screen shows what landed.
+  Timeline events folded into the collapsed `TimelineView` are not individually draggable — the fold is one row
+  in the list — and keep their relative order.
+  Files: `client/src/components/BlockList.vue`, `client/src/components/EntityDetail.vue`,
+  `client/src/components/BlockList.test.js`, `client/src/components/EntityDetail.test.js`,
+  `docs/wishlist.md`.
+  Verify: `cd client && yarn test --run` with cases for: a reorder sending the whole `blocks` array with
+  renumbered `order` in the new sequence and painting it; a refused write (403 for a viewer, 400) restoring the
+  previous order with the reason beside it; no drag affordance for a viewer or for a deleted entity's snapshot;
+  no drag while an inline editor holds the lock; the collapsed timeline keeping its events' relative order; and
+  the per-block save, add and delete paths unchanged. `cd client && yarn build`; `cd server && yarn test`
+  unchanged — no server file is touched.
+  Out of scope: reordering relationships or open questions; moving a block between entities; a visible `order`
+  number in the detail panel; keyboard reordering, which is the accessibility half and wants the shortcut map
+  (KOL-072); and `EntityEditor`'s own draggable, which stays as it is.
 - [x] **(KOL-177) The timeline fold strands the block edit lock, and every pencil on the entity dies with it** (routine 2026-12-09, 9db1639)
   Found by the grader of KOL-166 (low, `client/src/components/BlockList.vue:247`). The watcher that releases a
   lock whose block has left the list guards on `sorted` — every block of the entity (`:247-251`) — while the
