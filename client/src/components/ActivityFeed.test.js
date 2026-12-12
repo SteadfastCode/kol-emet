@@ -28,6 +28,11 @@
  *   The 30-day horizon is stated, both before the first page lands and from whatever the server
  *   says on it — an empty feed in a quiet workspace and an empty feed in an old one are otherwise
  *   the same screen.
+ *
+ *   The light-tier line about unopenable rows counts the page it names and no more (KOL-179), while
+ *   still *deciding* on the whole feed — the delete that kills a row is above it, so it can sit on
+ *   an earlier page. The two scopes are easy to collapse into one and the collapse is invisible
+ *   until a second page lands, which is why each half has a case of its own here.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
@@ -39,6 +44,16 @@ const BOILER_UPDATE = {
   changeType: 'updated', actorLabel: 'rider@example.test', actorType: 'user',
   changes: { fieldsChanged: ['summary'], blocksAdded: [{ type: 'text', order: 0 }], blocksUpdated: [], blocksDeleted: [] },
   createdAt: '2026-11-28T09:30:00.000Z',
+};
+/**
+ * A second delete, so a page can leave the rows of more than one entity dead. Newer than the
+ * `updated` row above, as a delete above the rows it kills always is.
+ */
+const BOILER_DELETE = {
+  _id: 'log-boiler-delete', entityId: 'ent-boiler', entityTitle: 'Boiler Room',
+  changeType: 'deleted', actorLabel: 'owner@example.test', actorType: 'user',
+  changes: { fieldsChanged: [], blocksAdded: [], blocksUpdated: [], blocksDeleted: [] },
+  createdAt: '2026-11-29T09:00:00.000Z',
 };
 const COUPLING_CREATE = {
   _id: 'log-coupling', entityId: 'ent-coupling', entityTitle: 'Coupling Rod',
@@ -114,6 +129,16 @@ const titles = (wrapper) =>
   wrapper.findAll('.activity-item').map((li) => li.find('.activity-entity').exists()
     ? li.get('.activity-entity').text()
     : li.get('.activity-entity-gone').text());
+
+/** The light tier on, and console.log captured — how every case that reads the log is driven. */
+function lightLogSpy() {
+  localStorage.setItem('ACTIVITY_LOG_LEVEL', 'light');
+  return vi.spyOn(console, 'log').mockImplementation(() => {});
+}
+
+/** Just the lines about rows left unopenable, newest call last. */
+const goneLines = (spy) =>
+  spy.mock.calls.map((c) => c.join(' ')).filter((l) => l.includes('are not openable'));
 
 /** The first page, with `nextAfter` and `horizonDays` as the server sends them. */
 async function mountFeed(items, { nextAfter = null, horizonDays = 30 } = {}) {
@@ -235,6 +260,88 @@ describe('ActivityFeed', () => {
       && l.includes('1 row(s) are not openable')
       && l.includes('ent-signal')
       && l.includes('the first page'))).toBe(true);
+    spy.mockRestore();
+  });
+
+  it('counts the rows the first page itself left unopenable, naming every entity behind them', async () => {
+    const spy = lightLogSpy();
+
+    // Two deletes, each with one earlier row of the same entity below it.
+    await mountFeed([BOILER_DELETE, SIGNAL_DELETE, BOILER_UPDATE, SIGNAL_CREATE]);
+
+    const lines = goneLines(spy);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('2 row(s) are not openable');
+    expect(lines[0]).toContain('the first page');
+    expect(lines[0]).toContain('ent-boiler');
+    expect(lines[0]).toContain('ent-signal');
+    spy.mockRestore();
+  });
+
+  it('says nothing about a page that left no row of its own unopenable', async () => {
+    const spy = lightLogSpy();
+    const wrapper = await mountFeed([SIGNAL_DELETE, SIGNAL_CREATE], { nextAfter: 'log-signal-create' });
+    // The first page's own line, which is not the one under test.
+    expect(goneLines(spy)).toHaveLength(1);
+    spy.mockClear();
+
+    routes['GET /activity?limit=50&after=log-signal-create'] = () =>
+      [200, { items: [BOILER_UPDATE, COUPLING_CREATE], nextAfter: null, horizonDays: 30 }];
+    await button(wrapper, 'Load older changes').trigger('click');
+    await flushPromises();
+
+    // Before KOL-179 this page was handed the first page's dead row and blamed for it.
+    expect(goneLines(spy)).toEqual([]);
+    // And what is on screen is untouched: the gone rows are text, the live ones buttons.
+    expect(titles(wrapper)).toEqual(['Signal Box', 'Signal Box', 'Boiler Room', 'Coupling Rod']);
+    expect(wrapper.findAll('.activity-entity').map((b) => b.text())).toEqual(['Boiler Room', 'Coupling Rod']);
+    spy.mockRestore();
+  });
+
+  it('counts only the second page\u2019s own dead rows, and names only the entity behind them', async () => {
+    const spy = lightLogSpy();
+    const wrapper = await mountFeed([BOILER_DELETE, SIGNAL_DELETE, BOILER_UPDATE], { nextAfter: 'log-boiler' });
+    expect(goneLines(spy)[0]).toContain('1 row(s) are not openable');
+    spy.mockClear();
+
+    routes['GET /activity?limit=50&after=log-boiler'] = () =>
+      [200, { items: [SIGNAL_CREATE], nextAfter: null, horizonDays: 30 }];
+    await button(wrapper, 'Load older changes').trigger('click');
+    await flushPromises();
+
+    const lines = goneLines(spy);
+    expect(lines).toHaveLength(1);
+    // One row, not the two the feed now holds, and the entity whose row arrived here.
+    expect(lines[0]).toContain('1 row(s) are not openable');
+    expect(lines[0]).toContain('Load older changes, after log-boiler');
+    expect(lines[0]).toContain('ent-signal');
+    expect(lines[0]).not.toContain('ent-boiler');
+    // Both entities are still gone, whatever the line says about this page.
+    expect(titles(wrapper)).toEqual(['Boiler Room', 'Signal Box', 'Boiler Room', 'Signal Box']);
+    expect(wrapper.findAll('.activity-entity')).toHaveLength(0);
+    spy.mockRestore();
+  });
+
+  it('counts a row a delete from an earlier page settles, because the decision is the whole feed', async () => {
+    const spy = lightLogSpy();
+    const wrapper = await mountFeed([SIGNAL_DELETE], { nextAfter: 'log-signal' });
+    // A `deleted` row is not a row this line reports: it says "Deleted" itself.
+    expect(goneLines(spy)).toEqual([]);
+    spy.mockClear();
+
+    routes['GET /activity?limit=50&after=log-signal'] = () =>
+      [200, { items: [SIGNAL_CREATE], nextAfter: null, horizonDays: 30 }];
+    await button(wrapper, 'Load older changes').trigger('click');
+    await flushPromises();
+
+    // Narrowing the count to the page must not narrow the decision: the delete that killed this
+    // row came with the page before, and the row is still dead and still worth a line.
+    const lines = goneLines(spy);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('1 row(s) are not openable');
+    expect(lines[0]).toContain('ent-signal');
+    expect(lines[0]).toContain('after log-signal');
+    expect(wrapper.findAll('.activity-entity')).toHaveLength(0);
     spy.mockRestore();
   });
 
