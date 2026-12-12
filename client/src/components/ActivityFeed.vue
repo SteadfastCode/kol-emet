@@ -222,13 +222,23 @@ function readPage(body) {
  * The rows the page just landed left unopenable, and which delete decided it —
  * a row that looks like every other row and does nothing when pressed is worth
  * a line naming the reason rather than the symptom.
+ *
+ * The rows reported are `rows`, the page being named; the *decision* is the
+ * cumulative `goneEntityIds`, which is the whole feed on purpose — the newest
+ * row of an entity sits above the rows it kills, so the delete that settles a
+ * row on this page may well have arrived on an earlier one. Counting the feed
+ * instead of the page was KOL-179: a second page reported every suppressed row
+ * in the feed against itself, listed every gone entity whether or not it had a
+ * row here, and so answered a question nobody asked of the one line that exists
+ * to say *which* rows this page left dead.
  */
-function logGone(source) {
+function logGone(rows, source) {
   const gone = goneEntityIds.value;
   if (!gone.size) return;
-  const suppressed = entries.value.filter(row => row.changeType !== 'deleted' && gone.has(String(row.entityId)));
+  const suppressed = rows.filter(row => row.changeType !== 'deleted' && gone.has(String(row.entityId)));
   if (!suppressed.length) return;
-  log('light', `${suppressed.length} row(s) are not openable (source: ${source}; the newest loaded row of ${[...gone].join(', ')} is a delete, so the entity is gone)`);
+  const deciders = [...new Set(suppressed.map(row => String(row.entityId)))];
+  log('light', `${suppressed.length} row(s) are not openable (source: ${source}; the newest loaded row of ${deciders.join(', ')} is a delete, so the entity is gone)`);
 }
 
 function logRows(rows) {
@@ -245,7 +255,7 @@ async function load() {
     loadError.value = '';
     pageError.value = '';
     log('light', `${rows.length} change(s) on the first page, next ${nextAfter.value ?? '(none)'} (source: GET /activity on Settings open, no cursor)`);
-    logGone('the first page, GET /activity on Settings open');
+    logGone(rows, 'the first page, GET /activity on Settings open');
     logRows(rows);
   } catch (err) {
     log('light', `loading the activity feed failed: ${err.status ?? ''} ${err.message} (source: GET /activity on Settings open)`);
@@ -266,7 +276,7 @@ async function loadMore() {
     // page cannot contain a row an earlier one served.
     entries.value = [...entries.value, ...rows];
     log('light', `${rows.length} older change(s), next ${nextAfter.value ?? '(none)'} (source: Load older changes, after ${cursor} — the previous page's nextAfter)`);
-    logGone(`Load older changes, after ${cursor}`);
+    logGone(rows, `Load older changes, after ${cursor}`);
     logRows(rows);
   } catch (err) {
     log('light', `loading older changes failed: ${err.status ?? ''} ${err.message} (source: Load older changes, after ${cursor})`);
