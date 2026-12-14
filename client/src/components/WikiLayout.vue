@@ -1748,6 +1748,12 @@ function closePanel(id) {
       selectEntity(activePanelId.value, 'the panel underneath, after the one above it was closed');
     } else if (!activePanelId.value) {
       mobileTab.value = 'list';
+      // Nothing is open any more, so the composable should not still be
+      // holding this panel's entity (KOL-180): a falsy id is its documented
+      // way to say the panel is gone, and it drops the entity, the recorded
+      // failure and the loading flag together. Left set, the entity of a
+      // closed panel is what the next open races against.
+      selectEntity(null, 'the last panel was closed');
     }
   }
 }

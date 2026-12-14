@@ -211,9 +211,17 @@ describe('useEntities paged load', () => {
  * come from the live-sync handlers, and dropping the rows a reader is reading because a refetch
  * timed out is the worse answer.
  *
+ * The falsy id is the other half (KOL-180): it is how a caller says the panel is gone, and a panel
+ * that is gone has nothing loading in it. It bumps the token, so a select still in flight finds
+ * itself stale and skips the clear in its own `finally` — which makes this branch the only place
+ * left that can lower `detailLoading`. Left raised, the spinner stays armed until some later
+ * select settles, over a panel nobody opened.
+ *
  * Falsification: drop the catch and the first three cases fail on the rejection; clear
  * `selectedEntity` unconditionally and the refetch case fails; keep it unconditionally and the
- * navigation case fails; drop the token and the stale-rejection case wipes the newer entity.
+ * navigation case fails; drop the token and the stale-rejection case wipes the newer entity;
+ * drop the `detailLoading` clear from the falsy-id branch and the in-flight case fails, and
+ * drop its log line and the last one does.
  */
 describe('useEntities selectEntity', () => {
   const E1 = { _id: 'e1', title: 'Boiler Room', blocks: [] };
@@ -309,6 +317,58 @@ describe('useEntities selectEntity', () => {
 
     expect(selectedEntity.value).toBeNull();
     expect(detailError.value).toBeNull();
+  });
+
+  it('a clear while a select is in flight leaves nothing loading over the empty panel', async () => {
+    const slow = pending();
+    getEntity.mockReturnValueOnce(slow.promise);
+    const { selectedEntity, detailLoading, selectEntity } = useEntities();
+
+    const inFlight = selectEntity('e1', 'a card in the sidebar');
+    expect(detailLoading.value).toBe(true);
+
+    await selectEntity(null, 'the last panel was closed');
+
+    expect(selectedEntity.value).toBeNull();
+    expect(detailLoading.value).toBe(false);
+
+    slow.resolve(E1);
+    await inFlight;
+
+    // The in-flight select is stale now, so it skips the clear in its own `finally` and does not
+    // land its entity either: the panel stays empty and nothing is loading into it.
+    expect(detailLoading.value).toBe(false);
+    expect(selectedEntity.value).toBeNull();
+  });
+
+  it('a select that fails after the clear puts no message under a panel that is gone', async () => {
+    const slow = pending();
+    getEntity.mockReturnValueOnce(slow.promise);
+    const { selectedEntity, detailError, detailLoading, selectEntity } = useEntities();
+
+    const stale = selectEntity('e2', 'an Activity row');
+    await selectEntity(null, 'the last panel was closed');
+
+    slow.reject(refused(404));
+    await stale;
+
+    expect(detailError.value).toBeNull();
+    expect(selectedEntity.value).toBeNull();
+    expect(detailLoading.value).toBe(false);
+  });
+
+  it('names what cleared the panel in the light-tier line', async () => {
+    localStorage.setItem('ENTITY_LOAD_LOG_LEVEL', 'light');
+    const spy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const { selectEntity } = useEntities();
+
+    await selectEntity(null, 'the last panel was closed');
+
+    const lines = spy.mock.calls.map((c) => c.join(' '));
+    expect(lines.some((l) => l.includes('[entityLoad:light]')
+      && l.includes('cleared the panel')
+      && l.includes('the last panel was closed'))).toBe(true);
+    spy.mockRestore();
   });
 
   it('names the open and whether the panel was cleared in the light-tier line', async () => {
