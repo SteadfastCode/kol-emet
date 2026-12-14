@@ -64,6 +64,22 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
+- [ ] **(KOL-188) Backlog audit: file new candidates under Proposed** [not-before: 2026-12-21]
+  A standing upkeep item, last on purpose: it runs only when nothing above it is claimable. Candidate sources, in
+  order: `docs/roadmap.md`, `docs/build-plan.md`, `docs/generator-v1-plan.md` "Remaining work", `docs/wishlist.md`,
+  the Decision Log in `kol_emet_spec.md`, the outcomes under Completed Items and the review files under
+  `ops/routine/reviews/`, and TODO/FIXME comments. For every candidate grep the code and `git log` and confirm it
+  is NOT built before filing it; re-proposing a shipped feature is the failure this item exists to prevent. File
+  3–8 items under `## Proposed` in this file's exact format (next free ids, never reuse one): a one-line title,
+  then an indented body with what to build, the files involved, the verify commands, and what is out of scope.
+  Every item must serve the public multi-tenant product (CLAUDE.md). Tag every filed item `[proposed]` — Daniel
+  promotes one by deleting the tag, and the daily update lists them. Skip anything needing a credential, a paid
+  generator run, an Atlas index change or a product decision unless the item IS that decision. Then renew this
+  item: append a copy of this block at the bottom of `## Workqueue Items` with the next free id and the tag
+  `[not-before: <today + 7 days as YYYY-MM-DD>]`, so it runs weekly. The PR touches only FEATURES.md. Verify:
+  `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
+  for `diff-policy`).
+
 
 
 ## Proposed
@@ -137,6 +153,177 @@ registration, or removes a feature.
   `cd client && yarn build`; `cd server && yarn test` unchanged — no server file is touched.
   Out of scope: `detailError`'s per-panel lifetime, settled by KOL-175; `sidebarLoading` and the page walk in
   `loadEntities`; the editor panel's own id; and any change to what the detail panel renders while loading.
+
+- [ ] **(KOL-182) Resolving a question from the questions panel never reaches the entity behind it** [proposed]
+  The server leaves the writing client out of its own `question:*` frames (`excludeClientId`), so every write made
+  from `OpenQuestionPanel.vue` has to tell this tab's detail panel itself — which is what `written` is for, and what
+  `WikiLayout.vue:1970` (`onQuestionWritten`) does with it: refetch the open entity when the write touched it, the
+  same refetch a frame would have caused in any other tab (`:2129`). Two of the panel's three writes emit it — the
+  add (`client/src/components/OpenQuestionPanel.vue:554`) and the relink (`:612`) — and `toggleStatus` (`:630`) does
+  not. So resolving or reopening a question from the panel, the write that panel exists for, leaves the detail panel
+  under the overlay rendering the question as it was: the open-count badge (`client/src/components/EntityHeader.vue:30-33`)
+  still counts it, and its own status badge (`:43-49`) still says `open`. Every *other* tab is repainted correctly by
+  the frame, which is the tell — the one tab that is wrong is the one that made the change, and the panel it was made
+  in is showing the new status two layers up.
+  Build: emit `written` from `toggleStatus` the way the add and the relink do, carrying the row the server answered
+  with and the ids it is linked to. `questionTouchesPanel` (`WikiLayout.vue:1923`) needs nothing new — a status change
+  moves no links, and it falls back to the open-question list the panel is already holding — so this is the emit and
+  the log line that names it, nothing else.
+  Files: `client/src/components/OpenQuestionPanel.vue`,
+  `client/src/components/OpenQuestionPanel.test.js`, `client/src/components/WikiLayout.test.js`; no server file.
+  Verify: `cd client && yarn test --run` with cases for: a resolve emitting `written` with the server's row; a reopen
+  doing the same; a refused toggle emitting nothing (nothing landed, so nothing to repaint); the layout refetching the
+  open entity on that emit only when the question is one of its own, and not otherwise; and the row still leaving the
+  list when the pill down no longer matches it. `cd client && yarn build`; `cd server && yarn test` unchanged.
+  Out of scope: the status pills' own query, the frame payloads (KOL-116 settled them), the toast rule — this tab made
+  the write and says so in the panel — and the two verbs the panel still lacks (KOL-186).
+
+- [ ] **(KOL-183) A tag renamed or removed in Settings leaves the sidebar filtering on a tag that is gone** [proposed]
+  KOL-167 built `repairCategoryFilter` (`client/src/components/WikiLayout.vue:830`) for exactly this failure one axis
+  over: a category filter standing on a type that was just renamed or removed matches nothing, so the sidebar shows 0
+  entities under a filter the user cannot act on. Tags have the same two writes and no repair. `TagSettings.vue`
+  renames a tag workspace-wide (`:163`, which *merges* when the new name already exists — `server/src/routes/tags.js:155-157`
+  adds then pulls) and removes one (`:175`), and both emit a bare `changed` (`:166`, `:182`) that the layout answers
+  with `loadEntities('Settings → Tags changed')` and nothing else (`WikiLayout.vue:573`). `activeTag` is untouched, and
+  it is an exact-name match over each row's `tags` (`client/src/composables/useFilters.js:158`), so after renaming
+  `zephyr` → `zephyr-line` while standing on `#zephyr` the refetched list filters to empty. The pill is still rendered
+  (`client/src/components/EntitySidebar.vue:76`), which makes this milder than KOL-167's invisible filter and no less
+  wrong: the sidebar says `#zephyr ✕` over an empty workspace, and the tag it names no longer exists on anything.
+  Build: `TagSettings.vue` emits `{ from, to }` — `to` the new name for a rename or a merge, `null` for a removal —
+  and the layout gets `repairTagFilter(from, to, source)` beside `repairCategoryFilter`, written to the same rule: do
+  nothing unless the filter is standing on `from`, then follow a rename to `to` and clear to no tag on a removal,
+  logging which it did and what told it. The existing refetch stays; it is the filter, not the list, that is stale.
+  Files: `client/src/components/TagSettings.vue`, `client/src/components/WikiLayout.vue`,
+  `client/src/components/TagSettings.test.js`, `client/src/components/WikiLayout.test.js`.
+  Verify: `cd client && yarn test --run` with cases for: a rename while filtering on the old name moving the filter to
+  the new one; a rename of a tag the filter is *not* on changing nothing; a removal clearing the filter; a merge
+  behaving as the rename it is; the repair logging its source at `light`; and the entity refetch still happening in
+  all four. `cd client && yarn build`; `cd server && yarn test` unchanged — no server file is touched.
+  Out of scope: a `tag:*` SSE frame so another tab's filter is repaired too (the server broadcasts only the per-entity
+  `entity:updated` its rename writes, and a new frame is a payload decision of its own); bulk tagging; tag colours; and
+  any change to `GET /tags` or to how pills are rendered.
+
+- [ ] **(KOL-184) Relationship-type writes reach no other tab, and no open panel in the tab that made them** [proposed]
+  `server/src/routes/relationshipTypes.js` never imports `broadcast`: its create (`:134`), rename (`:188`) and delete
+  (`:265`) are the last registry writes in the product that go out silently. The same argument `useEvents.js:304-312`
+  records for entity types applies word for word — "a tab that heard neither would offer a category picker missing an
+  option and render a pill for a type that is gone, since the registry loads once on mount" — and
+  `RelationshipsSection.vue` loads the label vocabulary exactly once, in `onMounted` (`:417-423`), into a ref that
+  feeds every label field in the section (`:427-437`). Worse than the cross-tab case: `RelationshipTypeSettings.vue`
+  is mounted with no `@changed` at all (`WikiLayout.vue:563`), so a label added or renamed in Settings is not offered
+  by the detail panel sitting behind that overlay in the *same* tab either, and a deleted one is still suggested —
+  which is the `owns`/`Owns` drift this vocabulary was built to prevent (KOL-159, KOL-165), arriving through the one
+  screen built to manage it.
+  Build: three frames mirroring `routes/entityTypes.js:303-350` — `relationship-type:created`, `:updated`,
+  `:deleted`, workspace-scoped, each carrying the whole row (and the old name on a rename, because that is what a tab
+  has on screen) and excluding the writing client; register them in `client/src/composables/useEvents.js` beside the
+  `entity-type:*` three; have `RelationshipsSection.vue` patch its own list from each frame rather than refetch; and
+  give `RelationshipTypeSettings.vue` a `changed` emit the layout hands to the open section, so the writing tab is
+  current too. `RELATIONSHIP_TYPE_LOG_LEVEL` already names both halves, so each frame logs its source at `light`.
+  Files: `server/src/routes/relationshipTypes.js`, `client/src/composables/useEvents.js`,
+  `client/src/components/RelationshipsSection.vue`, `client/src/components/RelationshipTypeSettings.vue`,
+  `client/src/components/WikiLayout.vue`, `server/tests/http/relationshipTypes.test.js`,
+  `client/src/composables/useEvents.test.js`, `client/src/components/RelationshipsSection.test.js`, `docs/api.md`.
+  Verify: `cd server && yarn test` with cases for: each of the three verbs broadcasting once, scoped to its workspace,
+  with the writing client excluded; a rename carrying both names; and a refused write (the 400s, the exact-name 409)
+  broadcasting nothing. `cd client && yarn test --run` with cases for: a frame adding, renaming and removing a label
+  in an open section's suggestions without a request; a Settings write reaching the open section in the same tab; and
+  a typed label that matches nothing still saving verbatim. `cd client && yarn build`.
+  Out of scope: a unique index behind the exact-name checks (the model's index is deliberately non-unique — see the
+  KOL-165 Decision Log entry); paging or capping `GET /relationship-types`; the `?q=` fuzzy filter; and changing which
+  labels a group or a member may hold.
+
+- [ ] **(KOL-185) `GET /conversations` answers with every chat the user has ever saved: no cap, no cursor** [proposed]
+  `server/src/routes/conversations.js:111-130` is `find(filter).sort({ updatedAt: -1 }).select(…).lean()` with no
+  `.limit()` of any kind, and `client/src/api/conversations.js:15` asks for it whole (`ChatPanel.vue:232`). It is the
+  last list route in the product with neither a cap nor a cursor: `/entities` pages (KOL-067), `/open-questions`
+  (KOL-092), `/relationship-groups`, `/drafts` (KOL-172) and the activity feed (`routes/changelog.js:306`) all take
+  `?limit=`/`?after=` through `lib/searchFilter.js`, and `GET /entities/:id/history` at least caps
+  (`changelog.js:205`). A saved chat is created by every conversation the assistant holds and nothing ages one out,
+  so this grows for the life of an account — and KOL-067's own out-of-scope line already says the wrong thing about
+  it ("pagination for `/conversations`, `/drafts` and `GET /entities/:id/history`, **which already cap at 50**"):
+  two of those three do, and this one caps at nothing.
+  Build: the cursor the other routes have, with the one wrinkle this list carries — it is newest-*updated* first, and
+  `idCursor` (`lib/searchFilter.js:175`) is keyed on `_id` alone, so the cursor is the compound `(updatedAt, _id)`
+  pair rather than a bare id. Keep the `updatedAt: -1` sort: a chat that was just continued or renamed belongs at the
+  top, which is the whole point of it. No `?limit=` keeps answering the bare array it answers today, `?limit=` opts
+  into `{ items, nextAfter }`, an unusable cursor is 400 with nothing read — the contract `/drafts` and
+  `/open-questions` already publish — and `ChatPanel.vue` walks it the way `DraftList.vue` does: append, paint after
+  the first page, and a page that fails keeps what arrived and says so. While in that route, drop the dead
+  `messageCount: undefined` at `:128`: `JSON.stringify` removes the key, so the comment above it promises a count no
+  client has ever received and nothing reads.
+  Files: `server/src/routes/conversations.js`, `client/src/api/conversations.js`,
+  `client/src/components/ChatPanel.vue`, `server/tests/http/conversations.test.js`,
+  `client/src/components/ChatPanel.test.js`, `docs/api.md`.
+  Verify: `cd server && yarn test` with cases for: no `?limit=` answering the bare array unchanged; `?limit=2`
+  answering the envelope with the two most recently updated chats and a cursor that walks the rest exactly once;
+  two chats sharing an `updatedAt` each appearing once across the walk (the reason the cursor is compound);
+  `?limit=0`, `?limit=abc`, `?limit=-1` and `?limit[$gt]=1` all meaning no limit and `?limit=9999` clamped; a
+  malformed `?after=` refused 400; and another user's or another workspace's chats never appearing on any page
+  (`lib/personalScope.js` unchanged). `cd client && yarn test --run` with a two-page load ending with every chat
+  listed and a failed second page keeping the first. `cd client && yarn build`.
+  Out of scope: a total count; filtering the list by provider or model; moving a chat between workspaces or sharing
+  one (KOL-091 settled both as out); capping or paging `GET /tags`, `/entity-types` and `/relationship-types`; and
+  any change to how a conversation's messages are loaded by id.
+
+- [ ] **(KOL-186) A question is editable and deletable where it is read in context, and from nowhere else** [proposed]
+  `docs/wishlist.md` carries it: "Editing a question's text in the panel is still open — it is editable where it is
+  read in context — as are deleting one from the panel". The entity header has both verbs: the pencil
+  (`client/src/components/EntityHeader.vue:127`) opens the row's text inline and `PUT`s it (`:600-607`), and the ✕
+  asks first and then deletes (`:102`, `:141`, `:661`). `OpenQuestionPanel.vue` — the one screen that lists a whole
+  workspace's questions (KOL-152), the one the `q` key opens, and the only place a question attached to nothing is
+  reachable at all — imports `getOpenQuestionPage`, `createOpenQuestion`, `setOpenQuestionStatus` and
+  `setOpenQuestionEntries` (`:180-186`) and neither of the other two, although `renameOpenQuestion`
+  (`client/src/api/openQuestions.js:95`) and `deleteOpenQuestion` (`:117`) are already written and the routes already
+  answer (`server/src/routes/openQuestions.js:187` for the text, `:246` for the delete). So a typo in a question asked
+  from the panel is fixed by hunting down an entity it is attached to, and a question asked by mistake can be resolved
+  but never removed from the screen that asked it.
+  Build: the pencil and the confirmed ✕ the header already has, on the panel's rows, under the same `canWrite` gate as
+  the status badge and the relink form, and mutually exclusive with an open relink picker. The row is replaced with
+  **what came back**, not what was typed, which is this panel's rule for both of its existing writes; a refused edit
+  keeps the typed text in the open editor (KOL-156); a delete drops the row and clears it from `syncInserts`; and both
+  emit `written` so the entity behind the overlay repaints, with the `question:updated`/`question:deleted` frames
+  (KOL-116) carrying them to every other tab through the `applyFrame` already there.
+  Files: `client/src/components/OpenQuestionPanel.vue`, `client/src/components/OpenQuestionPanel.test.js`; no server
+  file changes.
+  Verify: `cd client && yarn test --run` with cases for: a saved edit showing the server's text and not the typed one;
+  a refused edit keeping the typed text in the open editor; an edit to the same text writing nothing; the ✕ asking
+  before it deletes and deleting nothing when the confirmation is dismissed; a deleted row leaving the list; both
+  writes logging their source at `light`; and a viewer (`canWrite: false`) seeing neither control. `cd client && yarn
+  build`; `cd server && yarn test` unchanged.
+  Out of scope: any sort other than newest-first and any filter beyond the status pills (both still open in
+  `docs/wishlist.md`); editing which entities a question is about, which is the relink form (KOL-173); the entity
+  header, which needs no change; and the missing `written` on `toggleStatus` (KOL-182).
+
+- [ ] **(KOL-187) Reordering a block needs a mouse: the drag handle is an unfocusable span** [proposed]
+  KOL-178 put reordering in the detail panel over `vuedraggable`, and `docs/wishlist.md` records what it left: "**keyboard
+  reordering is still open** — the accessibility half". The handle is a bare `<span class="drag-handle">⠿</span>`
+  (`client/src/components/BlockList.vue:52-56`, and the same markup in
+  `client/src/components/EntityEditor.vue:82`) — no `tabindex`, no role, no accessible name, and no key handler
+  anywhere in either file. Reordering an entity's content is therefore pointer-only on both surfaces that offer it, so
+  a keyboard or screen-reader user can write a block, edit it, delete it and never move it; the glyph is also
+  unreachable and unnamed, so nothing announces that the row can be moved at all.
+  Build: make the handle a real `<button type="button">` with an accessible name that says which block it moves and
+  where it is ("Move *quote* block, 2 of 5"), and bind the move to the arrow keys while it holds focus — one slot per
+  press, focus staying on the handle across the move so a run of presses walks a block through the list. The write is
+  the one that already exists: build the new sequence and hand it to `applyReorder` (`BlockList.vue:410`) through the
+  `draggableBlocks` setter (`:338`), so the whole-`blocks` payload, the `canReorder` gate (`:356`), the in-flight lock,
+  the refetch-landed-under-the-drag check and KOL-156's put-it-back-on-a-refusal all hold unchanged and a keyboard move
+  is indistinguishable from a drag to the server. A move announces itself in an `aria-live` region, and the existing
+  `inlineEditLog` line names the key as its source the way it names the drag. The key goes in the
+  `useKeyboardShortcuts` map only if it is global; a handle-local binding is not a global shortcut and does not belong
+  in the `?` cheatsheet.
+  Files: `client/src/components/BlockList.vue`, `client/src/components/EntityEditor.vue`,
+  `client/src/components/BlockList.test.js`, `client/src/components/EntityEditor.test.js`.
+  Verify: `cd client && yarn test --run` with cases for: the handle being focusable and carrying a name that says the
+  block and its position; an arrow press moving the block one slot and writing the same whole-`blocks` payload a drag
+  writes; focus still on the handle after the move; a press at either end of the list writing nothing; a press while an
+  inline editor holds the edit lock, while a write is in flight, and for a viewer all writing nothing; a refused
+  keyboard move putting the order back and showing the same notice a refused drag does; and the folded timeline still
+  keeping its events' relative order. `cd client && yarn build`; `cd server && yarn test` unchanged — no server file is
+  touched.
+  Out of scope: dragging with a pointer, which works; moving a block between entities; the fold itself (KOL-177); a
+  user-configurable binding (still open from KOL-072); and any change to the server's `normalizeBlockOrder`.
 
 ## Blocked Items
 
