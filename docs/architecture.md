@@ -175,6 +175,10 @@ gate as the wiki connector's, on an endpoint whose token runs commands on the bo
 | `bridge_kb_status` | Chat side, answer from here first: where each repo's routine stands as last synced |
 | `bridge_kb_items` | Chat side: items filtered by state, needs-human, proposed, unreviewed, ungraded, or keyword |
 | `bridge_kb_item` | Chat side: one item's state, merge sha, blocked detail, review/grade counts |
+| `bridge_sync_live` | Box side: replace the host's live view (fires running and what each is on, slot waits, next fire, the last 50 fires, when each repo's queue was last read). Applied directly |
+| `bridge_routine_now` | Chat side: what the routine is doing right now, the next fire, and why the last fire stopped; says how old the view is |
+| `bridge_routine_runs` | Chat side: recent fires, newest first, with each one's repo, decision, reasons and item outcomes |
+| `bridge_item_status` | Chat side: "has the routine started on these?" One plain status per id: running, done, blocked, claimed, queued (place in line), waiting, needs-human, proposed, unknown |
 
 The `bridge_kb_*` tools read the **routine knowledge base** — `RoutineRepo` and `RoutineItem`, filled by
 the steadfast-ai box every few minutes from each repo's `ops/routine` ledger and review files. The box
@@ -182,6 +186,11 @@ is the source of truth; this is its cache, so a chat answers "where does the rou
 round trip to the box and reaches for `bridge_send` only for what the cache cannot hold (an item's
 body, a diff, review text, a live session). Nothing in it is a Draft: a machine transcribing a
 machine's ledger is not a model's guess, so it applies directly (decision log, 2026-09-22).
+
+`bridge_routine_now`, `bridge_routine_runs` and `bridge_item_status` add the **live view** —
+`RoutineLive`, one document per host, pushed by the box's poller every few minutes and at each
+claim and fire end. The knowledge base says what the queue and ledger hold; the live view says what
+is moving, and `bridge_item_status` folds the two into one answer per item (2026-12-14).
 
 ## Auth
 Session cookies (bcrypt, 12 rounds) for browsers plus WebAuthn passkeys; bearer token for MCP.

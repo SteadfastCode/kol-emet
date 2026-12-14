@@ -890,6 +890,28 @@ deleted, and hidden from `bridge_kb_items`.
   needsHuman: bool, proposed: bool, notBefore: string|null, dependsOn: string[], attempts: number,
   claimedAt, completedAt, mergeSha, blockedAt, blockedDetail, acked: bool, lastRunId,
   review: { localFindings, localModel, reviewedAt, gradedAt, confirmed, falsePositive, duplicate },
+  priority: bool,                                  // [priority]: claimed first in its repo
+  bucket: string|null, why: string|null,           // the box's bucketing: eligible | waiting | needs-human | proposed | …; why a waiting item waits
+  position: number|null,                           // place in line among the repo's eligible items, 1 = next
+  filedAt: Date|null, filedBy: string|null,        // the ledger note a queue.add left
   missingSince: Date|null, syncedAt: Date, createdAt, updatedAt
+}
+```
+
+## RoutineLive
+
+Collection `routinelives`. What the box's routine is doing right now, as its poller last pushed it
+(`bridge_sync_live`). One document per `{ workspaceId, host }` (unique), replaced whole. The
+knowledge base above is the queue; this is the fires.
+
+```js
+{
+  _id: ObjectId, workspaceId: ObjectId|null, host: string, syncedAt: Date,
+  running: [{ repo, runId, phase, item, title, attempt, startedAt, heartbeatAt, turns, lastTool: { name, target, at }, lastText }],
+  waiting: [{ id, since, reason }],                // fire-now presses waiting at the concurrency cap
+  nextFireAt: Date|null, fireEveryMin: number|null,
+  fires: [{ runId, at, decision, picked, reasons: string[], durationMin, manual, items: [{ item, ok, settled, killed, minutes }] }],  // oldest first, ≤ 50
+  checked: Map<repo, Date>,                        // when the box last read each repo's queue (a sync is skipped when nothing changed)
+  createdAt, updatedAt
 }
 ```

@@ -23,7 +23,19 @@ const routineItemSchema = new mongoose.Schema(
     notBefore: { type: String, default: null },
     dependsOn: { type: [String], default: [] },
     attempts: { type: Number, default: 0 },
+    // `[priority]`: claimed before any other eligible item in its repo.
+    priority: { type: Boolean, default: false },
+    // Where the routine would put it, from the box's own bucketing (orchestrator queue.js
+    // bucketItems): claimed | eligible | waiting | needs-human | proposed | blocked | unreviewed,
+    // null for a done-and-acked item or a box too old to send it. `why` says what a waiting item
+    // waits on; `position` is its place in line among the repo's eligible items, 1 = next.
+    bucket: { type: String, default: null },
+    why: { type: String, default: null },
+    position: { type: Number, default: null },
     // From the ledger.
+    // When and by what the item was filed (the ledger note a queue.add leaves), if the ledger says.
+    filedAt: { type: Date, default: null },
+    filedBy: { type: String, default: null },
     claimedAt: { type: Date, default: null },
     completedAt: { type: Date, default: null },
     mergeSha: { type: String, default: null },

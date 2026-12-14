@@ -48,6 +48,8 @@ import BridgeMessage from '../models/BridgeMessage.js';
 import BridgePresence from '../models/BridgePresence.js';
 import RoutineRepo from '../models/RoutineRepo.js';
 import RoutineItem, { ROUTINE_ITEM_STATES } from '../models/RoutineItem.js';
+import RoutineLive from '../models/RoutineLive.js';
+import { itemStatus, runningView, fireView, freshness, lastFireFor } from '../lib/routineStatus.js';
 import { mcpWorkspaceId } from '../lib/mcpWorkspace.js';
 import { setMcpUser } from '../lib/mcpUserStore.js';
 // The approval form binds the MCP identity, so it is behind a live-session
@@ -398,6 +400,9 @@ export function createBridgeServer(req = null) {
     itemId: z.string().max(64), title: z.string().max(500), state: z.enum(ROUTINE_ITEM_STATES),
     needsHuman: z.boolean().optional(), proposed: z.boolean().optional(), notBefore: z.string().nullable().optional(),
     dependsOn: z.array(z.string()).optional(), attempts: z.number().int().optional(),
+    // Since 2026-12-14; an older box omits them and they stay null.
+    priority: z.boolean().optional(), bucket: z.string().max(32).nullable().optional(), why: z.string().max(300).nullable().optional(),
+    position: z.number().int().nullable().optional(), filedAt: z.string().nullable().optional(), filedBy: z.string().max(64).nullable().optional(),
     claimedAt: z.string().nullable().optional(), completedAt: z.string().nullable().optional(), mergeSha: z.string().nullable().optional(),
     blockedAt: z.string().nullable().optional(), blockedDetail: z.string().max(4000).nullable().optional(), acked: z.boolean().optional(), lastRunId: z.string().nullable().optional(),
     review: z.object({
@@ -408,7 +413,8 @@ export function createBridgeServer(req = null) {
   const date = (v) => (v ? new Date(v) : null);
   const itemView = (d) => ({
     repo: d.repo, item: d.itemId, title: d.title, state: d.state, needs_human: d.needsHuman, proposed: d.proposed, not_before: d.notBefore,
-    depends_on: d.dependsOn, attempts: d.attempts, claimed_at: d.claimedAt, completed_at: d.completedAt, merge_sha: d.mergeSha,
+    depends_on: d.dependsOn, attempts: d.attempts, priority: d.priority ?? false, bucket: d.bucket ?? null, why: d.why ?? null, position: d.position ?? null,
+    filed_at: d.filedAt ?? null, filed_by: d.filedBy ?? null, claimed_at: d.claimedAt, completed_at: d.completedAt, merge_sha: d.mergeSha,
     blocked_at: d.blockedAt, blocked_detail: d.blockedDetail, acked: d.acked, last_run: d.lastRunId,
     review: d.review?.reviewedAt || d.review?.localFindings != null ? {
       local_findings: d.review.localFindings, local_model: d.review.localModel, reviewed_at: d.review.reviewedAt,
@@ -459,7 +465,9 @@ export function createBridgeServer(req = null) {
         seen.add(it.itemId);
         const fields = {
           title: it.title, state: it.state, needsHuman: it.needsHuman ?? false, proposed: it.proposed ?? false, notBefore: it.notBefore ?? null,
-          dependsOn: it.dependsOn ?? [], attempts: it.attempts ?? 0, claimedAt: date(it.claimedAt), completedAt: date(it.completedAt), mergeSha: it.mergeSha ?? null,
+          dependsOn: it.dependsOn ?? [], attempts: it.attempts ?? 0,
+          priority: it.priority ?? false, bucket: it.bucket ?? null, why: it.why ?? null, position: it.position ?? null, filedAt: date(it.filedAt), filedBy: it.filedBy ?? null,
+          claimedAt: date(it.claimedAt), completedAt: date(it.completedAt), mergeSha: it.mergeSha ?? null,
           blockedAt: date(it.blockedAt), blockedDetail: it.blockedDetail ?? null, acked: it.acked ?? false, lastRunId: it.lastRunId ?? null,
           review: {
             localFindings: it.review?.localFindings ?? null, localModel: it.review?.localModel ?? null, reviewedAt: date(it.review?.reviewedAt),
@@ -499,9 +507,11 @@ export function createBridgeServer(req = null) {
       repo: z.string().optional(), state: z.enum(ROUTINE_ITEM_STATES).optional(),
       needs_human: z.boolean().optional(), proposed: z.boolean().optional(),
       unreviewed: z.boolean().optional().describe('done and not acked'), ungraded: z.boolean().optional().describe('has a local review and no grade'),
-      q: z.string().optional().describe('substring of the title or id, case-insensitive'), limit: z.number().int().min(1).max(200).optional().describe('Default 50'),
+      q: z.string().optional().describe('substring of the title or id, case-insensitive'),
+      items: z.array(z.string()).max(200).optional().describe('Exactly these ids, e.g. the ones you just filed'),
+      limit: z.number().int().min(1).max(200).optional().describe('Default 50'),
     },
-    async ({ repo, state, needs_human, proposed, unreviewed, ungraded, q, limit = 50 }) => {
+    async ({ repo, state, needs_human, proposed, unreviewed, ungraded, q, items, limit = 50 }) => {
       const workspaceId = await mcpWorkspaceId();
       const query = { workspaceId, missingSince: null };
       if (repo) query.repo = repo;
@@ -510,6 +520,7 @@ export function createBridgeServer(req = null) {
       if (proposed !== undefined) query.proposed = proposed;
       if (unreviewed) { query.state = 'done'; query.acked = false; }
       if (ungraded) { query['review.reviewedAt'] = { $ne: null }; query['review.gradedAt'] = null; }
+      if (items?.length) query.itemId = { $in: items };
       if (q) { const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'); query.$or = [{ title: re }, { itemId: re }]; }
       const docs = await RoutineItem.find(query).sort({ completedAt: -1, blockedAt: -1, claimedAt: -1, itemId: -1 }).limit(limit).lean();
       return json({ count: docs.length, items: docs.map(itemView) });
@@ -528,10 +539,161 @@ export function createBridgeServer(req = null) {
     }
   );
 
+
+  // ─── What the routine is doing now: the box's live view ────────────────────────────────────────
+  //
+  // The knowledge base above is the queue and the ledger; this is the fires. Added 2026-12-14 after
+  // a Plumb session could not say whether the routine had started on items it had just filed
+  // without a bridge_send round trip. The box pushes it from its poller every few minutes and at
+  // each claim and fire end; one document per host (RoutineLive), replaced whole.
+
+  const RunningInput = z.object({
+    repo: z.string().max(100), runId: z.string().max(64).nullable().optional(), phase: z.string().max(32).nullable().optional(),
+    item: z.string().max(64).nullable().optional(), title: z.string().max(500).nullable().optional(), attempt: z.number().int().nullable().optional(),
+    startedAt: z.string().nullable().optional(), heartbeatAt: z.string().nullable().optional(), turns: z.number().int().nullable().optional(),
+    lastTool: z.object({ name: z.string().max(100), target: z.string().max(300).optional(), at: z.string().nullable().optional() }).nullable().optional(),
+    lastText: z.string().max(600).nullable().optional(),
+  });
+  const FireInput = z.object({
+    runId: z.string().max(64), at: z.string().nullable().optional(), decision: z.string().max(64).nullable().optional(),
+    picked: z.string().max(100).nullable().optional(), reasons: z.array(z.string().max(500)).max(20).optional(),
+    durationMin: z.number().nullable().optional(), manual: z.boolean().optional(),
+    items: z.array(z.object({
+      item: z.string().max(64), ok: z.boolean().nullable().optional(), settled: z.boolean().nullable().optional(),
+      killed: z.string().max(100).nullable().optional(), minutes: z.number().nullable().optional(),
+    })).max(20).optional(),
+  });
+
+  /** Every host's live view folded into one: the box is one host today, and a second must not hide the first. */
+  async function loadLive(workspaceId) {
+    const docs = await RoutineLive.find({ workspaceId }).lean();
+    if (!docs.length) return null;
+    const oldest = docs.reduce((a, b) => (a.syncedAt <= b.syncedAt ? a : b));
+    const checked = {};
+    for (const d of docs) {
+      for (const [repo, at] of Object.entries(d.checked ?? {})) if (!checked[repo] || at > checked[repo]) checked[repo] = at;
+    }
+    const next = docs.map((d) => d.nextFireAt).filter(Boolean).sort((a, b) => a - b)[0] ?? null;
+    return {
+      hosts: docs.map((d) => d.host).sort(),
+      syncedAt: oldest.syncedAt,
+      running: docs.flatMap((d) => d.running ?? []),
+      waiting: docs.flatMap((d) => d.waiting ?? []),
+      nextFireAt: next,
+      fireEveryMin: docs.find((d) => d.fireEveryMin)?.fireEveryMin ?? null,
+      fires: docs.flatMap((d) => d.fires ?? []).sort((a, b) => new Date(a.at ?? 0) - new Date(b.at ?? 0)),
+      checked,
+    };
+  }
+  const nextFireView = (live, now) => (live?.nextFireAt ? { at: live.nextFireAt.toISOString(), in_minutes: Math.max(0, Math.round((live.nextFireAt - now) / 60000)), every_minutes: live.fireEveryMin ?? null } : null);
+
+  server.tool(
+    'bridge_sync_live',
+    'Box side only: replace this host\'s live routine view — the fires running now and what each is on, fires waiting for a slot, the next timer tick, the recent fires, and when each repo\'s queue was last read. Applied directly.',
+    {
+      host: z.string().max(100), synced_at: z.string().describe('ISO time the box built this view'),
+      running: z.array(RunningInput).max(20),
+      waiting: z.array(z.object({ id: z.string().max(100), since: z.string().nullable().optional(), reason: z.string().max(500).nullable().optional() })).max(20).optional(),
+      next_fire_at: z.string().nullable().optional(), fire_every_min: z.number().nullable().optional(),
+      fires: z.array(FireInput).max(50).optional().describe('Recent fires, oldest first'),
+      checked: z.record(z.string()).optional().describe('repo -> ISO time the box last read its queue'),
+    },
+    async (a) => {
+      const workspaceId = await mcpWorkspaceId();
+      const syncedAt = new Date(a.synced_at);
+      if (Number.isNaN(syncedAt.getTime())) return fail('bridge_sync_live', `synced_at is not a date: ${a.synced_at}`);
+      const fields = {
+        syncedAt,
+        running: a.running.map((r) => ({ ...r, startedAt: date(r.startedAt), heartbeatAt: date(r.heartbeatAt), lastTool: r.lastTool ? { ...r.lastTool, at: date(r.lastTool.at) } : null })),
+        waiting: (a.waiting ?? []).map((w) => ({ id: w.id, since: date(w.since), reason: w.reason ?? null })),
+        nextFireAt: date(a.next_fire_at), fireEveryMin: a.fire_every_min ?? null,
+        fires: (a.fires ?? []).map((f) => ({ ...f, at: date(f.at), reasons: f.reasons ?? [], items: f.items ?? [] })),
+        checked: Object.fromEntries(Object.entries(a.checked ?? {}).map(([k, v]) => [k, date(v)]).filter(([, v]) => v && !Number.isNaN(v.getTime()))),
+      };
+      // findOne + save/create rather than an upsert, so ownerGuard sees the insert (as bridge_announce).
+      let d = await RoutineLive.findOne({ workspaceId, host: a.host });
+      if (d) { d.set(fields); await d.save(); } else d = await RoutineLive.create({ workspaceId, host: a.host, ...fields });
+      log('normal', `live ${a.host}: ${fields.running.length} running, ${fields.fires.length} fires`);
+      return json({ host: a.host, running: fields.running.length, waiting: fields.waiting.length, fires: fields.fires.length, synced_at: syncedAt });
+    }
+  );
+
+  server.tool(
+    'bridge_routine_now',
+    'ANSWER FROM HERE FIRST. What the routine is doing right now: each running fire (repo, item, phase, minutes in, last tool), fire-now presses waiting for a slot, the next scheduled fire, and the last fire and why it stopped (gate reasons: usage, Daniel active, nothing to pick...). Says how old the view is.',
+    { repo: z.string().optional().describe('Only this repository\'s runs, and its last fire') },
+    async ({ repo }) => {
+      const workspaceId = await mcpWorkspaceId();
+      const now = new Date();
+      const live = await loadLive(workspaceId);
+      const running = (live?.running ?? []).filter((r) => !repo || r.repo === repo).map((r) => runningView(r, now));
+      const last = lastFireFor(live?.fires, repo);
+      return json({
+        ...freshness(live, now),
+        running,
+        idle: running.length === 0,
+        waiting_for_slot: (live?.waiting ?? []).map((w) => ({ id: w.id, since: w.since ? new Date(w.since).toISOString() : null, reason: w.reason ?? null })),
+        next_fire: nextFireView(live, now),
+        last_fire: last ? fireView(last) : null,
+        ...(repo ? { queue_checked_at: live?.checked?.[repo] ? new Date(live.checked[repo]).toISOString() : null } : {}),
+      });
+    }
+  );
+
+  server.tool(
+    'bridge_routine_runs',
+    'ANSWER FROM HERE FIRST. The routine\'s recent fires, newest first: when, which repo each picked, its decision and reasons, and each item it ran with how that ended. The box keeps the last 50.',
+    {
+      repo: z.string().optional().describe('Only fires that picked this repository'),
+      ran_only: z.boolean().optional().describe('Only fires that ran at least one item'),
+      limit: z.number().int().min(1).max(50).optional().describe('Default 10'),
+    },
+    async ({ repo, ran_only, limit = 10 }) => {
+      const workspaceId = await mcpWorkspaceId();
+      const live = await loadLive(workspaceId);
+      const fires = [...(live?.fires ?? [])].reverse()
+        .filter((f) => !repo || f.picked === repo)
+        .filter((f) => !ran_only || (f.items ?? []).length > 0)
+        .slice(0, limit);
+      return json({ ...freshness(live), count: fires.length, fires: fires.map(fireView) });
+    }
+  );
+
+  server.tool(
+    'bridge_item_status',
+    'ANSWER FROM HERE FIRST. Has the routine started on these items? One line per id: running now (phase, minutes in), done (merge sha), blocked (why), claimed, queued (place in line), waiting (on a dependency or a date), needs-human, proposed (needs a promote), or unknown (filed after the box last read the queue). With the next fire, the last fire\'s reasons and how fresh the answer is.',
+    {
+      repo: z.string(),
+      items: z.array(z.string()).min(1).max(50).describe('Item ids, e.g. ["PLB-220", "PLB-221"]'),
+    },
+    async ({ repo, items }) => {
+      const workspaceId = await mcpWorkspaceId();
+      const now = new Date();
+      const [docs, repoDoc, live] = await Promise.all([
+        RoutineItem.find({ workspaceId, repo, itemId: { $in: items } }).lean(),
+        RoutineRepo.findOne({ workspaceId, repo }).lean(),
+        loadLive(workspaceId),
+      ]);
+      const byId = new Map(docs.map((d) => [d.itemId, d]));
+      // When the box last read this repo's queue: its live view's check time, or the last sync that changed something.
+      const checkedAt = live?.checked?.[repo] ?? repoDoc?.syncedAt ?? null;
+      const last = lastFireFor(live?.fires, repo);
+      return json({
+        repo,
+        known_repo: Boolean(repoDoc),
+        queue_checked_at: checkedAt ? new Date(checkedAt).toISOString() : null,
+        live: freshness(live, now),
+        next_fire: nextFireView(live, now),
+        last_fire: last ? fireView(last) : null,
+        items: items.map((id) => itemStatus({ repo, itemId: id, doc: byId.get(id) ?? null, running: live?.running ?? [], checkedAt, now })),
+      });
+    }
+  );
+
   return server;
 }
 
-export const BRIDGE_TOOLS = ['bridge_send', 'bridge_poll', 'bridge_ack', 'bridge_announce', 'bridge_status', 'bridge_history', 'bridge_sync_routine', 'bridge_kb_status', 'bridge_kb_items', 'bridge_kb_item'];
+export const BRIDGE_TOOLS = ['bridge_send', 'bridge_poll', 'bridge_ack', 'bridge_announce', 'bridge_status', 'bridge_history', 'bridge_sync_routine', 'bridge_kb_status', 'bridge_kb_items', 'bridge_kb_item', 'bridge_sync_live', 'bridge_routine_now', 'bridge_routine_runs', 'bridge_item_status'];
 
 // ─── Transport (stateless) ───────────────────────────────────────────────────
 //
