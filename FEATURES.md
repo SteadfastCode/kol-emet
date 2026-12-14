@@ -65,31 +65,6 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [x] **(KOL-180) Clearing the detail panel leaves `detailLoading` stuck true, and has no caller but a test**
-  Found by the grader of KOL-175 (low, `client/src/composables/useEntities.js:192`). `selectEntity(null)` bumps
-  `selectToken`, clears `selectedEntity` and `detailError`, and returns (`:191-198`) — without clearing
-  `detailLoading`. An in-flight select then finds `token !== selectToken` in its `finally` (`:226`) and skips
-  the clear it used to do unconditionally, so the panel's spinner stays armed until some later select settles.
-  It is latent only because nothing in the app passes a falsy id: `closePanel` guards the last-panel case
-  (`client/src/components/WikiLayout.vue:1744-1748`) and every other caller passes an id, so the documented
-  contract "a falsy id clears the panel" (`:189`) has exactly one caller in the tree,
-  `useEntities.test.js:308` — and `selectedEntity` therefore keeps a closed panel's entity indefinitely. The
-  branch is also the only outcome of this function that writes nothing to the log, while every other one names
-  its `source` at `light` or `normal`; `selectEntity(null)`'s `source` defaults to `'unknown'`.
-  Build: clear `detailLoading` in that branch — a cleared panel has nothing loading — log the clear at `light`
-  naming its source the way the failure path does, and give the branch the caller it documents: `closePanel`
-  calls it when no panel is left, so closing the last panel drops the entity instead of leaving it in the
-  composable for the next open to race against.
-  Files: `client/src/composables/useEntities.js`, `client/src/components/WikiLayout.vue`,
-  `client/src/composables/useEntities.test.js`, `client/src/components/WikiLayout.test.js`.
-  Verify: `cd client && yarn test --run` with cases for: a select in flight, then `selectEntity(null)`, leaving
-  `detailLoading` false once the in-flight select settles and the panel cleared; the clear logging its source
-  at `light` (`localStorage.ENTITY_LOAD_LOG_LEVEL = 'light'` plus a `console.log` spy, as the existing cases
-  do); closing the last panel clearing `selectedEntity`; closing a panel that has one underneath still
-  selecting that one, with KOL-175's `detailError` handling unchanged; and a stale select still discarded.
-  `cd client && yarn build`; `cd server && yarn test` unchanged — no server file is touched.
-  Out of scope: `detailError`'s per-panel lifetime, settled by KOL-175; `sidebarLoading` and the page walk in
-  `loadEntities`; the editor panel's own id; and any change to what the detail panel renders while loading.
 
 ## Proposed
 
@@ -312,6 +287,31 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-180) Clearing the detail panel leaves `detailLoading` stuck true, and has no caller but a test** (routine 2026-12-14, 4870123)
+  Found by the grader of KOL-175 (low, `client/src/composables/useEntities.js:192`). `selectEntity(null)` bumps
+  `selectToken`, clears `selectedEntity` and `detailError`, and returns (`:191-198`) — without clearing
+  `detailLoading`. An in-flight select then finds `token !== selectToken` in its `finally` (`:226`) and skips
+  the clear it used to do unconditionally, so the panel's spinner stays armed until some later select settles.
+  It is latent only because nothing in the app passes a falsy id: `closePanel` guards the last-panel case
+  (`client/src/components/WikiLayout.vue:1744-1748`) and every other caller passes an id, so the documented
+  contract "a falsy id clears the panel" (`:189`) has exactly one caller in the tree,
+  `useEntities.test.js:308` — and `selectedEntity` therefore keeps a closed panel's entity indefinitely. The
+  branch is also the only outcome of this function that writes nothing to the log, while every other one names
+  its `source` at `light` or `normal`; `selectEntity(null)`'s `source` defaults to `'unknown'`.
+  Build: clear `detailLoading` in that branch — a cleared panel has nothing loading — log the clear at `light`
+  naming its source the way the failure path does, and give the branch the caller it documents: `closePanel`
+  calls it when no panel is left, so closing the last panel drops the entity instead of leaving it in the
+  composable for the next open to race against.
+  Files: `client/src/composables/useEntities.js`, `client/src/components/WikiLayout.vue`,
+  `client/src/composables/useEntities.test.js`, `client/src/components/WikiLayout.test.js`.
+  Verify: `cd client && yarn test --run` with cases for: a select in flight, then `selectEntity(null)`, leaving
+  `detailLoading` false once the in-flight select settles and the panel cleared; the clear logging its source
+  at `light` (`localStorage.ENTITY_LOAD_LOG_LEVEL = 'light'` plus a `console.log` spy, as the existing cases
+  do); closing the last panel clearing `selectedEntity`; closing a panel that has one underneath still
+  selecting that one, with KOL-175's `detailError` handling unchanged; and a stale select still discarded.
+  `cd client && yarn build`; `cd server && yarn test` unchanged — no server file is touched.
+  Out of scope: `detailError`'s per-panel lifetime, settled by KOL-175; `sidebarLoading` and the page walk in
+  `loadEntities`; the editor panel's own id; and any change to what the detail panel renders while loading.
 - [x] **(KOL-181) Backlog audit: file new candidates under Proposed** [not-before: 2026-12-14] (routine 2026-12-14, b7cbd9d)
   A standing upkeep item, last on purpose: it runs only when nothing above it is claimable. Candidate sources, in
   order: `docs/roadmap.md`, `docs/build-plan.md`, `docs/generator-v1-plan.md` "Remaining work", `docs/wishlist.md`,

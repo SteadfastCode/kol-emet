@@ -65,7 +65,7 @@
     "KOL-180": {
       "order": 4,
       "title": "Clearing the detail panel leaves `detailLoading` stuck true, and has no caller but a test",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-180",
