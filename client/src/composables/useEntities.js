@@ -11,7 +11,8 @@ import { getEntityPage, getEntity, createEntity, updateEntity, deleteEntity, ENT
  *   light   — every failed page, naming the load's source, which page it was,
  *             and how much of the workspace was already on screen; and every
  *             failed `selectEntity`, naming where the open came from, the
- *             status, and whether the panel kept what it was showing
+ *             status, and whether the panel kept what it was showing; and
+ *             every clear of the panel, naming what closed it
  *   normal  — light, plus each load and page that landed (with its source) and
  *             each page discarded because a newer load took the list; plus each
  *             entity selected or discarded as stale, with its source
@@ -185,7 +186,11 @@ export function useEntities() {
    *   reader is reading because a refetch timed out would be a worse answer
    *   than the slightly stale ones.
    *
-   * @param {string|null} id the entity to show; a falsy id clears the panel
+   * @param {string|null} id the entity to show; a falsy id clears the panel —
+   *   the entity, the recorded failure and the loading flag all go, because
+   *   there is no panel left to render any of them (KOL-180). The layout calls
+   *   it that way when the last panel is closed, so a closed panel's entity is
+   *   not left here for the next open to race against.
    * @param {string} source names the caller, for the log and the error record
    */
   async function selectEntity(id, source = 'unknown') {
@@ -194,6 +199,13 @@ export function useEntities() {
       selectToken += 1;
       selectedEntity.value = null;
       detailError.value = null;
+      // A cleared panel has nothing loading in it (KOL-180). The bump above
+      // makes the in-flight select stale, and a stale select skips the clear in
+      // its own `finally` — so this is the only place left that can lower the
+      // flag, and without it the panel's spinner stays armed until some later
+      // select settles.
+      detailLoading.value = false;
+      log('light', `cleared the panel (source: ${source}; the entity it was showing and any failure recorded for it are dropped, and nothing is loading into it)`);
       return;
     }
     const token = ++selectToken;

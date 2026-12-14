@@ -77,13 +77,16 @@ vi.mock('../composables/useEntities.js', async (importOriginal) => {
     },
   };
 });
-// Mocked for the paged-load group, which is the only one that reaches it: the
-// real composable calls getEntityPage, and nothing in a test should fetch.
-const { getEntityPage, searchEntities } = vi.hoisted(() => ({ getEntityPage: vi.fn(), searchEntities: vi.fn() }));
+// Mocked for the groups that reach it over the real composable: the paged load calls
+// getEntityPage, the close-the-panel group at the bottom opens an entity through getEntity
+// (KOL-180), and nothing in a test should fetch.
+const { getEntityPage, getEntity, searchEntities } = vi.hoisted(() => ({
+  getEntityPage: vi.fn(), getEntity: vi.fn(), searchEntities: vi.fn(),
+}));
 vi.mock('../api/entities.js', () => ({
   ENTITY_PAGE_SIZE: 200,
-  getEntityPage, searchEntities,
-  getEntities: vi.fn(), getEntity: vi.fn(), createEntity: vi.fn(),
+  getEntityPage, getEntity, searchEntities,
+  getEntities: vi.fn(), createEntity: vi.fn(),
   updateEntity: vi.fn(), deleteEntity: vi.fn(),
   getEntityHistory: vi.fn(), rollbackEntity: vi.fn(),
   getDeletedEntities: vi.fn(), restoreEntity: vi.fn(),
@@ -3318,5 +3321,129 @@ describe('WikiLayout an entity that did not open', () => {
 
     expect(wrapper.findComponent(EntityDetail).exists()).toBe(true);
     expect(wrapper.find('.panel-failed').exists()).toBe(false);
+  });
+});
+
+/**
+ * What closing a panel leaves behind (KOL-180).
+ *
+ * The composable holds the entity the detail panel renders, and closing the last panel used to
+ * leave it holding the one that had just been dismissed: `closePanel` dropped the panel and the
+ * failure record but never told the composable the panel was gone. The next open then rendered the
+ * *previous* entity under the new panel's title for as long as `GET /entities/:id` took — the same
+ * shape of bug KOL-175 fixed for a failed open, in the window before one answers. So the last close
+ * calls `selectEntity(null, …)`, the composable's documented way to say there is no panel: it drops
+ * the entity, the failure record and the loading flag together.
+ *
+ * A panel with one underneath is the other branch and is unchanged: the one underneath is selected
+ * again, and KOL-175's rule about whose failure record it is still holds.
+ *
+ * Falsification: drop the `selectEntity(null, …)` call and the first case renders the closed
+ * panel's entity under the next panel's title; call it in both branches and the second case stops
+ * selecting the panel underneath.
+ */
+describe('WikiLayout closing a panel', () => {
+  const P1 = { _id: 'p1', title: 'Aqueduct', category: 'Worlds', summary: 'Water over the gorge.', tags: [], blocks: [], open_questions: [], relationships: [] };
+
+  describe('over the real composable', () => {
+    beforeEach(() => {
+      realEntities.value = true;
+      getEntityPage.mockReset();
+      getEntity.mockReset();
+      localStorage.setItem('ENTITY_LOAD_LOG_LEVEL', 'off');
+    });
+
+    afterEach(() => {
+      realEntities.value = false;
+    });
+
+    it('closing the last panel drops the entity it was showing, so the next open is not it', async () => {
+      getEntityPage.mockResolvedValueOnce({ items: PAGE_1, nextAfter: null, total: 2 });
+      let releaseSecond;
+      getEntity
+        .mockResolvedValueOnce(P1)
+        .mockReturnValueOnce(new Promise((resolve) => { releaseSecond = resolve; }));
+
+      const wrapper = mountList();
+      await flushPromises();
+      expect(cards(wrapper)).toEqual(['Aqueduct', 'Brakeman']);
+
+      await wrapper.findAll('.sidebar-card')[0].trigger('click');
+      await flushPromises();
+      expect(wrapper.findComponent(EntityDetail).exists()).toBe(true);
+
+      await wrapper.get('.panel-chrome-actions button[title="Close"]').trigger('click');
+      await flushPromises();
+      expect(wrapper.find('.detail-panel').exists()).toBe(false);
+
+      // The second open, with its own request still in flight: the panel is titled Brakeman, and
+      // the entity the closed panel was showing must not be what is under that title.
+      await wrapper.findAll('.sidebar-card')[1].trigger('click');
+      await wrapper.vm.$nextTick();
+
+      expect(wrapper.get('.panel-title').text()).toBe('Brakeman');
+      expect(wrapper.findComponent(EntityDetail).exists()).toBe(false);
+      expect(wrapper.get('.panel-loading').text()).toContain('Loading');
+
+      releaseSecond({ ...P1, _id: 'p2', title: 'Brakeman' });
+      await flushPromises();
+      expect(wrapper.findComponent(EntityDetail).exists()).toBe(true);
+    });
+  });
+
+  describe('over the stubbed composable', () => {
+    beforeEach(() => {
+      selectEntity.mockClear();
+    });
+
+    /** Two entity panels, the second one stacked over the first. */
+    async function withTwoPanels() {
+      const wrapper = shallowMount(WikiLayout);
+      const sidebar = wrapper.findComponent(EntitySidebar);
+      sidebar.vm.$emit('select', 'e1', 'Boiler Room');
+      await wrapper.vm.$nextTick();
+      sidebar.vm.$emit('select', 'e2', 'Signal Box');
+      await wrapper.vm.$nextTick();
+      selectEntity.mockClear();
+      return wrapper;
+    }
+
+    const closeButton = (wrapper) => wrapper.get('.panel-chrome-actions button[title="Close"]');
+
+    it('asks the composable to clear the panel, naming the close as the source', async () => {
+      const wrapper = shallowMount(WikiLayout);
+      wrapper.findComponent(EntitySidebar).vm.$emit('select', 'e1', 'Boiler Room');
+      await wrapper.vm.$nextTick();
+      selectEntity.mockClear();
+
+      await closeButton(wrapper).trigger('click');
+
+      expect(wrapper.find('.detail-panel').exists()).toBe(false);
+      expect(selectEntity).toHaveBeenCalledWith(null, expect.stringMatching(/closed/i));
+    });
+
+    it('closing a panel with one underneath selects that one instead of clearing', async () => {
+      const wrapper = await withTwoPanels();
+      // KOL-175: the record belongs to the panel being closed.
+      stubbedEntities.last.detailError.value = { message: 'This entity could not be loaded.', status: 503, id: 'e2', source: 'a card in the sidebar', keptOnScreen: false };
+
+      await closeButton(wrapper).trigger('click');
+
+      expect(wrapper.get('.panel-title').text()).toBe('Boiler Room');
+      expect(selectEntity).toHaveBeenCalledWith('e1', expect.stringMatching(/underneath/i));
+      expect(selectEntity).not.toHaveBeenCalledWith(null, expect.anything());
+      expect(stubbedEntities.last.detailError.value).toBeNull();
+    });
+
+    it('minimizing the last panel keeps it: the taskbar can restore what it is still holding', async () => {
+      const wrapper = shallowMount(WikiLayout);
+      wrapper.findComponent(EntitySidebar).vm.$emit('select', 'e1', 'Boiler Room');
+      await wrapper.vm.$nextTick();
+      selectEntity.mockClear();
+
+      await wrapper.get('.panel-chrome-actions button[title="Minimize"]').trigger('click');
+
+      expect(selectEntity).not.toHaveBeenCalled();
+    });
   });
 });
