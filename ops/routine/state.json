@@ -44,26 +44,8 @@
       "runId": null,
       "lastFail": null
     },
-    "KOL-181": {
-      "order": 3,
-      "title": "Backlog audit: file new candidates under Proposed",
-      "status": "done",
-      "attempts": 1,
-      "cluster": null,
-      "branch": "routine/item/KOL-181",
-      "dependsOn": [],
-      "needsHuman": false,
-      "proposed": false,
-      "priority": false,
-      "distribute": null,
-      "coldReview": false,
-      "notBefore": "2026-12-14",
-      "claimedAtUtc": "2026-12-14T05:02:49.803Z",
-      "runId": "2026-12-14T05:01:43.125Z",
-      "lastFail": null
-    },
     "KOL-188": {
-      "order": 4,
+      "order": 3,
       "title": "Backlog audit: file new candidates under Proposed",
       "status": "pending",
       "attempts": 0,
@@ -76,6 +58,24 @@
       "distribute": null,
       "coldReview": false,
       "notBefore": "2026-12-21",
+      "claimedAtUtc": null,
+      "runId": null,
+      "lastFail": null
+    },
+    "KOL-180": {
+      "order": 4,
+      "title": "Clearing the detail panel leaves `detailLoading` stuck true, and has no caller but a test",
+      "status": "pending",
+      "attempts": 0,
+      "cluster": null,
+      "branch": null,
+      "dependsOn": [],
+      "needsHuman": false,
+      "proposed": false,
+      "priority": false,
+      "distribute": null,
+      "coldReview": false,
+      "notBefore": null,
       "claimedAtUtc": null,
       "runId": null,
       "lastFail": null
@@ -152,26 +152,8 @@
       "runId": null,
       "lastFail": null
     },
-    "KOL-180": {
-      "order": 9,
-      "title": "Clearing the detail panel leaves `detailLoading` stuck true, and has no caller but a test",
-      "status": "pending",
-      "attempts": 0,
-      "cluster": null,
-      "branch": null,
-      "dependsOn": [],
-      "needsHuman": false,
-      "proposed": true,
-      "priority": false,
-      "distribute": null,
-      "coldReview": false,
-      "notBefore": null,
-      "claimedAtUtc": null,
-      "runId": null,
-      "lastFail": null
-    },
     "KOL-182": {
-      "order": 10,
+      "order": 9,
       "title": "Resolving a question from the questions panel never reaches the entity behind it",
       "status": "pending",
       "attempts": 0,
@@ -189,7 +171,7 @@
       "lastFail": null
     },
     "KOL-183": {
-      "order": 11,
+      "order": 10,
       "title": "A tag renamed or removed in Settings leaves the sidebar filtering on a tag that is gone",
       "status": "pending",
       "attempts": 0,
@@ -207,7 +189,7 @@
       "lastFail": null
     },
     "KOL-184": {
-      "order": 12,
+      "order": 11,
       "title": "Relationship-type writes reach no other tab, and no open panel in the tab that made them",
       "status": "pending",
       "attempts": 0,
@@ -225,7 +207,7 @@
       "lastFail": null
     },
     "KOL-185": {
-      "order": 13,
+      "order": 12,
       "title": "`GET /conversations` answers with every chat the user has ever saved: no cap, no cursor",
       "status": "pending",
       "attempts": 0,
@@ -243,7 +225,7 @@
       "lastFail": null
     },
     "KOL-186": {
-      "order": 14,
+      "order": 13,
       "title": "A question is editable and deletable where it is read in context, and from nowhere else",
       "status": "pending",
       "attempts": 0,
@@ -261,7 +243,7 @@
       "lastFail": null
     },
     "KOL-187": {
-      "order": 15,
+      "order": 14,
       "title": "Reordering a block needs a mouse: the drag handle is an unfocusable span",
       "status": "pending",
       "attempts": 0,
@@ -276,6 +258,24 @@
       "notBefore": null,
       "claimedAtUtc": null,
       "runId": null,
+      "lastFail": null
+    },
+    "KOL-181": {
+      "order": null,
+      "title": "Backlog audit: file new candidates under Proposed",
+      "status": "done",
+      "attempts": 1,
+      "cluster": null,
+      "branch": "routine/item/KOL-181",
+      "dependsOn": [],
+      "needsHuman": false,
+      "proposed": false,
+      "priority": false,
+      "distribute": null,
+      "coldReview": false,
+      "notBefore": "2026-12-14",
+      "claimedAtUtc": "2026-12-14T05:02:49.803Z",
+      "runId": "2026-12-14T05:01:43.125Z",
       "lastFail": null
     },
     "KOL-179": {
