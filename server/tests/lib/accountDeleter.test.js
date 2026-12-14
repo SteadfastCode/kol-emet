@@ -50,6 +50,7 @@ import BridgeMessage from '../../src/models/BridgeMessage.js';
 import BridgePresence from '../../src/models/BridgePresence.js';
 import RoutineRepo from '../../src/models/RoutineRepo.js';
 import RoutineItem from '../../src/models/RoutineItem.js';
+import RoutineLive from '../../src/models/RoutineLive.js';
 import WorkspaceInvite from '../../src/models/WorkspaceInvite.js';
 
 process.env.ACCOUNT_DELETE_LOG_LEVEL ??= 'off';
@@ -90,6 +91,7 @@ async function seedTenant(label) {
   await BridgePresence.create({ workspaceId, host: `${label}-box`, sessions: [{ name: `${label}-1` }] });
   await RoutineRepo.create({ workspaceId, repo: `${label}-repo`, syncedAt: new Date() });
   await RoutineItem.create({ workspaceId, repo: `${label}-repo`, itemId: 'X-001', title: `${label} item`, state: 'pending', syncedAt: new Date() });
+  await RoutineLive.create({ workspaceId, host: `${label}-host`, syncedAt: new Date() });
 
   await UserMemory.create({ workspaceId, userId: user._id, fact: `${label} rides the night train` });
 
@@ -371,6 +373,7 @@ describe('workspace-scoped writes that race the deletion', () => {
     BridgePresence: (workspaceId) => ({ workspaceId, host: 'late-host', sessions: [] }),
     RoutineRepo: (workspaceId) => ({ workspaceId, repo: 'late-repo', syncedAt: new Date() }),
     RoutineItem: (workspaceId) => ({ workspaceId, repo: 'late-repo', itemId: 'L-001', title: 'late item', state: 'pending', syncedAt: new Date() }),
+    RoutineLive: (workspaceId) => ({ workspaceId, host: 'late-host', syncedAt: new Date() }),
     WorkspaceInvite: (workspaceId, writerId) => ({ workspaceId, email: 'late-invitee@example.test', role: 'viewer', invitedBy: writerId }),
   };
 

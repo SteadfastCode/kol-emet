@@ -84,6 +84,7 @@ import BridgeMessage from '../models/BridgeMessage.js';
 import BridgePresence from '../models/BridgePresence.js';
 import RoutineRepo from '../models/RoutineRepo.js';
 import RoutineItem from '../models/RoutineItem.js';
+import RoutineLive from '../models/RoutineLive.js';
 import WorkspaceInvite from '../models/WorkspaceInvite.js';
 
 /**
@@ -107,6 +108,7 @@ export const WORKSPACE_SCOPED_MODELS = [
   BridgePresence,
   RoutineRepo,
   RoutineItem,
+  RoutineLive,
   // A pending collaborator invite belongs to the workspace that issued it
   // (KOL-124), so it goes when that workspace does. Invites addressed *to* the
   // deleted account, in workspaces it does not own, are swept by address below.

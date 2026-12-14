@@ -53,6 +53,7 @@ import Workspace from '../../src/models/Workspace.js';
 import BridgeMessage from '../../src/models/BridgeMessage.js';
 import BridgePresence from '../../src/models/BridgePresence.js';
 import RoutineItem from '../../src/models/RoutineItem.js';
+import RoutineLive from '../../src/models/RoutineLive.js';
 import { setMcpUser, getMcpUser } from '../../src/lib/mcpUserStore.js';
 
 process.env.NODE_ENV = 'test';
@@ -78,7 +79,7 @@ const PASSWORD = 'correct-horse-battery-staple';
 const REDIRECT = 'https://claude.ai/api/mcp/auth_callback';
 
 /** The contract with the connector, per docs/architecture.md — a literal, so docs and code change together. */
-const DOCUMENTED_TOOLS = ['bridge_send', 'bridge_poll', 'bridge_ack', 'bridge_announce', 'bridge_status', 'bridge_history', 'bridge_sync_routine', 'bridge_kb_status', 'bridge_kb_items', 'bridge_kb_item'];
+const DOCUMENTED_TOOLS = ['bridge_send', 'bridge_poll', 'bridge_ack', 'bridge_announce', 'bridge_status', 'bridge_history', 'bridge_sync_routine', 'bridge_kb_status', 'bridge_kb_items', 'bridge_kb_item', 'bridge_sync_live', 'bridge_routine_now', 'bridge_routine_runs', 'bridge_item_status', 'bridge_queue_add', 'bridge_queue_promote', 'bridge_queue_prioritize', 'bridge_queue_demote', 'bridge_queue_ack', 'bridge_wait_reply'];
 
 let app, httpServer, base, bridgeUrl, bridge, alice, bob;
 
@@ -572,6 +573,209 @@ describe('routine knowledge base', () => {
   });
 });
 
+describe('routine live view and item status', () => {
+  // Times relative to now: freshness is judged against the clock.
+  const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
+  const ahead = (min) => new Date(Date.now() + min * 60_000).toISOString();
+  const live = (over = {}) => ({
+    host: 'steadfast-ai', synced_at: ago(1),
+    running: [{ repo: 'plumb', runId: 'r3', phase: 'run', item: 'PLB-221', title: 'Running one', attempt: 1, startedAt: ago(12), heartbeatAt: ago(0.2), turns: 30,
+      lastTool: { name: 'Bash', target: 'Run the test suite', at: ago(0.5) }, lastText: 'Tests next.' }],
+    waiting: [],
+    next_fire_at: ahead(20), fire_every_min: 27,
+    fires: [
+      { runId: 'r1', at: ago(80), decision: 'gate-closed', picked: null, reasons: ['Daniel active 4 min ago'] },
+      { runId: 'r2', at: ago(50), decision: 'ran', picked: 'plumb', durationMin: 20, items: [{ item: 'PLB-219', ok: true, settled: true, killed: null, minutes: 20 }] },
+      { runId: 'r4', at: ago(25), decision: 'nothing-to-pick', picked: null },
+    ],
+    checked: { plumb: ago(2) },
+    ...over,
+  });
+  const plumbFacts = () => ({
+    repo: 'plumb', github: 'SteadfastCode/plumb', host: 'steadfast-ai', synced_at: ago(3), facts_hash: 'p1',
+    counts: { pending: 4, claimed: 1, done: 1 },
+    items: [
+      { itemId: 'PLB-219', title: 'Done one', state: 'done', completedAt: ago(30), mergeSha: '64d9f8135ee5f085cf785b3b92dfdddbd4439b11', acked: false },
+      { itemId: 'PLB-221', title: 'Running one', state: 'claimed', claimedAt: ago(12) },
+      { itemId: 'PLB-222', title: 'Next up', state: 'pending', bucket: 'eligible', position: 1, priority: true, filedAt: ago(10), filedBy: 'bridge' },
+      { itemId: 'PLB-223', title: 'Second', state: 'pending', bucket: 'eligible', position: 2 },
+      { itemId: 'PLB-224', title: 'Waits', state: 'pending', bucket: 'waiting', why: 'needs PLB-222', dependsOn: ['PLB-222'] },
+      { itemId: 'PLB-225', title: 'Proposal', state: 'pending', proposed: true, bucket: 'proposed' },
+      { itemId: 'PLB-226', title: 'Daniel only', state: 'pending', needsHuman: true },
+      { itemId: 'PLB-227', title: 'Old box, no bucket', state: 'pending' },
+    ],
+  });
+
+  test('before the box pushes anything, the tools answer and say so', async () => {
+    const now = parsed('bridge_routine_now', await callTool('bridge_routine_now'));
+    assert.equal(now.as_of, null);
+    assert.equal(now.stale, true);
+    assert.deepEqual(now.running, []);
+    assert.equal(parsed('bridge_routine_runs', await callTool('bridge_routine_runs')).count, 0);
+  });
+
+  test('sync_live stores one view per host and replaces it whole', async () => {
+    const r = parsed('bridge_sync_live', await callTool('bridge_sync_live', live()));
+    assert.deepEqual({ running: r.running, fires: r.fires }, { running: 1, fires: 3 });
+    parsed('bridge_sync_live', await callTool('bridge_sync_live', live({ running: [] })));
+    assert.equal(await RoutineLive.countDocuments({ host: 'steadfast-ai' }), 1);
+    assert.equal((await RoutineLive.findOne({ host: 'steadfast-ai' }).lean()).running.length, 0);
+    assert.equal((await callTool('bridge_sync_live', live({ synced_at: 'soon' }))).isError, true);
+    parsed('bridge_sync_live', await callTool('bridge_sync_live', live()));
+  });
+
+  test('routine_now: what is running, the next fire, the last fire and its reasons', async () => {
+    const now = parsed('bridge_routine_now', await callTool('bridge_routine_now'));
+    assert.equal(now.stale, false);
+    assert.equal(now.idle, false);
+    assert.equal(now.running[0].item, 'PLB-221');
+    assert.equal(now.running[0].minutes_in, 12);
+    assert.equal(now.running[0].last_tool.name, 'Bash');
+    assert.ok(now.next_fire.in_minutes >= 19 && now.next_fire.in_minutes <= 20);
+    assert.equal(now.last_fire.run_id, 'r4', 'the latest fire overall');
+    const plumb = parsed('bridge_routine_now', await callTool('bridge_routine_now', { repo: 'plumb' }));
+    assert.equal(plumb.last_fire.run_id, 'r2', 'the latest fire that picked plumb');
+    assert.ok(plumb.queue_checked_at);
+    const other = parsed('bridge_routine_now', await callTool('bridge_routine_now', { repo: 'tethered' }));
+    assert.equal(other.idle, true);
+  });
+
+  test('routine_runs: newest first, filtered by repo and by whether items ran', async () => {
+    const all = parsed('bridge_routine_runs', await callTool('bridge_routine_runs'));
+    assert.deepEqual(all.fires.map((f) => f.run_id), ['r4', 'r2', 'r1']);
+    assert.deepEqual(all.fires[2].reasons, ['Daniel active 4 min ago']);
+    assert.deepEqual(parsed('bridge_routine_runs', await callTool('bridge_routine_runs', { ran_only: true })).fires.map((f) => f.run_id), ['r2']);
+    assert.deepEqual(parsed('bridge_routine_runs', await callTool('bridge_routine_runs', { repo: 'plumb' })).fires[0].items[0].item, 'PLB-219');
+    assert.equal(parsed('bridge_routine_runs', await callTool('bridge_routine_runs', { limit: 1 })).count, 1);
+  });
+
+  test('item_status: one plain answer per filed item', async () => {
+    parsed('bridge_sync_routine', await callTool('bridge_sync_routine', plumbFacts()));
+    const ids = ['PLB-219', 'PLB-221', 'PLB-222', 'PLB-223', 'PLB-224', 'PLB-225', 'PLB-226', 'PLB-227', 'PLB-999'];
+    const st = parsed('bridge_item_status', await callTool('bridge_item_status', { repo: 'plumb', items: ids }));
+    assert.equal(st.known_repo, true);
+    assert.equal(st.last_fire.run_id, 'r2');
+    assert.ok(st.next_fire);
+    const by = Object.fromEntries(st.items.map((i) => [i.item, i]));
+    assert.deepEqual(ids.map((id) => by[id].status), ['done', 'running', 'queued', 'queued', 'waiting', 'proposed', 'needs-human', 'pending', 'unknown']);
+    assert.match(by['PLB-219'].summary, /merged 64d9f81/);
+    assert.match(by['PLB-221'].summary, /12 min in/, 'the live run wins over the queue\'s "claimed"');
+    assert.match(by['PLB-222'].summary, /next in line/);
+    assert.equal(by['PLB-222'].priority, true);
+    assert.ok(by['PLB-222'].filed_at);
+    assert.equal(by['PLB-223'].position, 2);
+    assert.match(by['PLB-224'].summary, /needs PLB-222/);
+    assert.match(by['PLB-999'].summary, /last read the plumb queue/);
+    const kb = parsed('bridge_kb_status', await callTool('bridge_kb_status', { repo: 'plumb' }));
+    assert.ok(kb.repos[0].checked_at, 'kb_status says when the box last read the queue, not only when the facts last changed');
+  });
+
+  test('a claimed item with no live run says why that can be', async () => {
+    parsed('bridge_sync_live', await callTool('bridge_sync_live', live({ running: [] })));
+    const st = parsed('bridge_item_status', await callTool('bridge_item_status', { repo: 'plumb', items: ['PLB-221'] }));
+    assert.equal(st.items[0].status, 'claimed');
+    assert.match(st.items[0].summary, /no run on it/);
+  });
+
+  test('kb_items takes exact ids, and items carry their place in line', async () => {
+    const r = parsed('bridge_kb_items', await callTool('bridge_kb_items', { repo: 'plumb', items: ['PLB-222', 'PLB-224'] }));
+    assert.deepEqual(r.items.map((i) => i.item).sort(), ['PLB-222', 'PLB-224']);
+    const next = r.items.find((i) => i.item === 'PLB-222');
+    assert.deepEqual({ bucket: next.bucket, position: next.position, priority: next.priority, filed_by: next.filed_by }, { bucket: 'eligible', position: 1, priority: true, filed_by: 'bridge' });
+  });
+
+  test('a stale live view is flagged', async () => {
+    parsed('bridge_sync_live', await callTool('bridge_sync_live', live({ synced_at: ago(40) })));
+    const now = parsed('bridge_routine_now', await callTool('bridge_routine_now'));
+    assert.equal(now.stale, true);
+    assert.match(now.note, /40 min ago/);
+  });
+});
+
+describe('typed queue tools and waiting for a reply', () => {
+  // Stand in for the box: answer one command the way handleMessage does (a ⏳ line, then the reply).
+  const boxAnswers = async (requestId, text, { progress = true } = {}) => {
+    if (progress) parsed('bridge_send', await callTool('bridge_send', { to: 'chat', text: '⏳ working…', reply_to: requestId }));
+    return parsed('bridge_send', await callTool('bridge_send', { to: 'chat', text, reply_to: requestId }));
+  };
+
+  test('the server tells every client how to use it', () => {
+    assert.match(bridge.getInstructions() ?? '', /bridge_item_status/);
+  });
+
+  test('queue_add sends a checked command; wait_reply picks up the answer and the new id', async () => {
+    const sent = parsed('bridge_queue_add', await callTool('bridge_queue_add', { repo: 'plumb', title: 'A new thing', body: 'Why and what.', wait_seconds: 0 }));
+    assert.equal(sent.done, false);
+    assert.equal(sent.request_status, 'pending');
+    assert.match(sent.note, /not picked this up/);
+    const m = await BridgeMessage.findById(sent.id).lean();
+    assert.deepEqual({ to: m.to, kind: m.kind, name: m.command.name, args: m.command.args, session: m.session }, { to: 'box', kind: 'command', name: 'queue.add', args: { repo: 'plumb', title: 'A new thing', body: 'Why and what.' }, session: 'plumb' });
+    await BridgeMessage.updateOne({ _id: sent.id }, { $set: { status: 'delivered' } });
+    const half = parsed('bridge_wait_reply', await callTool('bridge_wait_reply', { id: sent.id, wait_seconds: 0 }));
+    assert.equal(half.done, false);
+    assert.match(half.note, /still working/);
+    await boxAnswers(sent.id, 'Ran `orchestrator queue add plumb` (exit 0).\n\n{\n  "repo": "plumb",\n  "id": "PLB-230",\n  "tag": "proposed"\n}');
+    const got = parsed('bridge_wait_reply', await callTool('bridge_wait_reply', { id: sent.id, wait_seconds: 0 }));
+    assert.equal(got.done, true);
+    assert.deepEqual(got.progress, ['⏳ working…']);
+    assert.match(got.reply.text, /PLB-230/);
+    assert.equal(parsed('bridge_poll', await callTool('bridge_poll', { for: 'chat' })).messages.filter((x) => x.reply_to === sent.id).length, 0, 'read through wait_reply, not handed out again by poll');
+  });
+
+  test('a queue tool that waits returns the answer, the id, and whether the add waits on a fire', async () => {
+    const pending = callTool('bridge_queue_add', { repo: 'plumb', title: 'Second thing', body: 'b', wait_seconds: 5 });
+    let req = null;
+    for (let i = 0; i < 40 && !req; i++) { req = await BridgeMessage.findOne({ 'command.name': 'queue.add', 'command.args.title': 'Second thing' }).lean(); if (!req) await new Promise((r) => setTimeout(r, 50)); }
+    await boxAnswers(String(req._id), 'Ran `orchestrator queue add plumb` (exit 0).\n\n{ "repo": "plumb", "action": "add", "id": null, "queued": true }', { progress: false });
+    const r = parsed('bridge_queue_add', await pending);
+    assert.equal(r.done, true);
+    assert.equal(r.waiting_for_fire, true);
+    assert.equal(r.item, undefined, 'no id until the fire lets go');
+  });
+
+  test('arguments are checked before anything is sent', async () => {
+    const before = await BridgeMessage.countDocuments({ to: 'box', kind: 'command' });
+    const refused = async (name, args, re) => {
+      const r = await callTool(name, args);
+      assert.equal(r.isError, true, `${name} should refuse ${JSON.stringify(args)}`);
+      assert.match(r.text, re);
+    };
+    await refused('bridge_queue_promote', { repo: 'plumb', id: 'PLB-230', confirm: 'PLB-231' }, /say the id again/);
+    await refused('bridge_queue_prioritize', { repo: 'plumb', id: 'plb-230', confirm: 'plb-230' }, /like PLB-221/);
+    await refused('bridge_queue_demote', { repo: 'nowhere', id: 'PLB-230', confirm: 'PLB-230' }, /unknown repo "nowhere"; known: .*plumb/);
+    await refused('bridge_queue_ack', {}, /needs a repo/);
+    await refused('bridge_queue_ack', { items: ['nope'] }, /look like PLB-219/);
+    await refused('bridge_queue_add', { repo: 'plumb', title: 'x'.repeat(121), body: 'b' }, /./);
+    await refused('bridge_wait_reply', { id: 'not-an-id' }, /not a message id/);
+    assert.equal(await BridgeMessage.countDocuments({ to: 'box', kind: 'command' }), before, 'nothing reached the box');
+  });
+
+  test('promote, prioritize (and off), demote and ack carry the box\'s argument shapes', async () => {
+    const shape = async (name, args) => {
+      const r = parsed(name, await callTool(name, { ...args, wait_seconds: 0 }));
+      return (await BridgeMessage.findById(r.id).lean()).command;
+    };
+    assert.deepEqual(await shape('bridge_queue_promote', { repo: 'plumb', id: 'PLB-230', confirm: 'PLB-230' }), { name: 'queue.promote', args: { repo: 'plumb', id: 'PLB-230', confirm: 'PLB-230' } });
+    assert.deepEqual((await shape('bridge_queue_prioritize', { repo: 'plumb', id: 'PLB-230', confirm: 'PLB-230', off: true })).args, { repo: 'plumb', id: 'PLB-230', confirm: 'PLB-230', off: true });
+    assert.equal((await shape('bridge_queue_demote', { repo: 'plumb', id: 'PLB-230', confirm: 'PLB-230' })).name, 'queue.demote');
+    assert.deepEqual(await shape('bridge_queue_ack', { items: ['PLB-219', 'SAI-037'] }), { name: 'queue.ack', args: { items: ['PLB-219', 'SAI-037'] } });
+  });
+
+  test('a queue edit waiting on a fire shows on the item and in routine_now', async () => {
+    const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
+    parsed('bridge_sync_live', await callTool('bridge_sync_live', {
+      host: 'steadfast-ai', synced_at: ago(1), running: [],
+      pending_edits: [{ repo: 'plumb', action: 'promote', id: 'PLB-225', at: ago(2) }, { repo: 'plumb', action: 'add', id: null, title: 'Filed mid-fire', at: ago(1) }],
+    }));
+    const st = parsed('bridge_item_status', await callTool('bridge_item_status', { repo: 'plumb', items: ['PLB-225'] }));
+    assert.equal(st.items[0].status, 'proposed');
+    assert.match(st.items[0].summary, /Waiting to apply: promote/);
+    assert.equal(st.pending_edits.find((e) => e.action === 'add').title, 'Filed mid-fire');
+    const now = parsed('bridge_routine_now', await callTool('bridge_routine_now', { repo: 'plumb' }));
+    assert.equal(now.pending_edits.length, 2);
+  });
+});
+
 describe('tenancy', () => {
   test('switching the MCP user switches the whole mailbox', async () => {
     const aliceCount = await BridgeMessage.countDocuments({ workspaceId: alice.workspaceId });
@@ -582,6 +786,8 @@ describe('tenancy', () => {
       assert.equal(parsed('bridge_history', await callTool('bridge_history')).messages.length, 0);
       assert.deepEqual(parsed('bridge_kb_status', await callTool('bridge_kb_status')).repos, [], 'alice\'s routine facts are invisible to bob');
       assert.equal(parsed('bridge_kb_items', await callTool('bridge_kb_items')).count, 0);
+      assert.equal(parsed('bridge_routine_now', await callTool('bridge_routine_now')).as_of, null, 'alice\'s live view is invisible to bob');
+      assert.equal(parsed('bridge_routine_runs', await callTool('bridge_routine_runs')).count, 0);
       assert.equal(parsed('bridge_poll', await callTool('bridge_poll', { for: 'chat' })).messages.length, 0, 'alice\'s pending reply must not reach bob');
       const mine = parsed('bridge_send', await callTool('bridge_send', { to: 'box', text: 'bob here' }));
       assert.equal(String((await BridgeMessage.findById(mine.id).lean()).workspaceId), bob.workspaceId);
