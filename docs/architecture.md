@@ -172,7 +172,7 @@ gate as the wiki connector's, on an endpoint whose token runs commands on the bo
 | `bridge_status` | Every host's last announcement plus pending counts per side |
 | `bridge_history` | Recent messages both ways, oldest first, optionally for one session |
 | `bridge_sync_routine` | Box side: replace one repo's routine facts (counts, last completed/blocked/fire, every item's ledger + review status). Applied directly — no Draft |
-| `bridge_kb_status` | Chat side, answer from here first: where each repo's routine stands as last synced |
+| `bridge_kb_status` | Chat side, answer from here first: where each repo's routine stands as last synced, with `checked_at` (when the box last read the queue) |
 | `bridge_kb_items` | Chat side: items filtered by state, needs-human, proposed, unreviewed, ungraded, or keyword |
 | `bridge_kb_item` | Chat side: one item's state, merge sha, blocked detail, review/grade counts |
 | `bridge_sync_live` | Box side: replace the host's live view (fires running and what each is on, slot waits, next fire, the last 50 fires, when each repo's queue was last read). Applied directly |

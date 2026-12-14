@@ -496,7 +496,14 @@ export function createBridgeServer(req = null) {
     async ({ repo }) => {
       const workspaceId = await mcpWorkspaceId();
       const docs = await RoutineRepo.find({ workspaceId, ...(repo ? { repo } : {}) }).sort({ repo: 1 }).lean();
-      return json({ repos: docs.map(repoView), stale_after_minutes: 90 });
+      // synced_at only moves when the facts change; checked_at is when the box last read the queue
+      // and found these facts current (from its live view), which is the age that matters.
+      const live = await loadLive(workspaceId);
+      const checkedAt = (r) => {
+        const at = live?.checked?.[r.repo];
+        return at ? new Date(at).toISOString() : null;
+      };
+      return json({ repos: docs.map((r) => ({ ...repoView(r), checked_at: checkedAt(r) })), stale_after_minutes: 90 });
     }
   );
 

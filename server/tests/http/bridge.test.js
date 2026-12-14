@@ -666,6 +666,8 @@ describe('routine live view and item status', () => {
     assert.equal(by['PLB-223'].position, 2);
     assert.match(by['PLB-224'].summary, /needs PLB-222/);
     assert.match(by['PLB-999'].summary, /last read the plumb queue/);
+    const kb = parsed('bridge_kb_status', await callTool('bridge_kb_status', { repo: 'plumb' }));
+    assert.ok(kb.repos[0].checked_at, 'kb_status says when the box last read the queue, not only when the facts last changed');
   });
 
   test('a claimed item with no live run says why that can be', async () => {
