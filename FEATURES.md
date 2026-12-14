@@ -65,7 +65,7 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [ ] **(KOL-180) Clearing the detail panel leaves `detailLoading` stuck true, and has no caller but a test**
+- [x] **(KOL-180) Clearing the detail panel leaves `detailLoading` stuck true, and has no caller but a test**
   Found by the grader of KOL-175 (low, `client/src/composables/useEntities.js:192`). `selectEntity(null)` bumps
   `selectToken`, clears `selectedEntity` and `detailError`, and returns (`:191-198`) — without clearing
   `detailLoading`. An in-flight select then finds `token !== selectToken` in its `finally` (`:226`) and skips
