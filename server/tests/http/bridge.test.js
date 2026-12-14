@@ -79,7 +79,7 @@ const PASSWORD = 'correct-horse-battery-staple';
 const REDIRECT = 'https://claude.ai/api/mcp/auth_callback';
 
 /** The contract with the connector, per docs/architecture.md — a literal, so docs and code change together. */
-const DOCUMENTED_TOOLS = ['bridge_send', 'bridge_poll', 'bridge_ack', 'bridge_announce', 'bridge_status', 'bridge_history', 'bridge_sync_routine', 'bridge_kb_status', 'bridge_kb_items', 'bridge_kb_item', 'bridge_sync_live', 'bridge_routine_now', 'bridge_routine_runs', 'bridge_item_status'];
+const DOCUMENTED_TOOLS = ['bridge_send', 'bridge_poll', 'bridge_ack', 'bridge_announce', 'bridge_status', 'bridge_history', 'bridge_sync_routine', 'bridge_kb_status', 'bridge_kb_items', 'bridge_kb_item', 'bridge_sync_live', 'bridge_routine_now', 'bridge_routine_runs', 'bridge_item_status', 'bridge_queue_add', 'bridge_queue_promote', 'bridge_queue_prioritize', 'bridge_queue_demote', 'bridge_queue_ack', 'bridge_wait_reply'];
 
 let app, httpServer, base, bridgeUrl, bridge, alice, bob;
 
@@ -689,6 +689,90 @@ describe('routine live view and item status', () => {
     const now = parsed('bridge_routine_now', await callTool('bridge_routine_now'));
     assert.equal(now.stale, true);
     assert.match(now.note, /40 min ago/);
+  });
+});
+
+describe('typed queue tools and waiting for a reply', () => {
+  // Stand in for the box: answer one command the way handleMessage does (a ⏳ line, then the reply).
+  const boxAnswers = async (requestId, text, { progress = true } = {}) => {
+    if (progress) parsed('bridge_send', await callTool('bridge_send', { to: 'chat', text: '⏳ working…', reply_to: requestId }));
+    return parsed('bridge_send', await callTool('bridge_send', { to: 'chat', text, reply_to: requestId }));
+  };
+
+  test('the server tells every client how to use it', () => {
+    assert.match(bridge.getInstructions() ?? '', /bridge_item_status/);
+  });
+
+  test('queue_add sends a checked command; wait_reply picks up the answer and the new id', async () => {
+    const sent = parsed('bridge_queue_add', await callTool('bridge_queue_add', { repo: 'plumb', title: 'A new thing', body: 'Why and what.', wait_seconds: 0 }));
+    assert.equal(sent.done, false);
+    assert.equal(sent.request_status, 'pending');
+    assert.match(sent.note, /not picked this up/);
+    const m = await BridgeMessage.findById(sent.id).lean();
+    assert.deepEqual({ to: m.to, kind: m.kind, name: m.command.name, args: m.command.args, session: m.session }, { to: 'box', kind: 'command', name: 'queue.add', args: { repo: 'plumb', title: 'A new thing', body: 'Why and what.' }, session: 'plumb' });
+    await BridgeMessage.updateOne({ _id: sent.id }, { $set: { status: 'delivered' } });
+    const half = parsed('bridge_wait_reply', await callTool('bridge_wait_reply', { id: sent.id, wait_seconds: 0 }));
+    assert.equal(half.done, false);
+    assert.match(half.note, /still working/);
+    await boxAnswers(sent.id, 'Ran `orchestrator queue add plumb` (exit 0).\n\n{\n  "repo": "plumb",\n  "id": "PLB-230",\n  "tag": "proposed"\n}');
+    const got = parsed('bridge_wait_reply', await callTool('bridge_wait_reply', { id: sent.id, wait_seconds: 0 }));
+    assert.equal(got.done, true);
+    assert.deepEqual(got.progress, ['⏳ working…']);
+    assert.match(got.reply.text, /PLB-230/);
+    assert.equal(parsed('bridge_poll', await callTool('bridge_poll', { for: 'chat' })).messages.filter((x) => x.reply_to === sent.id).length, 0, 'read through wait_reply, not handed out again by poll');
+  });
+
+  test('a queue tool that waits returns the answer, the id, and whether the add waits on a fire', async () => {
+    const pending = callTool('bridge_queue_add', { repo: 'plumb', title: 'Second thing', body: 'b', wait_seconds: 5 });
+    let req = null;
+    for (let i = 0; i < 40 && !req; i++) { req = await BridgeMessage.findOne({ 'command.name': 'queue.add', 'command.args.title': 'Second thing' }).lean(); if (!req) await new Promise((r) => setTimeout(r, 50)); }
+    await boxAnswers(String(req._id), 'Ran `orchestrator queue add plumb` (exit 0).\n\n{ "repo": "plumb", "action": "add", "id": null, "queued": true }', { progress: false });
+    const r = parsed('bridge_queue_add', await pending);
+    assert.equal(r.done, true);
+    assert.equal(r.waiting_for_fire, true);
+    assert.equal(r.item, undefined, 'no id until the fire lets go');
+  });
+
+  test('arguments are checked before anything is sent', async () => {
+    const before = await BridgeMessage.countDocuments({ to: 'box', kind: 'command' });
+    const refused = async (name, args, re) => {
+      const r = await callTool(name, args);
+      assert.equal(r.isError, true, `${name} should refuse ${JSON.stringify(args)}`);
+      assert.match(r.text, re);
+    };
+    await refused('bridge_queue_promote', { repo: 'plumb', id: 'PLB-230', confirm: 'PLB-231' }, /say the id again/);
+    await refused('bridge_queue_prioritize', { repo: 'plumb', id: 'plb-230', confirm: 'plb-230' }, /like PLB-221/);
+    await refused('bridge_queue_demote', { repo: 'nowhere', id: 'PLB-230', confirm: 'PLB-230' }, /unknown repo "nowhere"; known: .*plumb/);
+    await refused('bridge_queue_ack', {}, /needs a repo/);
+    await refused('bridge_queue_ack', { items: ['nope'] }, /look like PLB-219/);
+    await refused('bridge_queue_add', { repo: 'plumb', title: 'x'.repeat(121), body: 'b' }, /./);
+    await refused('bridge_wait_reply', { id: 'not-an-id' }, /not a message id/);
+    assert.equal(await BridgeMessage.countDocuments({ to: 'box', kind: 'command' }), before, 'nothing reached the box');
+  });
+
+  test('promote, prioritize (and off), demote and ack carry the box\'s argument shapes', async () => {
+    const shape = async (name, args) => {
+      const r = parsed(name, await callTool(name, { ...args, wait_seconds: 0 }));
+      return (await BridgeMessage.findById(r.id).lean()).command;
+    };
+    assert.deepEqual(await shape('bridge_queue_promote', { repo: 'plumb', id: 'PLB-230', confirm: 'PLB-230' }), { name: 'queue.promote', args: { repo: 'plumb', id: 'PLB-230', confirm: 'PLB-230' } });
+    assert.deepEqual((await shape('bridge_queue_prioritize', { repo: 'plumb', id: 'PLB-230', confirm: 'PLB-230', off: true })).args, { repo: 'plumb', id: 'PLB-230', confirm: 'PLB-230', off: true });
+    assert.equal((await shape('bridge_queue_demote', { repo: 'plumb', id: 'PLB-230', confirm: 'PLB-230' })).name, 'queue.demote');
+    assert.deepEqual(await shape('bridge_queue_ack', { items: ['PLB-219', 'SAI-037'] }), { name: 'queue.ack', args: { items: ['PLB-219', 'SAI-037'] } });
+  });
+
+  test('a queue edit waiting on a fire shows on the item and in routine_now', async () => {
+    const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
+    parsed('bridge_sync_live', await callTool('bridge_sync_live', {
+      host: 'steadfast-ai', synced_at: ago(1), running: [],
+      pending_edits: [{ repo: 'plumb', action: 'promote', id: 'PLB-225', at: ago(2) }, { repo: 'plumb', action: 'add', id: null, title: 'Filed mid-fire', at: ago(1) }],
+    }));
+    const st = parsed('bridge_item_status', await callTool('bridge_item_status', { repo: 'plumb', items: ['PLB-225'] }));
+    assert.equal(st.items[0].status, 'proposed');
+    assert.match(st.items[0].summary, /Waiting to apply: promote/);
+    assert.equal(st.pending_edits.find((e) => e.action === 'add').title, 'Filed mid-fire');
+    const now = parsed('bridge_routine_now', await callTool('bridge_routine_now', { repo: 'plumb' }));
+    assert.equal(now.pending_edits.length, 2);
   });
 });
 

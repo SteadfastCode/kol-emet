@@ -909,6 +909,7 @@ knowledge base above is the queue; this is the fires.
   _id: ObjectId, workspaceId: ObjectId|null, host: string, syncedAt: Date,
   running: [{ repo, runId, phase, item, title, attempt, startedAt, heartbeatAt, turns, lastTool: { name, target, at }, lastText }],
   waiting: [{ id, since, reason }],                // fire-now presses waiting at the concurrency cap
+  pendingEdits: [{ repo, action, id, title, at }], // queue edits waiting for a fire to release the repo (an add has no id yet)
   nextFireAt: Date|null, fireEveryMin: number|null,
   fires: [{ runId, at, decision, picked, reasons: string[], durationMin, manual, items: [{ item, ok, settled, killed, minutes }] }],  // oldest first, ≤ 50
   checked: Map<repo, Date>,                        // when the box last read each repo's queue (a sync is skipped when nothing changed)

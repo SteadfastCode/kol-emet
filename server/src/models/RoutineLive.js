@@ -67,6 +67,9 @@ const routineLiveSchema = new mongoose.Schema(
     waiting: [{ _id: false, id: String, since: Date, reason: String }],
     nextFireAt: { type: Date, default: null },
     fireEveryMin: { type: Number, default: null },
+    // Queue edits (add, promote, prioritize...) that arrived while a fire held their repo's lock;
+    // the box applies them when the fire lets go. An add here has no item id yet.
+    pendingEdits: [{ _id: false, repo: String, action: String, id: String, title: String, at: Date }],
     // Oldest first, as the box's fire log holds them; capped at 50 on the way in.
     fires: { type: [fireSchema], default: [] },
     // repo -> when the box last read that repo's queue and found the knowledge base current. A

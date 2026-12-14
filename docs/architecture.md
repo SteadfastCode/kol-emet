@@ -178,6 +178,8 @@ gate as the wiki connector's, on an endpoint whose token runs commands on the bo
 | `bridge_sync_live` | Box side: replace the host's live view (fires running and what each is on, slot waits, next fire, the last 50 fires, when each repo's queue was last read). Applied directly |
 | `bridge_routine_now` | Chat side: what the routine is doing right now, the next fire, and why the last fire stopped; says how old the view is |
 | `bridge_routine_runs` | Chat side: recent fires, newest first, with each one's repo, decision, reasons and item outcomes |
+| `bridge_queue_add` / `_promote` / `_prioritize` / `_demote` / `_ack` | Chat side: typed queue writes. Each is a `bridge_send` command with its arguments checked first (id said twice, title/body caps, a repo the knowledge base knows); waits up to 20 s for the box's answer |
+| `bridge_wait_reply` | Chat side: wait for the answer to one message by id, with its ⏳ progress lines; marks what it read delivered |
 | `bridge_item_status` | Chat side: "has the routine started on these?" One plain status per id: running, done, blocked, claimed, queued (place in line), waiting, needs-human, proposed, unknown |
 
 The `bridge_kb_*` tools read the **routine knowledge base** — `RoutineRepo` and `RoutineItem`, filled by
@@ -190,7 +192,13 @@ machine's ledger is not a model's guess, so it applies directly (decision log, 2
 `bridge_routine_now`, `bridge_routine_runs` and `bridge_item_status` add the **live view** —
 `RoutineLive`, one document per host, pushed by the box's poller every few minutes and at each
 claim and fire end. The knowledge base says what the queue and ledger hold; the live view says what
-is moving, and `bridge_item_status` folds the two into one answer per item (2026-12-14).
+is moving, and `bridge_item_status` folds the two into one answer per item (2026-12-14). The live
+view also lists queue edits waiting for a fire to release their repo, so an add made mid-fire is
+visible before it has an id.
+
+The server sends MCP `instructions` on connect (`BRIDGE_INSTRUCTIONS` in `routes/bridge.js`): read the
+cached tools first, write through the typed queue tools, check what you filed with
+`bridge_item_status`.
 
 ## Auth
 Session cookies (bcrypt, 12 rounds) for browsers plus WebAuthn passkeys; bearer token for MCP.

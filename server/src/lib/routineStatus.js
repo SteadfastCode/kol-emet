@@ -69,7 +69,16 @@ export function lastFireFor(fires = [], repo = null) {
  * The status of one item. `doc` is its RoutineItem (lean) or null; `running` the live view's
  * running fires; `checkedAt` when the box last read the repo's queue.
  */
-export function itemStatus({ repo, itemId, doc, running = [], checkedAt = null, now = new Date() }) {
+export function itemStatus({ repo, itemId, doc, running = [], checkedAt = null, pendingEdits = [], now = new Date() }) {
+  const s = baseStatus({ repo, itemId, doc, running, checkedAt, now });
+  if (!pendingEdits.length) return s;
+  // An edit (promote, prioritize...) that arrived while a fire held the repo is not on the queue
+  // yet; say so, or "still proposed" reads as if the promote had been lost.
+  const actions = pendingEdits.map((e) => e.action).join(', ');
+  return { ...s, pending_edits: pendingEdits.map((e) => e.action), summary: `${s.summary} Waiting to apply: ${actions} (sent while a fire held ${repo}; it lands when that fire ends).` };
+}
+
+function baseStatus({ repo, itemId, doc, running, checkedAt, now }) {
   const live = running.find((r) => r.repo === repo && r.item === itemId);
   const base = { item: itemId, title: doc?.title ?? live?.title ?? null };
   if (live) {
