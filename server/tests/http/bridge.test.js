@@ -565,6 +565,18 @@ describe('routine knowledge base', () => {
     assert.deepEqual(st.repos.map((r) => r.repo), ['plumb', 'steadfast-ai']);
   });
 
+  test('a sync past 100 kB is accepted from the box, and a stranger still gets the default limit', async () => {
+    // 600 items with long titles is ~200 kB: what plumb-sized repos send once the queue fields are in.
+    const items = Array.from({ length: 600 }, (_, i) => ({ itemId: `BIG-${i}`, title: `${'t'.repeat(250)} ${i}`, state: 'done', mergeSha: 'a'.repeat(40), bucket: null, why: null, position: null, priority: false, filedAt: null, filedBy: null }));
+    const body = facts({ repo: 'big', items });
+    assert.ok(JSON.stringify(body).length > 150_000, 'fixture must be over the default limit');
+    const r = parsed('bridge_sync_routine', await callTool('bridge_sync_routine', body));
+    assert.equal(r.created, 600);
+    const big = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', pad: 'x'.repeat(200_000) });
+    const res = await request(app).post('/bridge/mcp').set('Content-Type', 'application/json').set('Accept', 'application/json, text/event-stream').send(big);
+    assert.equal(res.status, 413, 'no token: the app-wide 100 kB limit');
+  });
+
   test('bad synced_at is refused before anything is written', async () => {
     const before = await RoutineItem.countDocuments();
     const r = await callTool('bridge_sync_routine', facts({ repo: 'nope', synced_at: 'yesterday-ish' }));
