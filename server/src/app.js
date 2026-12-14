@@ -25,7 +25,7 @@ import authRouter from './routes/auth.js';
 import templatesRouter from './routes/templates.js';
 import mcpRouter from './routes/mcp.js';
 import oauthRouter from './routes/oauth.js';
-import bridgeRouter from './routes/bridge.js';
+import bridgeRouter, { MCP_PATH as BRIDGE_MCP_PATH, bridgeJsonBody } from './routes/bridge.js';
 import eventsRouter from './routes/events.js';
 import changelogRouter from './routes/changelog.js';
 import relationshipGroupsRouter from './routes/relationshipGroups.js';
@@ -77,6 +77,8 @@ export function createApp({ sessionStore, authLimits } = {}) {
   // parser to run sets body-parser's own `req._body`, so the one below skips a
   // request this has already read.
   app.use('/import', importJsonBody);
+  // The bridge's box sync is bigger than 100 kB too; only for a caller holding BRIDGE_TOKEN (routes/bridge.js).
+  app.use(BRIDGE_MCP_PATH, bridgeJsonBody);
   app.use(express.json());
   // No app-wide express.urlencoded on purpose (KOL-058): a form-encoded POST is
   // a CORS-*simple* request, so an attacker's page can send one cross-site with

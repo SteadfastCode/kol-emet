@@ -76,6 +76,20 @@ if (!BRIDGE_TOKEN) {
 }
 
 export const MCP_PATH = '/bridge/mcp';
+
+/**
+ * The bridge's own JSON body limit, mounted in app.js ahead of the app-wide 100 kB parser and only
+ * for a request already carrying BRIDGE_TOKEN. A repo's bridge_sync_routine payload lists every
+ * item it has ever had; with the per-item queue fields added on 2026-12-14 several repos went past
+ * 100 kB and every one of those syncs answered 413 BODY_TOO_LARGE. A caller without the token
+ * still gets the default limit, so a stranger cannot make the server read a megabyte to refuse it.
+ */
+export const BRIDGE_BODY_LIMIT = '2mb';
+const bridgeBigJson = express.json({ limit: BRIDGE_BODY_LIMIT });
+export function bridgeJsonBody(req, res, next) {
+  if (BRIDGE_TOKEN && req.headers.authorization === `Bearer ${BRIDGE_TOKEN}`) return bridgeBigJson(req, res, next);
+  return next();
+}
 const ISSUER_PATH = '/bridge';
 const origin = (req) => `${req.protocol}://${req.get('host')}`;
 const resourceMetadataUrl = (req) => `${origin(req)}/.well-known/oauth-protected-resource${MCP_PATH}`;
