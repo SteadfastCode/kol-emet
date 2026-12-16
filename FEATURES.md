@@ -66,30 +66,6 @@ registration, or removes a feature.
   for `diff-policy`).
 
 
-- [x] **(KOL-183) A tag renamed or removed in Settings leaves the sidebar filtering on a tag that is gone**
-  KOL-167 built `repairCategoryFilter` (`client/src/components/WikiLayout.vue:830`) for exactly this failure one axis
-  over: a category filter standing on a type that was just renamed or removed matches nothing, so the sidebar shows 0
-  entities under a filter the user cannot act on. Tags have the same two writes and no repair. `TagSettings.vue`
-  renames a tag workspace-wide (`:163`, which *merges* when the new name already exists — `server/src/routes/tags.js:155-157`
-  adds then pulls) and removes one (`:175`), and both emit a bare `changed` (`:166`, `:182`) that the layout answers
-  with `loadEntities('Settings → Tags changed')` and nothing else (`WikiLayout.vue:573`). `activeTag` is untouched, and
-  it is an exact-name match over each row's `tags` (`client/src/composables/useFilters.js:158`), so after renaming
-  `zephyr` → `zephyr-line` while standing on `#zephyr` the refetched list filters to empty. The pill is still rendered
-  (`client/src/components/EntitySidebar.vue:76`), which makes this milder than KOL-167's invisible filter and no less
-  wrong: the sidebar says `#zephyr ✕` over an empty workspace, and the tag it names no longer exists on anything.
-  Build: `TagSettings.vue` emits `{ from, to }` — `to` the new name for a rename or a merge, `null` for a removal —
-  and the layout gets `repairTagFilter(from, to, source)` beside `repairCategoryFilter`, written to the same rule: do
-  nothing unless the filter is standing on `from`, then follow a rename to `to` and clear to no tag on a removal,
-  logging which it did and what told it. The existing refetch stays; it is the filter, not the list, that is stale.
-  Files: `client/src/components/TagSettings.vue`, `client/src/components/WikiLayout.vue`,
-  `client/src/components/TagSettings.test.js`, `client/src/components/WikiLayout.test.js`.
-  Verify: `cd client && yarn test --run` with cases for: a rename while filtering on the old name moving the filter to
-  the new one; a rename of a tag the filter is *not* on changing nothing; a removal clearing the filter; a merge
-  behaving as the rename it is; the repair logging its source at `light`; and the entity refetch still happening in
-  all four. `cd client && yarn build`; `cd server && yarn test` unchanged — no server file is touched.
-  Out of scope: a `tag:*` SSE frame so another tab's filter is repaired too (the server broadcasts only the per-entity
-  `entity:updated` its rename writes, and a new frame is a payload decision of its own); bulk tagging; tag colours; and
-  any change to `GET /tags` or to how pills are rendered.
 
 - [ ] **(KOL-184) Relationship-type writes reach no other tab, and no open panel in the tab that made them**
   `server/src/routes/relationshipTypes.js` never imports `broadcast`: its create (`:134`), rename (`:188`) and delete
@@ -263,6 +239,30 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-183) A tag renamed or removed in Settings leaves the sidebar filtering on a tag that is gone** (routine 2026-12-16, ff0f218)
+  KOL-167 built `repairCategoryFilter` (`client/src/components/WikiLayout.vue:830`) for exactly this failure one axis
+  over: a category filter standing on a type that was just renamed or removed matches nothing, so the sidebar shows 0
+  entities under a filter the user cannot act on. Tags have the same two writes and no repair. `TagSettings.vue`
+  renames a tag workspace-wide (`:163`, which *merges* when the new name already exists — `server/src/routes/tags.js:155-157`
+  adds then pulls) and removes one (`:175`), and both emit a bare `changed` (`:166`, `:182`) that the layout answers
+  with `loadEntities('Settings → Tags changed')` and nothing else (`WikiLayout.vue:573`). `activeTag` is untouched, and
+  it is an exact-name match over each row's `tags` (`client/src/composables/useFilters.js:158`), so after renaming
+  `zephyr` → `zephyr-line` while standing on `#zephyr` the refetched list filters to empty. The pill is still rendered
+  (`client/src/components/EntitySidebar.vue:76`), which makes this milder than KOL-167's invisible filter and no less
+  wrong: the sidebar says `#zephyr ✕` over an empty workspace, and the tag it names no longer exists on anything.
+  Build: `TagSettings.vue` emits `{ from, to }` — `to` the new name for a rename or a merge, `null` for a removal —
+  and the layout gets `repairTagFilter(from, to, source)` beside `repairCategoryFilter`, written to the same rule: do
+  nothing unless the filter is standing on `from`, then follow a rename to `to` and clear to no tag on a removal,
+  logging which it did and what told it. The existing refetch stays; it is the filter, not the list, that is stale.
+  Files: `client/src/components/TagSettings.vue`, `client/src/components/WikiLayout.vue`,
+  `client/src/components/TagSettings.test.js`, `client/src/components/WikiLayout.test.js`.
+  Verify: `cd client && yarn test --run` with cases for: a rename while filtering on the old name moving the filter to
+  the new one; a rename of a tag the filter is *not* on changing nothing; a removal clearing the filter; a merge
+  behaving as the rename it is; the repair logging its source at `light`; and the entity refetch still happening in
+  all four. `cd client && yarn build`; `cd server && yarn test` unchanged — no server file is touched.
+  Out of scope: a `tag:*` SSE frame so another tab's filter is repaired too (the server broadcasts only the per-entity
+  `entity:updated` its rename writes, and a new frame is a payload decision of its own); bulk tagging; tag colours; and
+  any change to `GET /tags` or to how pills are rendered.
 - [x] **(KOL-182) Resolving a question from the questions panel never reaches the entity behind it** (routine 2026-12-16, 6a8875b)
   The server leaves the writing client out of its own `question:*` frames (`excludeClientId`), so every write made
   from `OpenQuestionPanel.vue` has to tell this tab's detail panel itself — which is what `written` is for, and what

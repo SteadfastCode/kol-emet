@@ -65,7 +65,7 @@
     "KOL-183": {
       "order": 4,
       "title": "A tag renamed or removed in Settings leaves the sidebar filtering on a tag that is gone",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-183",
