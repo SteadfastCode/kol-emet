@@ -63,10 +63,22 @@
  *   call its handler once with the whole row and both names
  *   (components/WikiLayout.test.js pins what the layout then does with them).
  *
+ *   **A relationship-type write reaches this tab** (KOL-184). The same argument
+ *   for the *other* vocabulary, and the last registry writes in the product that
+ *   reached no other tab at all: `routes/relationshipTypes.js` never imported
+ *   the broadcaster, while `RelationshipsSection.vue` loads the label list
+ *   exactly once, in `onMounted`, into the ref behind every label field in the
+ *   section — so a tab that heard none of them offered a word that is gone and
+ *   missed the one just added. The three `relationship-type:*` frames each have
+ *   to call their handler once with the whole row, `scope` included (it is what
+ *   decides which field offers a word), the rename with both names and the
+ *   delete with the id that is gone.
+ *
  * Falsification: drop the two bulk-write `onFrame` registrations and the first
  * group fails; drop the three `question:*` ones and the open-question group
  * fails; drop the three `group:*` ones and the relationship group fails; drop
- * any of the three `entity-type:*` ones and an entity-type group fails; read
+ * any of the three `entity-type:*` ones and an entity-type group fails; drop any
+ * of the three `relationship-type:*` ones and the label-vocabulary group fails; read
  * `es.readyState` instead of `e.data` on the error path and the stop cases
  * reconnect; keep the fixed 3000 ms and the backoff case fails; log `e.data` at
  * the light tier and the last case fails.
@@ -469,6 +481,94 @@ describe('an added or removed entity type', () => {
     latest().frame('entity-type:deleted', { entityTypeId: 't3', entityType: TYPE });
 
     expect(logged.join('\n')).not.toContain('Airships');
+  });
+});
+
+describe('a relationship-type write', () => {
+  // KOL-184. The label vocabulary's three writes, silent until the route learned
+  // to broadcast: `RelationshipsSection.vue` loads the list once in `onMounted`
+  // and nothing else fetches it, so these frames are the only thing that can
+  // tell an open panel a word was added, renamed or retired.
+  const TYPE = {
+    _id: 'rt1',
+    name: 'Crew of',
+    scope: 'member',
+    sourceCategory: null,
+    targetCategory: 'Vehicles',
+  };
+
+  it('reaches this tab through relationship-type:created, once, with the whole row', () => {
+    const onRelationshipTypeCreated = vi.fn();
+    wrapper = connected({ onRelationshipTypeCreated });
+
+    latest().frame('relationship-type:created', { relationshipType: TYPE });
+
+    expect(onRelationshipTypeCreated).toHaveBeenCalledTimes(1);
+    // The whole row, so the section patches its own list rather than refetching —
+    // `scope` included, because it is what decides which field offers the word.
+    expect(onRelationshipTypeCreated.mock.calls[0][0].relationshipType).toEqual(TYPE);
+  });
+
+  it('reaches this tab through relationship-type:updated, once, with both names', () => {
+    const onRelationshipTypeUpdated = vi.fn();
+    wrapper = connected({ onRelationshipTypeUpdated });
+
+    latest().frame('relationship-type:updated', {
+      relationshipType: TYPE,
+      from: 'Serves aboard',
+      to: 'Crew of',
+    });
+
+    expect(onRelationshipTypeUpdated).toHaveBeenCalledTimes(1);
+    const payload = onRelationshipTypeUpdated.mock.calls[0][0];
+    expect(payload.relationshipType).toEqual(TYPE);
+    // The *old* name, which is the word this tab is still suggesting.
+    expect(payload.from).toBe('Serves aboard');
+    expect(payload.to).toBe('Crew of');
+  });
+
+  it('reaches this tab through relationship-type:deleted, once, naming the id that is gone', () => {
+    const onRelationshipTypeDeleted = vi.fn();
+    wrapper = connected({ onRelationshipTypeDeleted });
+
+    latest().frame('relationship-type:deleted', { relationshipTypeId: 'rt1', relationshipType: TYPE });
+
+    expect(onRelationshipTypeDeleted).toHaveBeenCalledTimes(1);
+    const payload = onRelationshipTypeDeleted.mock.calls[0][0];
+    expect(payload.relationshipTypeId).toBe('rt1');
+    expect(payload.relationshipType.name).toBe('Crew of');
+  });
+
+  it('none of the three stands in for another, nor for an entity-type frame', () => {
+    const handlers = {
+      onRelationshipTypeCreated: vi.fn(),
+      onRelationshipTypeUpdated: vi.fn(),
+      onRelationshipTypeDeleted: vi.fn(),
+      onEntityTypeCreated: vi.fn(),
+    };
+    wrapper = connected(handlers);
+
+    latest().frame('relationship-type:created', { relationshipType: TYPE });
+    latest().frame('relationship-type:updated', { relationshipType: TYPE, from: 'Crew of', to: 'Crewed by' });
+    latest().frame('relationship-type:deleted', { relationshipTypeId: 'rt1', relationshipType: TYPE });
+
+    expect(handlers.onRelationshipTypeCreated).toHaveBeenCalledTimes(1);
+    expect(handlers.onRelationshipTypeUpdated).toHaveBeenCalledTimes(1);
+    expect(handlers.onRelationshipTypeDeleted).toHaveBeenCalledTimes(1);
+    // Two registries, two vocabularies: a label is not a category.
+    expect(handlers.onEntityTypeCreated).not.toHaveBeenCalled();
+  });
+
+  it('carries no payload at the default log tier', () => {
+    wrapper = connected({ onRelationshipTypeCreated: vi.fn(), onRelationshipTypeUpdated: vi.fn() });
+    logged = [];
+
+    latest().frame('relationship-type:created', { relationshipType: TYPE });
+    latest().frame('relationship-type:updated', { relationshipType: TYPE, from: 'Serves aboard', to: 'Crew of' });
+
+    // A label is a user's own word, like a type's name.
+    expect(logged.join('\n')).not.toContain('Crew of');
+    expect(logged.join('\n')).not.toContain('Serves aboard');
   });
 });
 

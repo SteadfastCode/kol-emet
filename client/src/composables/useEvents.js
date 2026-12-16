@@ -31,7 +31,12 @@ export let sseClientId = null;
  *   `useEntityTypes` loads the registry once on mount and nothing else fetched
  *   it, so these frames are the only thing that can tell it — which is why the
  *   create and the delete joined the rename here (KOL-158) the moment the
- *   registry got a screen a user could add and remove types from.
+ *   registry got a screen a user could add and remove types from. The three
+ *   `relationship-type:*` frames (KOL-184) are that same argument for the
+ *   *other* vocabulary: `RelationshipsSection.vue` loads the label list exactly
+ *   once, in `onMounted`, so a tab that heard none of them offers a label field
+ *   missing the word another tab just added and goes on suggesting one that is
+ *   gone.
  *
  *   **A frame the server wrote is a stop, not a retry.** An `EventSource`
  *   reports two unrelated things as `error`: a transport failure (no `data`),
@@ -138,6 +143,12 @@ export const STOP_REASONS = Object.freeze({
  *   `{ entityType, actor }`
  * @param {(payload: object) => void} [handlers.onEntityTypeDeleted] a type was removed:
  *   `{ entityTypeId, entityType, actor }`
+ * @param {(payload: object) => void} [handlers.onRelationshipTypeCreated] a label was added:
+ *   `{ relationshipType }`
+ * @param {(payload: object) => void} [handlers.onRelationshipTypeUpdated] a label was changed:
+ *   `{ relationshipType, from, to }`
+ * @param {(payload: object) => void} [handlers.onRelationshipTypeDeleted] a label was removed:
+ *   `{ relationshipTypeId, relationshipType }`
  * @param {(ended: {reason: string, message: string, limit: number|null}) => void} [handlers.onStreamEnded]
  *   the server ended this stream for good; nothing will reconnect
  */
@@ -156,6 +167,9 @@ export function useEvents({
   onEntityTypeUpdated,
   onEntityTypeCreated,
   onEntityTypeDeleted,
+  onRelationshipTypeCreated,
+  onRelationshipTypeUpdated,
+  onRelationshipTypeDeleted,
   onStreamEnded,
 } = {}) {
   let es = null;
@@ -316,6 +330,23 @@ export function useEvents({
       (p) => onEntityTypeCreated?.(p));
     onFrame('entity-type:deleted', (p) => `entity type ${p.entityTypeId}`,
       (p) => onEntityTypeDeleted?.(p));
+
+    // Relationship types (KOL-184) — the other vocabulary, on exactly the terms
+    // of the three above. `relationshipTypes.js` never imported the broadcaster
+    // at all, so its create, rename and delete were the last registry writes in
+    // the product that reached no other tab: `RelationshipsSection.vue` loads
+    // the label list once in `onMounted`, which makes these frames the only
+    // thing that can tell it a word was added, renamed or retired. Each carries
+    // the whole row (the `scope` included — it is what decides which field
+    // offers a word), so the section patches its own list rather than
+    // refetching, and the rename carries both names because the old one is what
+    // this tab has on screen.
+    onFrame('relationship-type:created', (p) => `relationship type ${p.relationshipType?._id}`,
+      (p) => onRelationshipTypeCreated?.(p));
+    onFrame('relationship-type:updated', (p) => `relationship type ${p.relationshipType?._id}`,
+      (p) => onRelationshipTypeUpdated?.(p));
+    onFrame('relationship-type:deleted', (p) => `relationship type ${p.relationshipTypeId}`,
+      (p) => onRelationshipTypeDeleted?.(p));
 
     socket.addEventListener('error', (e) => handleError(e, socket));
   }
