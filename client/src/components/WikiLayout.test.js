@@ -3147,6 +3147,45 @@ describe('WikiLayout open-question panel', () => {
     expect(selectEntity).not.toHaveBeenCalled();
   });
 
+  /**
+   * The same handler, reached from a resolve (KOL-182). `questionTouchesPanel` needs nothing new
+   * for it — a status change moves no links, so the payload's `entry_ids` still names the entity
+   * whose header is counting the question, and the fallback to the list the panel is holding
+   * covers the row whose links the layout's entity list has not caught up with.
+   *
+   * Falsification: narrow `onQuestionWritten` to the writes that move links and the first
+   * assertion fails on the refetch that never happened — the open count on the header under the
+   * overlay would keep counting a resolved question; refetch unconditionally and the second fails.
+   * That the panel emits this at all is pinned in OpenQuestionPanel.test.js, where the emit is.
+   */
+  it('refetches the entity on screen when one of its questions is resolved in the panel', async () => {
+    const wrapper = await withPanelOpen();
+    stubbedEntities.last.selectedEntity.value = {
+      _id: 'e1', title: 'Boiler Room',
+      open_questions: [{ _id: 'q1', question: 'Who stokes it?', status: 'open' }],
+    };
+    selectEntity.mockClear();
+    addToast.mockClear();
+
+    const panel = wrapper.findComponent(QuestionPanelStub);
+    panel.vm.$emit('written', {
+      question: { _id: 'q1', question: 'Who stokes it?', status: 'resolved' }, entry_ids: ['e1'],
+    });
+    await wrapper.vm.$nextTick();
+
+    expect(selectEntity).toHaveBeenCalledWith('e1', expect.stringMatching(/questions panel/));
+    expect(addToast).not.toHaveBeenCalled();
+
+    // A question resolved on some other entity leaves this panel alone, status write or not.
+    selectEntity.mockClear();
+    panel.vm.$emit('written', {
+      question: { _id: 'q8', question: 'Whose shed?', status: 'resolved' }, entry_ids: ['e2'],
+    });
+    await wrapper.vm.$nextTick();
+
+    expect(selectEntity).not.toHaveBeenCalled();
+  });
+
   it('hands it this session’s role and the entity list the layout already holds', async () => {
     getWorkspace.mockResolvedValue({ _id: 'w1', name: 'Alice’s Bible', role: 'viewer', createdAt: '2026-10-10T00:00:00.000Z' });
     const wrapper = shallowMount(WikiLayout);
