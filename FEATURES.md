@@ -67,7 +67,7 @@ registration, or removes a feature.
 
 
 
-- [ ] **(KOL-184) Relationship-type writes reach no other tab, and no open panel in the tab that made them**
+- [x] **(KOL-184) Relationship-type writes reach no other tab, and no open panel in the tab that made them**
   `server/src/routes/relationshipTypes.js` never imports `broadcast`: its create (`:134`), rename (`:188`) and delete
   (`:265`) are the last registry writes in the product that go out silently. The same argument `useEvents.js:304-312`
   records for entity types applies word for word — "a tab that heard neither would offer a category picker missing an
