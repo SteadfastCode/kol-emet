@@ -65,8 +65,67 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
+- [ ] **(KOL-185) `GET /conversations` answers with every chat the user has ever saved: no cap, no cursor**
+  `server/src/routes/conversations.js:111-130` is `find(filter).sort({ updatedAt: -1 }).select(…).lean()` with no
+  `.limit()` of any kind, and `client/src/api/conversations.js:15` asks for it whole (`ChatPanel.vue:232`). It is the
+  last list route in the product with neither a cap nor a cursor: `/entities` pages (KOL-067), `/open-questions`
+  (KOL-092), `/relationship-groups`, `/drafts` (KOL-172) and the activity feed (`routes/changelog.js:306`) all take
+  `?limit=`/`?after=` through `lib/searchFilter.js`, and `GET /entities/:id/history` at least caps
+  (`changelog.js:205`). A saved chat is created by every conversation the assistant holds and nothing ages one out,
+  so this grows for the life of an account — and KOL-067's own out-of-scope line already says the wrong thing about
+  it ("pagination for `/conversations`, `/drafts` and `GET /entities/:id/history`, **which already cap at 50**"):
+  two of those three do, and this one caps at nothing.
+  Build: the cursor the other routes have, with the one wrinkle this list carries — it is newest-*updated* first, and
+  `idCursor` (`lib/searchFilter.js:175`) is keyed on `_id` alone, so the cursor is the compound `(updatedAt, _id)`
+  pair rather than a bare id. Keep the `updatedAt: -1` sort: a chat that was just continued or renamed belongs at the
+  top, which is the whole point of it. No `?limit=` keeps answering the bare array it answers today, `?limit=` opts
+  into `{ items, nextAfter }`, an unusable cursor is 400 with nothing read — the contract `/drafts` and
+  `/open-questions` already publish — and `ChatPanel.vue` walks it the way `DraftList.vue` does: append, paint after
+  the first page, and a page that fails keeps what arrived and says so. While in that route, drop the dead
+  `messageCount: undefined` at `:128`: `JSON.stringify` removes the key, so the comment above it promises a count no
+  client has ever received and nothing reads.
+  Files: `server/src/routes/conversations.js`, `client/src/api/conversations.js`,
+  `client/src/components/ChatPanel.vue`, `server/tests/http/conversations.test.js`,
+  `client/src/components/ChatPanel.test.js`, `docs/api.md`.
+  Verify: `cd server && yarn test` with cases for: no `?limit=` answering the bare array unchanged; `?limit=2`
+  answering the envelope with the two most recently updated chats and a cursor that walks the rest exactly once;
+  two chats sharing an `updatedAt` each appearing once across the walk (the reason the cursor is compound);
+  `?limit=0`, `?limit=abc`, `?limit=-1` and `?limit[$gt]=1` all meaning no limit and `?limit=9999` clamped; a
+  malformed `?after=` refused 400; and another user's or another workspace's chats never appearing on any page
+  (`lib/personalScope.js` unchanged). `cd client && yarn test --run` with a two-page load ending with every chat
+  listed and a failed second page keeping the first. `cd client && yarn build`.
+  Out of scope: a total count; filtering the list by provider or model; moving a chat between workspaces or sharing
+  one (KOL-091 settled both as out); capping or paging `GET /tags`, `/entity-types` and `/relationship-types`; and
+  any change to how a conversation's messages are loaded by id.
 
-
+- [ ] **(KOL-186) A question is editable and deletable where it is read in context, and from nowhere else**
+  `docs/wishlist.md` carries it: "Editing a question's text in the panel is still open — it is editable where it is
+  read in context — as are deleting one from the panel". The entity header has both verbs: the pencil
+  (`client/src/components/EntityHeader.vue:127`) opens the row's text inline and `PUT`s it (`:600-607`), and the ✕
+  asks first and then deletes (`:102`, `:141`, `:661`). `OpenQuestionPanel.vue` — the one screen that lists a whole
+  workspace's questions (KOL-152), the one the `q` key opens, and the only place a question attached to nothing is
+  reachable at all — imports `getOpenQuestionPage`, `createOpenQuestion`, `setOpenQuestionStatus` and
+  `setOpenQuestionEntries` (`:180-186`) and neither of the other two, although `renameOpenQuestion`
+  (`client/src/api/openQuestions.js:95`) and `deleteOpenQuestion` (`:117`) are already written and the routes already
+  answer (`server/src/routes/openQuestions.js:187` for the text, `:246` for the delete). So a typo in a question asked
+  from the panel is fixed by hunting down an entity it is attached to, and a question asked by mistake can be resolved
+  but never removed from the screen that asked it.
+  Build: the pencil and the confirmed ✕ the header already has, on the panel's rows, under the same `canWrite` gate as
+  the status badge and the relink form, and mutually exclusive with an open relink picker. The row is replaced with
+  **what came back**, not what was typed, which is this panel's rule for both of its existing writes; a refused edit
+  keeps the typed text in the open editor (KOL-156); a delete drops the row and clears it from `syncInserts`; and both
+  emit `written` so the entity behind the overlay repaints, with the `question:updated`/`question:deleted` frames
+  (KOL-116) carrying them to every other tab through the `applyFrame` already there.
+  Files: `client/src/components/OpenQuestionPanel.vue`, `client/src/components/OpenQuestionPanel.test.js`; no server
+  file changes.
+  Verify: `cd client && yarn test --run` with cases for: a saved edit showing the server's text and not the typed one;
+  a refused edit keeping the typed text in the open editor; an edit to the same text writing nothing; the ✕ asking
+  before it deletes and deleting nothing when the confirmation is dismissed; a deleted row leaving the list; both
+  writes logging their source at `light`; and a viewer (`canWrite: false`) seeing neither control. `cd client && yarn
+  build`; `cd server && yarn test` unchanged.
+  Out of scope: any sort other than newest-first and any filter beyond the status pills (both still open in
+  `docs/wishlist.md`); editing which entities a question is about, which is the relink form (KOL-173); the entity
+  header, which needs no change; and the missing `written` on `toggleStatus` (KOL-182).
 
 ## Proposed
 
@@ -113,68 +172,6 @@ registration, or removes a feature.
   `cd client && yarn build`.
   Out of scope: shipping, packaging or pulling models for Ollama; a per-workspace default provider (it is per request
   today); the Responses-API/MCP relay path (Ollama advertises no `responsesApi`); and any change to what `steadfast` is.
-
-- [ ] **(KOL-185) `GET /conversations` answers with every chat the user has ever saved: no cap, no cursor** [proposed]
-  `server/src/routes/conversations.js:111-130` is `find(filter).sort({ updatedAt: -1 }).select(…).lean()` with no
-  `.limit()` of any kind, and `client/src/api/conversations.js:15` asks for it whole (`ChatPanel.vue:232`). It is the
-  last list route in the product with neither a cap nor a cursor: `/entities` pages (KOL-067), `/open-questions`
-  (KOL-092), `/relationship-groups`, `/drafts` (KOL-172) and the activity feed (`routes/changelog.js:306`) all take
-  `?limit=`/`?after=` through `lib/searchFilter.js`, and `GET /entities/:id/history` at least caps
-  (`changelog.js:205`). A saved chat is created by every conversation the assistant holds and nothing ages one out,
-  so this grows for the life of an account — and KOL-067's own out-of-scope line already says the wrong thing about
-  it ("pagination for `/conversations`, `/drafts` and `GET /entities/:id/history`, **which already cap at 50**"):
-  two of those three do, and this one caps at nothing.
-  Build: the cursor the other routes have, with the one wrinkle this list carries — it is newest-*updated* first, and
-  `idCursor` (`lib/searchFilter.js:175`) is keyed on `_id` alone, so the cursor is the compound `(updatedAt, _id)`
-  pair rather than a bare id. Keep the `updatedAt: -1` sort: a chat that was just continued or renamed belongs at the
-  top, which is the whole point of it. No `?limit=` keeps answering the bare array it answers today, `?limit=` opts
-  into `{ items, nextAfter }`, an unusable cursor is 400 with nothing read — the contract `/drafts` and
-  `/open-questions` already publish — and `ChatPanel.vue` walks it the way `DraftList.vue` does: append, paint after
-  the first page, and a page that fails keeps what arrived and says so. While in that route, drop the dead
-  `messageCount: undefined` at `:128`: `JSON.stringify` removes the key, so the comment above it promises a count no
-  client has ever received and nothing reads.
-  Files: `server/src/routes/conversations.js`, `client/src/api/conversations.js`,
-  `client/src/components/ChatPanel.vue`, `server/tests/http/conversations.test.js`,
-  `client/src/components/ChatPanel.test.js`, `docs/api.md`.
-  Verify: `cd server && yarn test` with cases for: no `?limit=` answering the bare array unchanged; `?limit=2`
-  answering the envelope with the two most recently updated chats and a cursor that walks the rest exactly once;
-  two chats sharing an `updatedAt` each appearing once across the walk (the reason the cursor is compound);
-  `?limit=0`, `?limit=abc`, `?limit=-1` and `?limit[$gt]=1` all meaning no limit and `?limit=9999` clamped; a
-  malformed `?after=` refused 400; and another user's or another workspace's chats never appearing on any page
-  (`lib/personalScope.js` unchanged). `cd client && yarn test --run` with a two-page load ending with every chat
-  listed and a failed second page keeping the first. `cd client && yarn build`.
-  Out of scope: a total count; filtering the list by provider or model; moving a chat between workspaces or sharing
-  one (KOL-091 settled both as out); capping or paging `GET /tags`, `/entity-types` and `/relationship-types`; and
-  any change to how a conversation's messages are loaded by id.
-
-- [ ] **(KOL-186) A question is editable and deletable where it is read in context, and from nowhere else** [proposed]
-  `docs/wishlist.md` carries it: "Editing a question's text in the panel is still open — it is editable where it is
-  read in context — as are deleting one from the panel". The entity header has both verbs: the pencil
-  (`client/src/components/EntityHeader.vue:127`) opens the row's text inline and `PUT`s it (`:600-607`), and the ✕
-  asks first and then deletes (`:102`, `:141`, `:661`). `OpenQuestionPanel.vue` — the one screen that lists a whole
-  workspace's questions (KOL-152), the one the `q` key opens, and the only place a question attached to nothing is
-  reachable at all — imports `getOpenQuestionPage`, `createOpenQuestion`, `setOpenQuestionStatus` and
-  `setOpenQuestionEntries` (`:180-186`) and neither of the other two, although `renameOpenQuestion`
-  (`client/src/api/openQuestions.js:95`) and `deleteOpenQuestion` (`:117`) are already written and the routes already
-  answer (`server/src/routes/openQuestions.js:187` for the text, `:246` for the delete). So a typo in a question asked
-  from the panel is fixed by hunting down an entity it is attached to, and a question asked by mistake can be resolved
-  but never removed from the screen that asked it.
-  Build: the pencil and the confirmed ✕ the header already has, on the panel's rows, under the same `canWrite` gate as
-  the status badge and the relink form, and mutually exclusive with an open relink picker. The row is replaced with
-  **what came back**, not what was typed, which is this panel's rule for both of its existing writes; a refused edit
-  keeps the typed text in the open editor (KOL-156); a delete drops the row and clears it from `syncInserts`; and both
-  emit `written` so the entity behind the overlay repaints, with the `question:updated`/`question:deleted` frames
-  (KOL-116) carrying them to every other tab through the `applyFrame` already there.
-  Files: `client/src/components/OpenQuestionPanel.vue`, `client/src/components/OpenQuestionPanel.test.js`; no server
-  file changes.
-  Verify: `cd client && yarn test --run` with cases for: a saved edit showing the server's text and not the typed one;
-  a refused edit keeping the typed text in the open editor; an edit to the same text writing nothing; the ✕ asking
-  before it deletes and deleting nothing when the confirmation is dismissed; a deleted row leaving the list; both
-  writes logging their source at `light`; and a viewer (`canWrite: false`) seeing neither control. `cd client && yarn
-  build`; `cd server && yarn test` unchanged.
-  Out of scope: any sort other than newest-first and any filter beyond the status pills (both still open in
-  `docs/wishlist.md`); editing which entities a question is about, which is the relink form (KOL-173); the entity
-  header, which needs no change; and the missing `written` on `toggleStatus` (KOL-182).
 
 - [ ] **(KOL-187) Reordering a block needs a mouse: the drag handle is an unfocusable span** [proposed]
   KOL-178 put reordering in the detail panel over `vuedraggable`, and `docs/wishlist.md` records what it left: "**keyboard
