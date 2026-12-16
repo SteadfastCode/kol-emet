@@ -67,35 +67,6 @@ registration, or removes a feature.
 
 
 
-- [x] **(KOL-184) Relationship-type writes reach no other tab, and no open panel in the tab that made them**
-  `server/src/routes/relationshipTypes.js` never imports `broadcast`: its create (`:134`), rename (`:188`) and delete
-  (`:265`) are the last registry writes in the product that go out silently. The same argument `useEvents.js:304-312`
-  records for entity types applies word for word — "a tab that heard neither would offer a category picker missing an
-  option and render a pill for a type that is gone, since the registry loads once on mount" — and
-  `RelationshipsSection.vue` loads the label vocabulary exactly once, in `onMounted` (`:417-423`), into a ref that
-  feeds every label field in the section (`:427-437`). Worse than the cross-tab case: `RelationshipTypeSettings.vue`
-  is mounted with no `@changed` at all (`WikiLayout.vue:563`), so a label added or renamed in Settings is not offered
-  by the detail panel sitting behind that overlay in the *same* tab either, and a deleted one is still suggested —
-  which is the `owns`/`Owns` drift this vocabulary was built to prevent (KOL-159, KOL-165), arriving through the one
-  screen built to manage it.
-  Build: three frames mirroring `routes/entityTypes.js:303-350` — `relationship-type:created`, `:updated`,
-  `:deleted`, workspace-scoped, each carrying the whole row (and the old name on a rename, because that is what a tab
-  has on screen) and excluding the writing client; register them in `client/src/composables/useEvents.js` beside the
-  `entity-type:*` three; have `RelationshipsSection.vue` patch its own list from each frame rather than refetch; and
-  give `RelationshipTypeSettings.vue` a `changed` emit the layout hands to the open section, so the writing tab is
-  current too. `RELATIONSHIP_TYPE_LOG_LEVEL` already names both halves, so each frame logs its source at `light`.
-  Files: `server/src/routes/relationshipTypes.js`, `client/src/composables/useEvents.js`,
-  `client/src/components/RelationshipsSection.vue`, `client/src/components/RelationshipTypeSettings.vue`,
-  `client/src/components/WikiLayout.vue`, `server/tests/http/relationshipTypes.test.js`,
-  `client/src/composables/useEvents.test.js`, `client/src/components/RelationshipsSection.test.js`, `docs/api.md`.
-  Verify: `cd server && yarn test` with cases for: each of the three verbs broadcasting once, scoped to its workspace,
-  with the writing client excluded; a rename carrying both names; and a refused write (the 400s, the exact-name 409)
-  broadcasting nothing. `cd client && yarn test --run` with cases for: a frame adding, renaming and removing a label
-  in an open section's suggestions without a request; a Settings write reaching the open section in the same tab; and
-  a typed label that matches nothing still saving verbatim. `cd client && yarn build`.
-  Out of scope: a unique index behind the exact-name checks (the model's index is deliberately non-unique — see the
-  KOL-165 Decision Log entry); paging or capping `GET /relationship-types`; the `?q=` fuzzy filter; and changing which
-  labels a group or a member may hold.
 
 ## Proposed
 
@@ -239,6 +210,35 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-184) Relationship-type writes reach no other tab, and no open panel in the tab that made them** (routine 2026-12-16, 5f8b5f7)
+  `server/src/routes/relationshipTypes.js` never imports `broadcast`: its create (`:134`), rename (`:188`) and delete
+  (`:265`) are the last registry writes in the product that go out silently. The same argument `useEvents.js:304-312`
+  records for entity types applies word for word — "a tab that heard neither would offer a category picker missing an
+  option and render a pill for a type that is gone, since the registry loads once on mount" — and
+  `RelationshipsSection.vue` loads the label vocabulary exactly once, in `onMounted` (`:417-423`), into a ref that
+  feeds every label field in the section (`:427-437`). Worse than the cross-tab case: `RelationshipTypeSettings.vue`
+  is mounted with no `@changed` at all (`WikiLayout.vue:563`), so a label added or renamed in Settings is not offered
+  by the detail panel sitting behind that overlay in the *same* tab either, and a deleted one is still suggested —
+  which is the `owns`/`Owns` drift this vocabulary was built to prevent (KOL-159, KOL-165), arriving through the one
+  screen built to manage it.
+  Build: three frames mirroring `routes/entityTypes.js:303-350` — `relationship-type:created`, `:updated`,
+  `:deleted`, workspace-scoped, each carrying the whole row (and the old name on a rename, because that is what a tab
+  has on screen) and excluding the writing client; register them in `client/src/composables/useEvents.js` beside the
+  `entity-type:*` three; have `RelationshipsSection.vue` patch its own list from each frame rather than refetch; and
+  give `RelationshipTypeSettings.vue` a `changed` emit the layout hands to the open section, so the writing tab is
+  current too. `RELATIONSHIP_TYPE_LOG_LEVEL` already names both halves, so each frame logs its source at `light`.
+  Files: `server/src/routes/relationshipTypes.js`, `client/src/composables/useEvents.js`,
+  `client/src/components/RelationshipsSection.vue`, `client/src/components/RelationshipTypeSettings.vue`,
+  `client/src/components/WikiLayout.vue`, `server/tests/http/relationshipTypes.test.js`,
+  `client/src/composables/useEvents.test.js`, `client/src/components/RelationshipsSection.test.js`, `docs/api.md`.
+  Verify: `cd server && yarn test` with cases for: each of the three verbs broadcasting once, scoped to its workspace,
+  with the writing client excluded; a rename carrying both names; and a refused write (the 400s, the exact-name 409)
+  broadcasting nothing. `cd client && yarn test --run` with cases for: a frame adding, renaming and removing a label
+  in an open section's suggestions without a request; a Settings write reaching the open section in the same tab; and
+  a typed label that matches nothing still saving verbatim. `cd client && yarn build`.
+  Out of scope: a unique index behind the exact-name checks (the model's index is deliberately non-unique — see the
+  KOL-165 Decision Log entry); paging or capping `GET /relationship-types`; the `?q=` fuzzy filter; and changing which
+  labels a group or a member may hold.
 - [x] **(KOL-183) A tag renamed or removed in Settings leaves the sidebar filtering on a tag that is gone** (routine 2026-12-16, ff0f218)
   KOL-167 built `repairCategoryFilter` (`client/src/components/WikiLayout.vue:830`) for exactly this failure one axis
   over: a category filter standing on a type that was just renamed or removed matches nothing, so the sidebar shows 0

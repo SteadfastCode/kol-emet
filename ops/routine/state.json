@@ -65,7 +65,7 @@
     "KOL-184": {
       "order": 4,
       "title": "Relationship-type writes reach no other tab, and no open panel in the tab that made them",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-184",
