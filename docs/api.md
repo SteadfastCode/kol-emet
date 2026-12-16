@@ -344,9 +344,9 @@ Labels stored on groups and members are plain strings: renaming or deleting a ty
 | Method | Route | Description |
 |--------|-------|-------------|
 | GET | `/relationship-types` | List the label vocabulary, sorted by `name`. `?q=` fuzzy-filters by name (trigram similarity ≥ 0.3, or a substring match). |
-| POST | `/relationship-types` | Create `{ name, scope?, sourceCategory?, targetCategory? }`. A blank or non-string `name` is `400 Name is required` and nothing is written; a valid one is trimmed. **`scope` must be `group` or `member`** — anything else is 400 and nothing is written; omitted leaves the model's `member` default. 409 on an existing name (case-insensitive, **across scopes**: one workspace cannot hold a name as both a group label and a member role), with the row that holds it as `existing`. A near-duplicate name still creates, with a `warning`. 400 if a non-null `sourceCategory`/`targetCategory` is not an entity type in the workspace. |
-| PUT | `/relationship-types/:id` | Update any of `name`, `scope`, `sourceCategory`, `targetCategory`. Same refusals as `POST`: a blank or non-string `name` is `400 Name is required`, a `scope` outside the enum is 400, and a `name` another type in the workspace already holds is **409** with that row as `existing` (case-insensitive, **across scopes**, and excluding the row being renamed — so a change of case alone on its own name saves). All three are answered before the query, so a refused body writes nothing: not the scope, and not a name or category sent with it. The row is read first, so a foreign id is 404 before any name is compared. Unlike `POST`, a near-duplicate name is **not** warned about here. Nothing cascades onto stored labels. |
-| DELETE | `/relationship-types/:id` | Delete a type |
+| POST | `/relationship-types` | Create `{ name, scope?, sourceCategory?, targetCategory? }`. A blank or non-string `name` is `400 Name is required` and nothing is written; a valid one is trimmed. **`scope` must be `group` or `member`** — anything else is 400 and nothing is written; omitted leaves the model's `member` default. 409 on an existing name (case-insensitive, **across scopes**: one workspace cannot hold a name as both a group label and a member role), with the row that holds it as `existing`. A near-duplicate name still creates, with a `warning`. 400 if a non-null `sourceCategory`/`targetCategory` is not an entity type in the workspace. Broadcasts [`relationship-type:created`](#the-frames). |
+| PUT | `/relationship-types/:id` | Update any of `name`, `scope`, `sourceCategory`, `targetCategory`. Same refusals as `POST`: a blank or non-string `name` is `400 Name is required`, a `scope` outside the enum is 400, and a `name` another type in the workspace already holds is **409** with that row as `existing` (case-insensitive, **across scopes**, and excluding the row being renamed — so a change of case alone on its own name saves). All three are answered before the query, so a refused body writes nothing: not the scope, and not a name or category sent with it. The row is read first, so a foreign id is 404 before any name is compared. Unlike `POST`, a near-duplicate name is **not** warned about here. Nothing cascades onto stored labels. Broadcasts [`relationship-type:updated`](#the-frames). |
+| DELETE | `/relationship-types/:id` | Delete a type. Broadcasts [`relationship-type:deleted`](#the-frames). |
 
 `POST` and `PUT` read `scope` as of KOL-159. Before that both destructured `{ name, sourceCategory,
 targetCategory }` only, so **every type any client created took the `member` default whatever it
@@ -1561,6 +1561,9 @@ non-empty workspace are each their own item.
 | `entity-type:updated` | the rename half of `PUT /entity-types/:id` | `{ entityType, from, to, relabelled, actor }` | patches its copy of the registry, and moves a category filter standing on `from` to `to` |
 | `entity-type:created` | `POST /entity-types` | `{ entityType, actor }` | adds the row to its copy of the registry |
 | `entity-type:deleted` | `DELETE /entity-types/:id` | `{ entityTypeId, entityType, actor }` | drops the row, and moves a category filter standing on it back to *All* |
+| `relationship-type:created` | `POST /relationship-types` | `{ relationshipType }` | adds the word to the open panel's label suggestions |
+| `relationship-type:updated` | `PUT /relationship-types/:id` | `{ relationshipType, from, to }` | patches that row in them: a rename, or a move between `scope`s |
+| `relationship-type:deleted` | `DELETE /relationship-types/:id` | `{ relationshipTypeId, relationshipType }` | drops the word from them |
 | `draft:applied` | `POST /drafts/:id/apply` | `{ draftId, applied, failed, blocked, skipped, actor }` | refetches the list |
 | `workspace:imported` | `POST /import` | `{ version, imported, actor }` | refetches the list |
 | `error` | the server, before it closes a stream | `{ error, limit? }` | see *Ending a stream* below |
@@ -1637,14 +1640,33 @@ in-use 409, the last-type 409, the 413 — broadcasts anything at all. A metadat
 a colour, an `order`) still sends no frame: that is KOL-151's rule unchanged, and the gap it leaves
 is noted in the Decision Log.
 
+The three `relationship-type:*` frames (KOL-184) are the *other* vocabulary's, and the last
+registry writes in the product to get any: `routes/relationshipTypes.js` never imported the
+broadcaster at all. The argument is `entity-type:*`'s word for word one collection over —
+`client/src/components/RelationshipsSection.vue` loads the label list exactly once, in `onMounted`,
+into the ref behind every label field in the section, so a tab that heard none of them offered a
+word that is gone and missed the one just added: the `owns`/`Owns` drift this vocabulary exists to
+prevent (KOL-159, KOL-165), arriving through the one screen built to manage it. `relationshipType`
+is the **whole row** (`_id`, `name`, `scope`, `sourceCategory`, `targetCategory`), so a listener
+patches rather than refetches — `scope` is in it because it is what decides which field a word is
+offered in — and the rename carries **both names**, because the old one is what the other tab has
+on screen. The delete carries `relationshipTypeId` beside the row the way `entity:deleted`,
+`group:deleted` and `entity-type:deleted` do. Every `PUT` that landed sends the one frame, a scope
+move included (it changes which field offers the word, which is as much a repaint as a rename), and
+each is sent **after** its write, so the two 400s, the exact-name 409 and the 404 broadcast nothing
+at all. **No actor is named**: this router is mounted without `requireActor` and nothing on these
+frames is rendered as "who did it" — they repair a suggestion list, not a toast. The writing tab is
+excluded as everywhere else, and reaches the panel open behind its own Settings overlay through
+that group's `changed` emit instead (`WikiLayout.vue` provides the one channel both arrive on).
+
 Not broadcast yet, and deliberately: the **MCP** relationship tools (`add_relationship`,
 `add_member_to_relationship`, `update_group_label`, `remove_relationship`,
 `update_relationship_label`, `add_subgroup_to_relationship`,
 `remove_subgroup_from_relationship`), which write the collection directly rather than through the
 route and so emit nothing — the gap `add_open_question` closes for questions by broadcasting
 itself; a `ChangeLog` trail and a rollback for relationship writes, which need a `changeType`
-vocabulary the model does not have; `Last-Event-ID` resumption; relationship-*type* writes; and
-anything on `/chat`, which is a separate SSE channel with its own client.
+vocabulary the model does not have; `Last-Event-ID` resumption; and anything on `/chat`, which is a
+separate SSE channel with its own client.
 
 ### Ending a stream
 

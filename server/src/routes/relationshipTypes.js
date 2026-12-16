@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import RelationshipType from '../models/RelationshipType.js';
 import { similarity, findSimilar } from '../lib/similarity.js';
+import { broadcast } from '../lib/broadcaster.js';
 
 /**
  * The relationship-label vocabulary — see models/RelationshipType.js.
@@ -60,6 +61,30 @@ import { similarity, findSimilar } from '../lib/similarity.js';
  * A foreign or malformed id is 404, never 403 or 400, as everywhere else:
  * nothing may confirm that an id exists in another workspace.
  *
+ * **All three writes broadcast (KOL-184).** Until then this file never imported
+ * `broadcast` at all, and its create, rename and delete were the last registry
+ * writes in the product that went out silently. The argument is
+ * `routes/entityTypes.js`' word for word, one collection over: a tab that heard
+ * none of them would offer a label field missing the word another tab just
+ * added and go on suggesting one that is gone — the `owns`/`Owns` drift this
+ * vocabulary exists to prevent (KOL-159, KOL-165) — because
+ * `client/src/components/RelationshipsSection.vue` loads the list exactly once,
+ * in `onMounted`. So: `relationship-type:created`, `:updated` and `:deleted`,
+ * each carrying the whole row so a listener patches rather than refetches, the
+ * rename carrying **both names** because the old one is what a tab has on
+ * screen, and the delete carrying the id beside the row the way
+ * `entity:deleted` and `group:deleted` do. Each is workspace-scoped and
+ * excludes the writing client by the `X-SSE-Client-Id` it echoed.
+ *
+ * Each is sent **after** its write, so every refusal above it — the two 400s,
+ * the exact-name 409, the 404 — broadcasts nothing at all.
+ *
+ * No `actor` rides along, unlike the `entity-type:*` three: this router is
+ * mounted without `requireActor` (see `src/app.js`) and nothing on these frames
+ * is rendered as "who did it" — they repair a suggestion list, not a toast.
+ * Adding one is a middleware change on three writes and is left until something
+ * needs the name.
+ *
  * ─── Tiered debug logging ────────────────────────────────────────────────────
  * RELATIONSHIP_TYPE_LOG_LEVEL = off | light | normal | verbose (default light),
  * the same key `client/src/components/RelationshipTypeSettings.vue` reads, so
@@ -68,7 +93,8 @@ import { similarity, findSimilar } from '../lib/similarity.js';
  *   light   — every write and how it ended, naming the source of the change:
  *             the scope a create or an update actually stored (the quiet
  *             failure here is a type silently taking the `member` default),
- *             and every refusal with its status
+ *             every refusal with its status, and every frame that went out
+ *             with the write that caused it (KOL-184)
  *   normal  — light, plus each read and how many rows it answered
  *   verbose — normal, plus the names and scopes those rows carry
  */
@@ -88,6 +114,44 @@ function log(level, msg) {
  * drift from the enum it is validating against.
  */
 export const SCOPES = RelationshipType.schema.path('scope').enumValues;
+
+/**
+ * ─── The three frames (KOL-184) ──────────────────────────────────────────────
+ *
+ * `routes/entityTypes.js` one route over, for the same reason and on the same
+ * terms. The row a listener needs is the whole row: `RelationshipsSection.vue`
+ * splits the vocabulary by `scope` to decide which field a word is offered in,
+ * so a frame carrying only a name could not tell a group label from a member
+ * role, and `sourceCategory`/`targetCategory` are what the settings row renders
+ * beside the name.
+ *
+ * Stringified ids, like `typeRow` in `routes/entityTypes.js`: a frame is JSON
+ * on a wire and a client compares these against ids it already holds as
+ * strings.
+ */
+function typeRow(type) {
+  return {
+    _id: String(type._id),
+    name: type.name,
+    scope: type.scope ?? 'member',
+    sourceCategory: type.sourceCategory ?? null,
+    targetCategory: type.targetCategory ?? null,
+  };
+}
+
+/**
+ * Workspace-scoped, like every broadcast (`lib/broadcaster.js` delivers to
+ * nobody rather than to everybody when a caller forgets), and excluding the tab
+ * that asked — it has the response, and since KOL-184 the *settings screen* in
+ * that tab hands the change to the section behind it directly.
+ */
+function sendFrame(name, data, { workspaceId, excludeClientId, subject, source }) {
+  broadcast(name, data, { workspaceId, excludeClientId });
+  log('light', `${name} ${subject} → workspace ${workspaceId}${excludeClientId ? `, excluding client ${excludeClientId}` : ' (no client excluded)'} (source: ${source})`);
+}
+
+/** The client id a browser echoed on this write, or null. */
+const writingClient = (req) => req.headers['x-sse-client-id'] ?? null;
 
 /**
  * `scope` as the body gave it: `{ ok: true, scope }` when it is absent (the
@@ -178,6 +242,18 @@ router.post('/', async (req, res, next) => {
     const response = { ...type.toObject() };
     if (similar.length) response.warning = `Similar types exist: ${similar.join(', ')}`;
     log('light', `created "${type.name}" scope ${type.scope} (source: POST /relationship-types, scope ${scope.scope === undefined ? 'not in the body — the model default stands' : `"${scope.scope}" from the body`})${similar.length ? ` with a near-duplicate warning: ${similar.join(', ')}` : ''}`);
+
+    // After the write, so the 400s and the exact-name 409 above announce
+    // nothing. The near-duplicate warning is for the caller that chose the
+    // name, not for another tab: the row it warns about is in the frame either
+    // way, which is why `response` carries it and the frame does not.
+    sendFrame('relationship-type:created', { relationshipType: typeRow(type) }, {
+      workspaceId: req.workspaceId,
+      excludeClientId: writingClient(req),
+      subject: String(type._id),
+      source: `POST /relationship-types in workspace ${req.workspaceId}`,
+    });
+
     res.status(201).json(response);
   } catch (err) {
     next(err);
@@ -255,6 +331,23 @@ router.put('/:id', async (req, res, next) => {
       return res.status(404).json({ error: 'Not found' });
     }
     log('light', `updated "${type.name}" scope ${type.scope} (source: PUT /relationship-types, patch ${JSON.stringify(update)})`);
+
+    // `from` is the name as it stood before this write and `to` the name as it
+    // stands now — both, because the old one is what a listening tab has on
+    // screen. A patch that renames nothing (a scope move, a category) sends the
+    // same two and they are equal: one frame covers every `PUT` that landed,
+    // rather than a second vocabulary of "which field moved".
+    sendFrame('relationship-type:updated', {
+      relationshipType: typeRow(type),
+      from: current.name,
+      to: type.name,
+    }, {
+      workspaceId: req.workspaceId,
+      excludeClientId: writingClient(req),
+      subject: String(type._id),
+      source: `PUT /relationship-types/${type._id} in workspace ${req.workspaceId}`,
+    });
+
     res.json(type);
   } catch (err) {
     next(err);
@@ -273,6 +366,19 @@ router.delete('/:id', async (req, res, next) => {
       return res.status(404).json({ error: 'Not found' });
     }
     log('light', `deleted "${type.name}" scope ${type.scope} (source: DELETE /relationship-types)`);
+
+    // The id is what a listener drops, the row is what it can say went — the
+    // shape `entity:deleted`, `group:deleted` and `entity-type:deleted` carry.
+    sendFrame('relationship-type:deleted', {
+      relationshipTypeId: String(type._id),
+      relationshipType: typeRow(type),
+    }, {
+      workspaceId: req.workspaceId,
+      excludeClientId: writingClient(req),
+      subject: String(type._id),
+      source: `DELETE /relationship-types/${type._id} in workspace ${req.workspaceId}`,
+    });
+
     res.status(204).send();
   } catch (err) {
     next(err);

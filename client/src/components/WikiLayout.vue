@@ -558,9 +558,15 @@
           <!-- The label vocabulary's only screen (KOL-159), directly under Entity types: the two
                are the workspace's own vocabulary, one for what a thing is and one for how two of
                them are related. Mounted only while Settings shows, and it fetches on mount —
-               nothing else in the app holds this collection, so there is no shared copy to patch
-               and no `changed` for the layout to act on: a type's name is never on an entity. -->
-          <RelationshipTypeSettings v-if="settingsVisible" :can-write="canWrite" />
+               nothing else in the app holds this collection, so there is no shared copy to patch.
+               `changed` carries each write's whole row to the detail panel open behind this
+               overlay (KOL-184): the panel loads the vocabulary once on mount, and this tab is
+               excluded from its own `relationship-type:*` frames. -->
+          <RelationshipTypeSettings
+            v-if="settingsVisible"
+            :can-write="canWrite"
+            @changed="onRelationshipTypesChanged"
+          />
         </div>
         <div class="settings-group">
           <div class="settings-group-title">Tags</div>
@@ -854,6 +860,41 @@ function onEntityTypesChanged({ from, to } = {}) {
   const source = `Settings → Entity types → ${to ? 'Save' : 'Remove'}`;
   if (to) loadEntities('Settings → Entity types renamed');
   repairCategoryFilter(from, to, source);
+}
+
+/**
+ * ─── The label vocabulary (KOL-184) ──────────────────────────────────────────
+ *
+ * The *other* registry, and the one with no shared store: nothing in the app
+ * holds `/relationship-types`, and `RelationshipsSection` loads it exactly once
+ * in `onMounted` — so a label added, renamed or removed while a panel stands
+ * open left every field in it offering a word that is gone and missing the one
+ * just added.
+ *
+ * This ref is the one channel for both halves of that, provided to the panel
+ * subtree the way `entities` is:
+ *   - the three `relationship-type:*` frames, for a write in another tab;
+ *   - the Settings group's `changed`, for a write in **this** tab, which is
+ *     excluded from its own frames and is the tab with a panel open behind the
+ *     overlay.
+ * Both carry one shape, so neither is translated here. Nothing in this layout
+ * reads it — no pill, no filter and no entity carries a relationship label —
+ * which is why it is a signal handed down rather than a list held here; the
+ * section patches its own copy and logs each patch on
+ * `RELATIONSHIP_TYPE_LOG_LEVEL`, the key the Settings group and the server's
+ * route read too.
+ *
+ * A fresh object every time, so two identical changes are two signals.
+ */
+const relationshipTypeChange = ref(null);
+
+function announceRelationshipTypeChange(change, source) {
+  relationshipTypeChange.value = { ...change, source };
+}
+
+/** A write from the Relationship types group, in this tab. */
+function onRelationshipTypesChanged(change = {}) {
+  announceRelationshipTypeChange(change, `Settings → Relationship types (${change.kind ?? 'an unnamed write'})`);
 }
 
 /**
@@ -2275,6 +2316,26 @@ useEvents({
     });
   },
 
+  // ── Relationship types (KOL-184) ──
+  // The label vocabulary's three writes, which reached no other tab at all until
+  // the route learned to broadcast. Nothing in this layout reads the list — no
+  // pill, no filter and no entity carries a relationship label — so each frame
+  // is handed straight to the open panel, which patches its own copy of the
+  // vocabulary from the row in the payload. No toast: these name no actor, and
+  // a word added to a suggestion list is not an edit to anything on screen.
+
+  onRelationshipTypeCreated(payload) {
+    announceRelationshipTypeChange({ ...payload, kind: 'created' }, 'a relationship-type:created frame');
+  },
+
+  onRelationshipTypeUpdated(payload) {
+    announceRelationshipTypeChange({ ...payload, kind: 'updated' }, 'a relationship-type:updated frame');
+  },
+
+  onRelationshipTypeDeleted(payload) {
+    announceRelationshipTypeChange({ ...payload, kind: 'deleted' }, 'a relationship-type:deleted frame');
+  },
+
   // The server ended this stream for good — a session signed out elsewhere, or
   // more tabs than EVENTS_MAX_STREAMS_PER_USER. Nothing will reconnect, so the
   // one thing left is to say so: the sidebar is now a snapshot, not live.
@@ -2285,6 +2346,10 @@ useEvents({
 
 provide('entities', entities);
 provide('followLink', followLink);
+// The label vocabulary's change channel (KOL-184), for `RelationshipsSection`
+// two levels down in the panel: it loads `/relationship-types` once on mount,
+// and this is what keeps that list current without a shared store or a refetch.
+provide('relationshipTypeChange', relationshipTypeChange);
 // The toast's entity link (ToastNotification.vue). Wrapped rather than handed
 // over bare, so the select it starts names where it came from in the log.
 provide('openEntry', (id, title) => openEntry(id, title, 'the entity link on a live-sync toast'));

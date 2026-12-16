@@ -353,7 +353,7 @@
 </template>
 
 <script setup>
-import { ref, computed, inject, onMounted } from 'vue';
+import { ref, computed, inject, onMounted, watch } from 'vue';
 import { createGroup, updateGroupLabel, addMember, updateMember, removeMember, reorderMembers, deleteGroup, addSubGroup, removeSubGroup } from '../api/relationshipGroups.js';
 import { getRelationshipTypes } from '../api/relationshipTypes.js';
 import LabelSuggestInput from './LabelSuggestInput.vue';
@@ -399,6 +399,24 @@ const followLink = inject('followLink', () => {});
  * a keystroke free, and if the request fails there is simply no list — every
  * field still saves what was typed into it. The section is remounted with each
  * entity, which is what keeps the list current without a shared store.
+ *
+ * Once per mount is also what made this list go stale (KOL-184). A type added,
+ * renamed or removed while the panel stands open left every field here offering
+ * a word that is gone and missing the one just added — the `owns`/`Owns` drift
+ * the vocabulary exists to prevent, arriving through the one screen built to
+ * manage it. So the layout hands this section each change as it happens
+ * (`relationshipTypeChange`, injected below): the three `relationship-type:*`
+ * frames from another tab, and the Settings screen's own writes in *this* tab,
+ * which is excluded from its own frames and is the tab with the panel open
+ * behind the overlay. Both arrive in one shape and are **patched into the list
+ * in hand, never refetched** — the frame carries the whole row for exactly
+ * that, and a request per write would put the network back on the path a
+ * keystroke reads.
+ *
+ * A change for a row this section never loaded (a failed first fetch, a frame
+ * that crossed a mount) is applied anyway: a create or a rename appends, a
+ * delete finds nothing and leaves the list alone. The list is a suggestion
+ * either way — a typed label that matches nothing still saves verbatim.
  */
 
 const relationshipTypes = ref([]);
@@ -423,6 +441,51 @@ onMounted(async () => {
     vocabLog('light', `GET /relationship-types failed, so this section offers no label suggestions (typed labels still save): ${err.status ?? 'no status'} ${err.message}`);
   }
 });
+
+/**
+ * The layout's one channel for a vocabulary write, whichever tab made it
+ * (KOL-184): `{ kind, relationshipType, relationshipTypeId?, from?, to?, source }`.
+ * Injected with a default so this section mounts on its own — in a test, or
+ * anywhere outside `WikiLayout` — with no list to keep current and no error.
+ */
+const relationshipTypeChange = inject('relationshipTypeChange', ref(null));
+
+watch(relationshipTypeChange, (change) => {
+  if (change) applyVocabularyChange(change);
+});
+
+/** Patches the list in hand from one change. No request: the row is in the payload. */
+function applyVocabularyChange({ kind, relationshipType, relationshipTypeId, from, source }) {
+  const id = String(relationshipTypeId ?? relationshipType?._id ?? '');
+  const where = source ?? 'an unnamed source';
+
+  if (!id) {
+    vocabLog('light', `ignored a relationship-type ${kind} naming no row (source: ${where})`);
+    return;
+  }
+
+  if (kind === 'deleted') {
+    const before = relationshipTypes.value.length;
+    relationshipTypes.value = relationshipTypes.value.filter(t => String(t?._id) !== id);
+    vocabLog('light', `dropped relationship type ${id} from the label fields${before === relationshipTypes.value.length ? ' — it was not in this section\'s list' : ''} (source: ${where})`);
+    return;
+  }
+
+  if (kind !== 'created' && kind !== 'updated') {
+    vocabLog('light', `ignored an unknown relationship-type change "${kind}" for ${id} (source: ${where})`);
+    return;
+  }
+
+  // `created` and `updated` are one operation on a list keyed by id: a rename of
+  // a row this section never loaded has to appear, and a create it somehow
+  // already holds must not appear twice.
+  const held = relationshipTypes.value.some(t => String(t?._id) === id);
+  relationshipTypes.value = held
+    ? relationshipTypes.value.map(t => (String(t?._id) === id ? { ...t, ...relationshipType } : t))
+    : [...relationshipTypes.value, { ...relationshipType }];
+  vocabLog('light', `${held ? 'patched' : 'added'} relationship type ${id} in the label fields${kind === 'updated' && from ? `, renamed from "${from}"` : ''} (source: ${where})`);
+  vocabLog('verbose', `vocabulary: ${relationshipTypes.value.map(t => `${t.name} (${t.scope})`).join(', ') || '(none)'}`);
+}
 
 /** The names a GROUP label can take — "Marriage", "Depends on". */
 const groupLabels = computed(() => namesWithScope('group'));

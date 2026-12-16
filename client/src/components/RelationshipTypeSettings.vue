@@ -182,6 +182,28 @@ const props = defineProps({
   canWrite: { type: Boolean, default: true },
 });
 
+/**
+ * `changed` fires for each of the three writes here, and carries the **whole
+ * row** plus the name a rename moved off (KOL-184).
+ *
+ * This group was mounted with no `changed` at all, on the reasoning that "a
+ * type's name is never on an entity, so there is nothing for the layout to
+ * act on". True of the entity list, and beside the point for the screen behind
+ * this overlay: `RelationshipsSection.vue` loads the label vocabulary exactly
+ * once, in `onMounted`, so a label added or renamed here was not offered by the
+ * detail panel sitting open in the *same* tab, and a deleted one was still
+ * suggested — the `owns`/`Owns` drift this vocabulary exists to prevent
+ * (KOL-159, KOL-165), arriving through the one screen built to manage it.
+ *
+ * The server now broadcasts all three (`relationship-type:*`), and that reaches
+ * every tab **but this one**: the writer is excluded from its own frame by the
+ * `X-SSE-Client-Id` it echoed, and it is the tab guaranteed to have the panel
+ * open behind this overlay. So the payload is deliberately the *same shape* the
+ * frames carry — the layout hands one straight on to the open section without
+ * translating it.
+ */
+const emit = defineEmits(['changed']);
+
 const LEVELS = { off: 0, light: 1, normal: 2, verbose: 3 };
 
 function log(level, msg) {
@@ -333,8 +355,16 @@ async function save(t) {
   log('normal', `saving "${t.name}": ${JSON.stringify(patch)} (source: Settings → Relationship types → Save)`);
   try {
     const updated = await updateRelationshipType(t._id, patch);
-    replaceRow(updated ?? { _id: t._id, ...patch });
+    const row = updated ?? { _id: t._id, ...t, ...patch };
+    replaceRow(row);
     log('light', `saved "${t.name}" → "${updated?.name ?? patch.name ?? t.name}" scope ${updated?.scope ?? patch.scope ?? t.scope} (source: Settings → Relationship types → Save)`);
+    // `from` is the name this tab's open panel still has in its suggestions.
+    emit('changed', {
+      kind: 'updated',
+      relationshipType: row,
+      from: t.name,
+      to: row.name ?? t.name,
+    });
     reset();
   } catch (err) {
     // The form stays open with what was typed (KOL-156), and the badge beside it
@@ -354,6 +384,7 @@ async function remove(t) {
     await deleteRelationshipType(t._id);
     types.value = types.value.filter(row => row._id !== t._id);
     log('light', `removed "${t.name}" (source: Settings → Relationship types → Remove)`);
+    emit('changed', { kind: 'deleted', relationshipTypeId: t._id, relationshipType: t });
     reset();
   } catch (err) {
     // The row stays, which is the truth, and the sentence beside it says why.
@@ -383,6 +414,7 @@ async function add() {
     // The type *was* created; a similar name is a warning beside its new row.
     if (similar) warning.value = { id: row._id, message: similar };
     log('light', `added "${row.name ?? name}" scope ${row.scope ?? newScope.value}${similar ? ` with a warning: ${similar}` : ''} (source: Settings → Relationship types → Add)`);
+    emit('changed', { kind: 'created', relationshipType: row });
   } catch (err) {
     log('light', `adding "${name}" failed: ${err.status ?? 'no status'} ${err.message}${clashNote(err)} (source: Settings → Relationship types → Add)`);
     addError.value = messageFor(err, 'add');

@@ -27,6 +27,7 @@ import ActivityFeed from './ActivityFeed.vue';
 import RecentlyDeleted from './RecentlyDeleted.vue';
 import TagSettings from './TagSettings.vue';
 import EntityTypeSettings from './EntityTypeSettings.vue';
+import RelationshipTypeSettings from './RelationshipTypeSettings.vue';
 import EntitySidebar from './EntitySidebar.vue';
 import EntityDetail from './EntityDetail.vue';
 import EntityEditor from './EntityEditor.vue';
@@ -380,6 +381,86 @@ describe('WikiLayout settings', () => {
 
     expect(sidebar.props('activeCat')).toBe('Worlds');
     expect(loadEntities.mock.calls.length).toBe(before);
+  });
+
+  /**
+   * The Relationship types group's three writes (KOL-184). Nothing in this layout reads the label
+   * vocabulary — no pill, no filter and no entity carries a relationship label — so there is no
+   * list here to patch and nothing to refetch. What only this layout can do is carry the write to
+   * the detail panel open behind the Settings overlay: `RelationshipsSection` loads
+   * `/relationship-types` once in `onMounted`, and the server excludes the writing tab from its own
+   * `relationship-type:*` frames, so this `changed` is the only account that panel gets. It is
+   * handed on in the frames' own shape, through the ref provided to the panel subtree, so neither
+   * source is translated here.
+   *
+   * Falsification: drop the `@changed` listener and all three fail with a null signal; translate
+   * the payload and the shape assertions fail; hold the change in a value rather than a fresh
+   * object and the repeat case sees one signal for two writes.
+   */
+  const openRelationshipTypes = async (wrapper) => {
+    await settingsTab(wrapper).trigger('click');
+    const group = wrapper.findComponent(RelationshipTypeSettings);
+    expect(group.exists()).toBe(true);
+    return group;
+  };
+
+  /** The change channel as the panel subtree sees it. */
+  const providedChange = (wrapper) => wrapper.vm.$.provides.relationshipTypeChange;
+
+  it('hands a Relationship types write to the open panel, in the frames\' own shape', async () => {
+    const wrapper = shallowMount(WikiLayout);
+    expect(providedChange(wrapper).value).toBe(null);
+
+    const group = await openRelationshipTypes(wrapper);
+    const before = loadEntities.mock.calls.length;
+    const row = { _id: 'rt1', name: 'Crew of', scope: 'member' };
+    group.vm.$emit('changed', { kind: 'created', relationshipType: row });
+    await wrapper.vm.$nextTick();
+
+    expect(providedChange(wrapper).value).toMatchObject({ kind: 'created', relationshipType: row });
+    // And it names where it came from, which is what the section logs at the light tier.
+    expect(providedChange(wrapper).value.source).toContain('Settings → Relationship types');
+    // No entity carries a relationship label, so nothing in the list moved.
+    expect(loadEntities.mock.calls.length).toBe(before);
+  });
+
+  it('carries a rename and a removal on, both names and the id included', async () => {
+    const wrapper = shallowMount(WikiLayout);
+    const group = await openRelationshipTypes(wrapper);
+
+    group.vm.$emit('changed', {
+      kind: 'updated',
+      relationshipType: { _id: 'rt1', name: 'Crew of', scope: 'member' },
+      from: 'Serves aboard',
+      to: 'Crew of',
+    });
+    await wrapper.vm.$nextTick();
+    expect(providedChange(wrapper).value).toMatchObject({ kind: 'updated', from: 'Serves aboard', to: 'Crew of' });
+
+    group.vm.$emit('changed', {
+      kind: 'deleted',
+      relationshipTypeId: 'rt1',
+      relationshipType: { _id: 'rt1', name: 'Crew of', scope: 'member' },
+    });
+    await wrapper.vm.$nextTick();
+    expect(providedChange(wrapper).value).toMatchObject({ kind: 'deleted', relationshipTypeId: 'rt1' });
+  });
+
+  it('two identical writes are two signals', async () => {
+    // The section watches this ref; a value it could not tell apart from the last one would
+    // leave the second write unapplied.
+    const wrapper = shallowMount(WikiLayout);
+    const group = await openRelationshipTypes(wrapper);
+    const change = { kind: 'deleted', relationshipTypeId: 'rt9', relationshipType: { _id: 'rt9', name: 'Gone' } };
+
+    group.vm.$emit('changed', change);
+    await wrapper.vm.$nextTick();
+    const first = providedChange(wrapper).value;
+
+    group.vm.$emit('changed', change);
+    await wrapper.vm.$nextTick();
+    expect(providedChange(wrapper).value).not.toBe(first);
+    expect(providedChange(wrapper).value).toEqual(first);
   });
 
   it('hands the Tags group the entity list it already holds, and refetches when it changes', async () => {

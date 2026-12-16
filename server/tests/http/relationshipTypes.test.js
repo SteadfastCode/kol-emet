@@ -69,6 +69,13 @@
  *     outlived the two documents that described it as already fixed.
  *   - Another workspace's type is **404 on PUT and on DELETE**, and is still
  *     there afterwards.
+ *   - And, since KOL-184, **all three writes broadcast**: one
+ *     `relationship-type:created`, `:updated` or `:deleted` per write, carrying
+ *     the whole row, delivered to the workspace and to no other, and never to
+ *     the tab that asked — it has the response. A rename carries **both names**,
+ *     because the old one is what another tab has on screen. And every refusal
+ *     — the two 400s, the exact-name 409 — broadcasts nothing at all, which is
+ *     what putting each frame after its write buys.
  *
  * Falsification: drop `readScope` from `POST` and the first group fails with
  * every type on 'member'; drop it from `PUT` and the scope never moves; return
@@ -79,7 +86,12 @@
  * `findSimilar` for it and the near-duplicate rename fails; read the row after
  * the clash check instead of before and the foreign-id case answers 409; put
  * `!name?.trim()` back on `POST` and the KOL-170 group gets a 500 for 42 while
- * the sweep names the line that did it.
+ * the sweep names the line that did it; drop any of the three broadcasts and
+ * its frame case fails with no frame at all; move one above its write and the
+ * refusal cases see a frame for something that never happened; drop
+ * `excludeClientId` and the writing tab receives its own write; drop
+ * `workspaceId` and every frame case fails, since `lib/broadcaster.js` then
+ * delivers to nobody.
  *
  * ─── Tiered debug logging ────────────────────────────────────────────────────
  * TEST_RELATIONSHIP_TYPES_LOG_LEVEL = off | light | normal | verbose (default light)
@@ -91,7 +103,7 @@
  *   verbose — normal, plus the names and scopes returned by every list read
  */
 
-import { describe, test, before, after } from 'node:test';
+import { describe, test, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -125,6 +137,9 @@ process.env.RELATIONSHIP_TYPE_LOG_LEVEL ??= 'off';
 
 const { createApp } = await import('../../src/app.js');
 const { SCOPES } = await import('../../src/routes/relationshipTypes.js');
+// The same module instance the app broadcasts through — one process, one client
+// map — so a listener registered here receives what a route sends (KOL-184).
+const { addClient, removeClient } = await import('../../src/lib/broadcaster.js');
 
 const LEVELS = { off: 0, light: 1, normal: 2, verbose: 3 };
 
@@ -191,6 +206,64 @@ function probed(who, what, res) {
   log('normal', `${who.email} ${what} → ${res.status} ${JSON.stringify(res.body)}`);
   return res;
 }
+
+/**
+ * ─── Listening to the fan-out (KOL-184) ─────────────────────────────────────
+ * `tests/http/entityTypes.test.js`' helper, one collection over: the frame
+ * group at the bottom asks the same question of the same broadcaster — which
+ * clients received the frame, and which did not.
+ */
+
+/** Every client registered by the current test, dropped in afterEach. */
+let connected = [];
+let clientCounter = 0;
+
+/** One SSE frame as the broadcaster wrote it. */
+function parseFrame(chunk) {
+  const event = /^event: (.*)$/m.exec(chunk)?.[1] ?? null;
+  const raw = /^data: (.*)$/m.exec(chunk)?.[1] ?? null;
+  let data = null;
+  try { data = raw === null ? null : JSON.parse(raw); } catch { data = raw; }
+  return { event, data };
+}
+
+/**
+ * A listener in `who`'s workspace, collecting what it receives. The returned
+ * `clientId` is what a browser would echo back as `X-SSE-Client-Id`.
+ *
+ * `named` reads one frame name only, never "received nothing at all": the
+ * keep-alive sweep writes a ping to every held response, and a fixture written
+ * through another route can broadcast at any point after.
+ */
+function listen(label, who) {
+  const received = [];
+  const clientId = `${label}-${(clientCounter += 1)}`;
+  const added = addClient(clientId, { write: (chunk) => received.push(parseFrame(chunk)) },
+    who.workspaceId, { userId: who.userId });
+  assert.ok(added.accepted, `the broadcaster refused a listener for ${label}: ${JSON.stringify(added)}`);
+  connected.push(clientId);
+  log('normal', `listening as ${clientId} in workspace ${who.workspaceId} (source: addClient)`);
+  return {
+    clientId,
+    named: (event) => {
+      const frames = received.filter(f => f.event === event);
+      for (const frame of frames) log('verbose', `${clientId} received ${frame.event}: ${JSON.stringify(frame.data)}`);
+      return frames;
+    },
+  };
+}
+
+/** Reads back the user id `listen` needs to register a listener for `who`. */
+async function withUserId(who) {
+  who.userId = String((await User.findOne({ email: who.email }).select('_id').lean())._id);
+  return who;
+}
+
+// Every listener any test opened. Harmless for the groups that open none.
+afterEach(() => {
+  for (const clientId of connected) removeClient(clientId);
+  connected = [];
+});
 
 before(async () => {
   await db.connect();
@@ -535,5 +608,188 @@ describe('another workspace', () => {
     const mine = await createType(bob, { name: 'Rival of', scope: 'group' });
     assert.equal(String((await stored(mine._id)).workspaceId), bob.workspaceId);
     assert.ok(!(await listTypes(alice)).some(t => String(t._id) === String(mine._id)));
+  });
+});
+
+/**
+ * The three frames (KOL-184).
+ *
+ * This route never imported `broadcast` at all: its create, rename and delete
+ * were the last registry writes in the product that went out silently, while
+ * `client/src/components/RelationshipsSection.vue` loads the label vocabulary
+ * exactly once, in `onMounted`, into the list behind every label field in the
+ * section. So a tab that heard none of them offered a word that is gone and
+ * missed the one just added — the `owns`/`Owns` drift this vocabulary exists to
+ * prevent, arriving through the one screen built to manage it.
+ *
+ * Asserted on `entityTypes.test.js`' terms, since it is the same question one
+ * collection over: the whole row, delivered to the workspace and to no other,
+ * and never to the tab that asked. Plus the half that is easy to get wrong in
+ * the other direction — **a refused write sends nothing at all**, which is what
+ * putting each broadcast after its write buys, and which matters here because
+ * every refusal this route gives is one a person hits while tidying a
+ * vocabulary.
+ */
+describe("every write's frame (KOL-184)", () => {
+  let writer;
+  let outsider;
+
+  before(async () => {
+    writer = await withUserId(await registerUser('rtype-writer@example.test'));
+    outsider = await withUserId(await registerUser('rtype-outsider@example.test'));
+    assert.notEqual(writer.workspaceId, outsider.workspaceId);
+  });
+
+  /** POSTs a type as `writer`, optionally echoing a client id. */
+  function create(body, clientId = null) {
+    const req = writer.agent.post('/relationship-types');
+    if (clientId) req.set('X-SSE-Client-Id', clientId);
+    return req.send(body);
+  }
+
+  /** PUTs one of `writer`'s types, optionally echoing a client id. */
+  function edit(typeId, body, clientId = null) {
+    const req = writer.agent.put(`/relationship-types/${typeId}`);
+    if (clientId) req.set('X-SSE-Client-Id', clientId);
+    return req.send(body);
+  }
+
+  /** DELETEs one of `writer`'s types, optionally echoing a client id. */
+  function destroy(typeId, clientId = null) {
+    const req = writer.agent.delete(`/relationship-types/${typeId}`);
+    if (clientId) req.set('X-SSE-Client-Id', clientId);
+    return req.send();
+  }
+
+  test('a create sends one relationship-type:created, scoped to the workspace and never to the writer', async () => {
+    const writing = listen('rtype-writer/writing-tab', writer);
+    const other = listen('rtype-writer/other-tab', writer);
+    const outside = listen('rtype-outsider/tab', outsider);
+
+    const res = probed(writer, 'POST /relationship-types "Crewed by"',
+      await create({ name: 'Crewed by', scope: 'group' }, writing.clientId));
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+
+    const frames = other.named('relationship-type:created');
+    assert.equal(frames.length, 1, 'exactly one frame for the new type');
+    // The whole row: `scope` is what decides which label field offers the word,
+    // and the two categories are what the settings row renders beside the name.
+    assert.deepEqual(frames[0].data.relationshipType, {
+      _id: String(res.body._id),
+      name: 'Crewed by',
+      scope: 'group',
+      sourceCategory: null,
+      targetCategory: null,
+    }, 'the whole row, so a tab patches its suggestions without a refetch');
+
+    assert.equal(writing.named('relationship-type:created').length, 0, 'the writing tab has the response');
+    assert.equal(outside.named('relationship-type:created').length, 0, 'another workspace sees nothing');
+  });
+
+  test('a rename sends one relationship-type:updated carrying both names', async () => {
+    const type = await createType(writer, { name: 'Serves aboard', scope: 'member' });
+    const writing = listen('rtype-writer/writing-tab', writer);
+    const other = listen('rtype-writer/other-tab', writer);
+    const outside = listen('rtype-outsider/tab', outsider);
+
+    const res = probed(writer, `PUT /relationship-types/${type._id} name "Crew of"`,
+      await edit(type._id, { name: 'Crew of' }, writing.clientId));
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+
+    const frames = other.named('relationship-type:updated');
+    assert.equal(frames.length, 1, 'exactly one frame for the renamed type');
+    assert.equal(frames[0].data.relationshipType.name, 'Crew of', 'the row as it stands now');
+    assert.equal(frames[0].data.relationshipType.scope, 'member');
+    // Both names: the old one is the word the other tab has in its suggestions.
+    assert.equal(frames[0].data.from, 'Serves aboard');
+    assert.equal(frames[0].data.to, 'Crew of');
+
+    assert.equal(writing.named('relationship-type:updated').length, 0, 'the writing tab has the response');
+    assert.equal(outside.named('relationship-type:updated').length, 0, 'another workspace sees nothing');
+  });
+
+  test('a scope move sends the same frame, with the name on both sides', async () => {
+    // One frame covers every PUT that landed, rather than a second vocabulary of
+    // "which field moved": a scope move changes which label field offers the
+    // word, which is as much a repaint as a rename.
+    const type = await createType(writer, { name: 'Flagship of', scope: 'member' });
+    const other = listen('rtype-writer/other-tab', writer);
+
+    const res = await edit(type._id, { scope: 'group' });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+
+    const frames = other.named('relationship-type:updated');
+    assert.equal(frames.length, 1);
+    assert.equal(frames[0].data.relationshipType.scope, 'group', 'the half of the vocabulary it moved to');
+    assert.deepEqual([frames[0].data.from, frames[0].data.to], ['Flagship of', 'Flagship of']);
+  });
+
+  test('a delete sends one relationship-type:deleted, naming the id that is gone', async () => {
+    const type = await createType(writer, { name: 'Quartered with', scope: 'member' });
+    const writing = listen('rtype-writer/writing-tab', writer);
+    const other = listen('rtype-writer/other-tab', writer);
+    const outside = listen('rtype-outsider/tab', outsider);
+
+    const res = await destroy(type._id, writing.clientId);
+    assert.equal(res.status, 204, JSON.stringify(res.body));
+
+    const frames = other.named('relationship-type:deleted');
+    assert.equal(frames.length, 1, 'exactly one frame for the type that went');
+    // The id is what a listener drops; the row is what it can say went.
+    assert.equal(frames[0].data.relationshipTypeId, String(type._id));
+    assert.equal(frames[0].data.relationshipType.name, 'Quartered with');
+    assert.equal(frames[0].data.relationshipType.scope, 'member');
+
+    assert.equal(writing.named('relationship-type:deleted').length, 0, 'the writing tab has the response');
+    assert.equal(outside.named('relationship-type:deleted').length, 0, 'another workspace sees nothing');
+  });
+
+  test('a create refused as a duplicate name sends no frame', async () => {
+    await createType(writer, { name: 'Bonded to', scope: 'member' });
+    const other = listen('rtype-writer/other-tab', writer);
+
+    // Case-insensitively, and across scopes — the 409 this route has always given.
+    const res = probed(writer, 'POST /relationship-types "bonded to" as a group label',
+      await create({ name: 'bonded to', scope: 'group' }));
+    assert.equal(res.status, 409);
+
+    assert.equal(other.named('relationship-type:created').length, 0, 'nothing was created, so nothing is announced');
+  });
+
+  test('a create refused for a name that is not a name sends no frame', async () => {
+    const other = listen('rtype-writer/other-tab', writer);
+
+    assert.equal((await create({ name: 42 })).status, 400);
+    assert.equal((await create({ name: '   ' })).status, 400);
+    assert.equal((await create({ name: 'Signalled by', scope: 'entity' })).status, 400);
+
+    assert.equal(other.named('relationship-type:created').length, 0, 'three refusals, three silences');
+  });
+
+  test('a rename refused as a duplicate name sends no frame, and nor does a refused scope', async () => {
+    const held = await createType(writer, { name: 'Pilot of', scope: 'member' });
+    const renaming = await createType(writer, { name: 'Navigator of', scope: 'member' });
+    const other = listen('rtype-writer/other-tab', writer);
+
+    assert.equal((await edit(renaming._id, { name: 'pilot of' })).status, 409);
+    assert.equal((await edit(renaming._id, { name: 'Helmsman of', scope: null })).status, 400);
+
+    assert.equal(other.named('relationship-type:updated').length, 0, 'neither write landed, so neither is announced');
+    assert.equal((await stored(renaming._id)).name, 'Navigator of', 'and the row still holds its own name');
+    assert.equal((await stored(held._id)).name, 'Pilot of');
+  });
+
+  test('a write refused as a foreign id sends no frame to either workspace', async () => {
+    const theirs = await createType(outsider, { name: 'Interloper of', scope: 'member' });
+    const other = listen('rtype-writer/other-tab', writer);
+    const theirTab = listen('rtype-outsider/tab', outsider);
+
+    assert.equal((await edit(theirs._id, { name: 'Taken over' })).status, 404);
+    assert.equal((await destroy(theirs._id)).status, 404);
+
+    assert.equal(other.named('relationship-type:updated').length, 0);
+    assert.equal(theirTab.named('relationship-type:updated').length, 0);
+    assert.equal(theirTab.named('relationship-type:deleted').length, 0, 'nothing may even hint the id exists elsewhere');
+    assert.ok(await stored(theirs._id), 'and the type is still there');
   });
 });
