@@ -65,6 +65,84 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
+- [ ] **(KOL-182) Resolving a question from the questions panel never reaches the entity behind it**
+  The server leaves the writing client out of its own `question:*` frames (`excludeClientId`), so every write made
+  from `OpenQuestionPanel.vue` has to tell this tab's detail panel itself — which is what `written` is for, and what
+  `WikiLayout.vue:1970` (`onQuestionWritten`) does with it: refetch the open entity when the write touched it, the
+  same refetch a frame would have caused in any other tab (`:2129`). Two of the panel's three writes emit it — the
+  add (`client/src/components/OpenQuestionPanel.vue:554`) and the relink (`:612`) — and `toggleStatus` (`:630`) does
+  not. So resolving or reopening a question from the panel, the write that panel exists for, leaves the detail panel
+  under the overlay rendering the question as it was: the open-count badge (`client/src/components/EntityHeader.vue:30-33`)
+  still counts it, and its own status badge (`:43-49`) still says `open`. Every *other* tab is repainted correctly by
+  the frame, which is the tell — the one tab that is wrong is the one that made the change, and the panel it was made
+  in is showing the new status two layers up.
+  Build: emit `written` from `toggleStatus` the way the add and the relink do, carrying the row the server answered
+  with and the ids it is linked to. `questionTouchesPanel` (`WikiLayout.vue:1923`) needs nothing new — a status change
+  moves no links, and it falls back to the open-question list the panel is already holding — so this is the emit and
+  the log line that names it, nothing else.
+  Files: `client/src/components/OpenQuestionPanel.vue`,
+  `client/src/components/OpenQuestionPanel.test.js`, `client/src/components/WikiLayout.test.js`; no server file.
+  Verify: `cd client && yarn test --run` with cases for: a resolve emitting `written` with the server's row; a reopen
+  doing the same; a refused toggle emitting nothing (nothing landed, so nothing to repaint); the layout refetching the
+  open entity on that emit only when the question is one of its own, and not otherwise; and the row still leaving the
+  list when the pill down no longer matches it. `cd client && yarn build`; `cd server && yarn test` unchanged.
+  Out of scope: the status pills' own query, the frame payloads (KOL-116 settled them), the toast rule — this tab made
+  the write and says so in the panel — and the two verbs the panel still lacks (KOL-186).
+
+- [ ] **(KOL-183) A tag renamed or removed in Settings leaves the sidebar filtering on a tag that is gone**
+  KOL-167 built `repairCategoryFilter` (`client/src/components/WikiLayout.vue:830`) for exactly this failure one axis
+  over: a category filter standing on a type that was just renamed or removed matches nothing, so the sidebar shows 0
+  entities under a filter the user cannot act on. Tags have the same two writes and no repair. `TagSettings.vue`
+  renames a tag workspace-wide (`:163`, which *merges* when the new name already exists — `server/src/routes/tags.js:155-157`
+  adds then pulls) and removes one (`:175`), and both emit a bare `changed` (`:166`, `:182`) that the layout answers
+  with `loadEntities('Settings → Tags changed')` and nothing else (`WikiLayout.vue:573`). `activeTag` is untouched, and
+  it is an exact-name match over each row's `tags` (`client/src/composables/useFilters.js:158`), so after renaming
+  `zephyr` → `zephyr-line` while standing on `#zephyr` the refetched list filters to empty. The pill is still rendered
+  (`client/src/components/EntitySidebar.vue:76`), which makes this milder than KOL-167's invisible filter and no less
+  wrong: the sidebar says `#zephyr ✕` over an empty workspace, and the tag it names no longer exists on anything.
+  Build: `TagSettings.vue` emits `{ from, to }` — `to` the new name for a rename or a merge, `null` for a removal —
+  and the layout gets `repairTagFilter(from, to, source)` beside `repairCategoryFilter`, written to the same rule: do
+  nothing unless the filter is standing on `from`, then follow a rename to `to` and clear to no tag on a removal,
+  logging which it did and what told it. The existing refetch stays; it is the filter, not the list, that is stale.
+  Files: `client/src/components/TagSettings.vue`, `client/src/components/WikiLayout.vue`,
+  `client/src/components/TagSettings.test.js`, `client/src/components/WikiLayout.test.js`.
+  Verify: `cd client && yarn test --run` with cases for: a rename while filtering on the old name moving the filter to
+  the new one; a rename of a tag the filter is *not* on changing nothing; a removal clearing the filter; a merge
+  behaving as the rename it is; the repair logging its source at `light`; and the entity refetch still happening in
+  all four. `cd client && yarn build`; `cd server && yarn test` unchanged — no server file is touched.
+  Out of scope: a `tag:*` SSE frame so another tab's filter is repaired too (the server broadcasts only the per-entity
+  `entity:updated` its rename writes, and a new frame is a payload decision of its own); bulk tagging; tag colours; and
+  any change to `GET /tags` or to how pills are rendered.
+
+- [ ] **(KOL-184) Relationship-type writes reach no other tab, and no open panel in the tab that made them**
+  `server/src/routes/relationshipTypes.js` never imports `broadcast`: its create (`:134`), rename (`:188`) and delete
+  (`:265`) are the last registry writes in the product that go out silently. The same argument `useEvents.js:304-312`
+  records for entity types applies word for word — "a tab that heard neither would offer a category picker missing an
+  option and render a pill for a type that is gone, since the registry loads once on mount" — and
+  `RelationshipsSection.vue` loads the label vocabulary exactly once, in `onMounted` (`:417-423`), into a ref that
+  feeds every label field in the section (`:427-437`). Worse than the cross-tab case: `RelationshipTypeSettings.vue`
+  is mounted with no `@changed` at all (`WikiLayout.vue:563`), so a label added or renamed in Settings is not offered
+  by the detail panel sitting behind that overlay in the *same* tab either, and a deleted one is still suggested —
+  which is the `owns`/`Owns` drift this vocabulary was built to prevent (KOL-159, KOL-165), arriving through the one
+  screen built to manage it.
+  Build: three frames mirroring `routes/entityTypes.js:303-350` — `relationship-type:created`, `:updated`,
+  `:deleted`, workspace-scoped, each carrying the whole row (and the old name on a rename, because that is what a tab
+  has on screen) and excluding the writing client; register them in `client/src/composables/useEvents.js` beside the
+  `entity-type:*` three; have `RelationshipsSection.vue` patch its own list from each frame rather than refetch; and
+  give `RelationshipTypeSettings.vue` a `changed` emit the layout hands to the open section, so the writing tab is
+  current too. `RELATIONSHIP_TYPE_LOG_LEVEL` already names both halves, so each frame logs its source at `light`.
+  Files: `server/src/routes/relationshipTypes.js`, `client/src/composables/useEvents.js`,
+  `client/src/components/RelationshipsSection.vue`, `client/src/components/RelationshipTypeSettings.vue`,
+  `client/src/components/WikiLayout.vue`, `server/tests/http/relationshipTypes.test.js`,
+  `client/src/composables/useEvents.test.js`, `client/src/components/RelationshipsSection.test.js`, `docs/api.md`.
+  Verify: `cd server && yarn test` with cases for: each of the three verbs broadcasting once, scoped to its workspace,
+  with the writing client excluded; a rename carrying both names; and a refused write (the 400s, the exact-name 409)
+  broadcasting nothing. `cd client && yarn test --run` with cases for: a frame adding, renaming and removing a label
+  in an open section's suggestions without a request; a Settings write reaching the open section in the same tab; and
+  a typed label that matches nothing still saving verbatim. `cd client && yarn build`.
+  Out of scope: a unique index behind the exact-name checks (the model's index is deliberately non-unique — see the
+  KOL-165 Decision Log entry); paging or capping `GET /relationship-types`; the `?q=` fuzzy filter; and changing which
+  labels a group or a member may hold.
 
 ## Proposed
 
@@ -111,85 +189,6 @@ registration, or removes a feature.
   `cd client && yarn build`.
   Out of scope: shipping, packaging or pulling models for Ollama; a per-workspace default provider (it is per request
   today); the Responses-API/MCP relay path (Ollama advertises no `responsesApi`); and any change to what `steadfast` is.
-
-- [ ] **(KOL-182) Resolving a question from the questions panel never reaches the entity behind it** [proposed]
-  The server leaves the writing client out of its own `question:*` frames (`excludeClientId`), so every write made
-  from `OpenQuestionPanel.vue` has to tell this tab's detail panel itself — which is what `written` is for, and what
-  `WikiLayout.vue:1970` (`onQuestionWritten`) does with it: refetch the open entity when the write touched it, the
-  same refetch a frame would have caused in any other tab (`:2129`). Two of the panel's three writes emit it — the
-  add (`client/src/components/OpenQuestionPanel.vue:554`) and the relink (`:612`) — and `toggleStatus` (`:630`) does
-  not. So resolving or reopening a question from the panel, the write that panel exists for, leaves the detail panel
-  under the overlay rendering the question as it was: the open-count badge (`client/src/components/EntityHeader.vue:30-33`)
-  still counts it, and its own status badge (`:43-49`) still says `open`. Every *other* tab is repainted correctly by
-  the frame, which is the tell — the one tab that is wrong is the one that made the change, and the panel it was made
-  in is showing the new status two layers up.
-  Build: emit `written` from `toggleStatus` the way the add and the relink do, carrying the row the server answered
-  with and the ids it is linked to. `questionTouchesPanel` (`WikiLayout.vue:1923`) needs nothing new — a status change
-  moves no links, and it falls back to the open-question list the panel is already holding — so this is the emit and
-  the log line that names it, nothing else.
-  Files: `client/src/components/OpenQuestionPanel.vue`,
-  `client/src/components/OpenQuestionPanel.test.js`, `client/src/components/WikiLayout.test.js`; no server file.
-  Verify: `cd client && yarn test --run` with cases for: a resolve emitting `written` with the server's row; a reopen
-  doing the same; a refused toggle emitting nothing (nothing landed, so nothing to repaint); the layout refetching the
-  open entity on that emit only when the question is one of its own, and not otherwise; and the row still leaving the
-  list when the pill down no longer matches it. `cd client && yarn build`; `cd server && yarn test` unchanged.
-  Out of scope: the status pills' own query, the frame payloads (KOL-116 settled them), the toast rule — this tab made
-  the write and says so in the panel — and the two verbs the panel still lacks (KOL-186).
-
-- [ ] **(KOL-183) A tag renamed or removed in Settings leaves the sidebar filtering on a tag that is gone** [proposed]
-  KOL-167 built `repairCategoryFilter` (`client/src/components/WikiLayout.vue:830`) for exactly this failure one axis
-  over: a category filter standing on a type that was just renamed or removed matches nothing, so the sidebar shows 0
-  entities under a filter the user cannot act on. Tags have the same two writes and no repair. `TagSettings.vue`
-  renames a tag workspace-wide (`:163`, which *merges* when the new name already exists — `server/src/routes/tags.js:155-157`
-  adds then pulls) and removes one (`:175`), and both emit a bare `changed` (`:166`, `:182`) that the layout answers
-  with `loadEntities('Settings → Tags changed')` and nothing else (`WikiLayout.vue:573`). `activeTag` is untouched, and
-  it is an exact-name match over each row's `tags` (`client/src/composables/useFilters.js:158`), so after renaming
-  `zephyr` → `zephyr-line` while standing on `#zephyr` the refetched list filters to empty. The pill is still rendered
-  (`client/src/components/EntitySidebar.vue:76`), which makes this milder than KOL-167's invisible filter and no less
-  wrong: the sidebar says `#zephyr ✕` over an empty workspace, and the tag it names no longer exists on anything.
-  Build: `TagSettings.vue` emits `{ from, to }` — `to` the new name for a rename or a merge, `null` for a removal —
-  and the layout gets `repairTagFilter(from, to, source)` beside `repairCategoryFilter`, written to the same rule: do
-  nothing unless the filter is standing on `from`, then follow a rename to `to` and clear to no tag on a removal,
-  logging which it did and what told it. The existing refetch stays; it is the filter, not the list, that is stale.
-  Files: `client/src/components/TagSettings.vue`, `client/src/components/WikiLayout.vue`,
-  `client/src/components/TagSettings.test.js`, `client/src/components/WikiLayout.test.js`.
-  Verify: `cd client && yarn test --run` with cases for: a rename while filtering on the old name moving the filter to
-  the new one; a rename of a tag the filter is *not* on changing nothing; a removal clearing the filter; a merge
-  behaving as the rename it is; the repair logging its source at `light`; and the entity refetch still happening in
-  all four. `cd client && yarn build`; `cd server && yarn test` unchanged — no server file is touched.
-  Out of scope: a `tag:*` SSE frame so another tab's filter is repaired too (the server broadcasts only the per-entity
-  `entity:updated` its rename writes, and a new frame is a payload decision of its own); bulk tagging; tag colours; and
-  any change to `GET /tags` or to how pills are rendered.
-
-- [ ] **(KOL-184) Relationship-type writes reach no other tab, and no open panel in the tab that made them** [proposed]
-  `server/src/routes/relationshipTypes.js` never imports `broadcast`: its create (`:134`), rename (`:188`) and delete
-  (`:265`) are the last registry writes in the product that go out silently. The same argument `useEvents.js:304-312`
-  records for entity types applies word for word — "a tab that heard neither would offer a category picker missing an
-  option and render a pill for a type that is gone, since the registry loads once on mount" — and
-  `RelationshipsSection.vue` loads the label vocabulary exactly once, in `onMounted` (`:417-423`), into a ref that
-  feeds every label field in the section (`:427-437`). Worse than the cross-tab case: `RelationshipTypeSettings.vue`
-  is mounted with no `@changed` at all (`WikiLayout.vue:563`), so a label added or renamed in Settings is not offered
-  by the detail panel sitting behind that overlay in the *same* tab either, and a deleted one is still suggested —
-  which is the `owns`/`Owns` drift this vocabulary was built to prevent (KOL-159, KOL-165), arriving through the one
-  screen built to manage it.
-  Build: three frames mirroring `routes/entityTypes.js:303-350` — `relationship-type:created`, `:updated`,
-  `:deleted`, workspace-scoped, each carrying the whole row (and the old name on a rename, because that is what a tab
-  has on screen) and excluding the writing client; register them in `client/src/composables/useEvents.js` beside the
-  `entity-type:*` three; have `RelationshipsSection.vue` patch its own list from each frame rather than refetch; and
-  give `RelationshipTypeSettings.vue` a `changed` emit the layout hands to the open section, so the writing tab is
-  current too. `RELATIONSHIP_TYPE_LOG_LEVEL` already names both halves, so each frame logs its source at `light`.
-  Files: `server/src/routes/relationshipTypes.js`, `client/src/composables/useEvents.js`,
-  `client/src/components/RelationshipsSection.vue`, `client/src/components/RelationshipTypeSettings.vue`,
-  `client/src/components/WikiLayout.vue`, `server/tests/http/relationshipTypes.test.js`,
-  `client/src/composables/useEvents.test.js`, `client/src/components/RelationshipsSection.test.js`, `docs/api.md`.
-  Verify: `cd server && yarn test` with cases for: each of the three verbs broadcasting once, scoped to its workspace,
-  with the writing client excluded; a rename carrying both names; and a refused write (the 400s, the exact-name 409)
-  broadcasting nothing. `cd client && yarn test --run` with cases for: a frame adding, renaming and removing a label
-  in an open section's suggestions without a request; a Settings write reaching the open section in the same tab; and
-  a typed label that matches nothing still saving verbatim. `cd client && yarn build`.
-  Out of scope: a unique index behind the exact-name checks (the model's index is deliberately non-unique — see the
-  KOL-165 Decision Log entry); paging or capping `GET /relationship-types`; the `?q=` fuzzy filter; and changing which
-  labels a group or a member may hold.
 
 - [ ] **(KOL-185) `GET /conversations` answers with every chat the user has ever saved: no cap, no cursor** [proposed]
   `server/src/routes/conversations.js:111-130` is `find(filter).sort({ updatedAt: -1 }).select(…).lean()` with no
