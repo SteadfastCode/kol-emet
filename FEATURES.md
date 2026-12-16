@@ -65,29 +65,6 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [x] **(KOL-182) Resolving a question from the questions panel never reaches the entity behind it**
-  The server leaves the writing client out of its own `question:*` frames (`excludeClientId`), so every write made
-  from `OpenQuestionPanel.vue` has to tell this tab's detail panel itself — which is what `written` is for, and what
-  `WikiLayout.vue:1970` (`onQuestionWritten`) does with it: refetch the open entity when the write touched it, the
-  same refetch a frame would have caused in any other tab (`:2129`). Two of the panel's three writes emit it — the
-  add (`client/src/components/OpenQuestionPanel.vue:554`) and the relink (`:612`) — and `toggleStatus` (`:630`) does
-  not. So resolving or reopening a question from the panel, the write that panel exists for, leaves the detail panel
-  under the overlay rendering the question as it was: the open-count badge (`client/src/components/EntityHeader.vue:30-33`)
-  still counts it, and its own status badge (`:43-49`) still says `open`. Every *other* tab is repainted correctly by
-  the frame, which is the tell — the one tab that is wrong is the one that made the change, and the panel it was made
-  in is showing the new status two layers up.
-  Build: emit `written` from `toggleStatus` the way the add and the relink do, carrying the row the server answered
-  with and the ids it is linked to. `questionTouchesPanel` (`WikiLayout.vue:1923`) needs nothing new — a status change
-  moves no links, and it falls back to the open-question list the panel is already holding — so this is the emit and
-  the log line that names it, nothing else.
-  Files: `client/src/components/OpenQuestionPanel.vue`,
-  `client/src/components/OpenQuestionPanel.test.js`, `client/src/components/WikiLayout.test.js`; no server file.
-  Verify: `cd client && yarn test --run` with cases for: a resolve emitting `written` with the server's row; a reopen
-  doing the same; a refused toggle emitting nothing (nothing landed, so nothing to repaint); the layout refetching the
-  open entity on that emit only when the question is one of its own, and not otherwise; and the row still leaving the
-  list when the pill down no longer matches it. `cd client && yarn build`; `cd server && yarn test` unchanged.
-  Out of scope: the status pills' own query, the frame payloads (KOL-116 settled them), the toast rule — this tab made
-  the write and says so in the panel — and the two verbs the panel still lacks (KOL-186).
 
 - [ ] **(KOL-183) A tag renamed or removed in Settings leaves the sidebar filtering on a tag that is gone**
   KOL-167 built `repairCategoryFilter` (`client/src/components/WikiLayout.vue:830`) for exactly this failure one axis
@@ -286,6 +263,29 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-182) Resolving a question from the questions panel never reaches the entity behind it** (routine 2026-12-16, 6a8875b)
+  The server leaves the writing client out of its own `question:*` frames (`excludeClientId`), so every write made
+  from `OpenQuestionPanel.vue` has to tell this tab's detail panel itself — which is what `written` is for, and what
+  `WikiLayout.vue:1970` (`onQuestionWritten`) does with it: refetch the open entity when the write touched it, the
+  same refetch a frame would have caused in any other tab (`:2129`). Two of the panel's three writes emit it — the
+  add (`client/src/components/OpenQuestionPanel.vue:554`) and the relink (`:612`) — and `toggleStatus` (`:630`) does
+  not. So resolving or reopening a question from the panel, the write that panel exists for, leaves the detail panel
+  under the overlay rendering the question as it was: the open-count badge (`client/src/components/EntityHeader.vue:30-33`)
+  still counts it, and its own status badge (`:43-49`) still says `open`. Every *other* tab is repainted correctly by
+  the frame, which is the tell — the one tab that is wrong is the one that made the change, and the panel it was made
+  in is showing the new status two layers up.
+  Build: emit `written` from `toggleStatus` the way the add and the relink do, carrying the row the server answered
+  with and the ids it is linked to. `questionTouchesPanel` (`WikiLayout.vue:1923`) needs nothing new — a status change
+  moves no links, and it falls back to the open-question list the panel is already holding — so this is the emit and
+  the log line that names it, nothing else.
+  Files: `client/src/components/OpenQuestionPanel.vue`,
+  `client/src/components/OpenQuestionPanel.test.js`, `client/src/components/WikiLayout.test.js`; no server file.
+  Verify: `cd client && yarn test --run` with cases for: a resolve emitting `written` with the server's row; a reopen
+  doing the same; a refused toggle emitting nothing (nothing landed, so nothing to repaint); the layout refetching the
+  open entity on that emit only when the question is one of its own, and not otherwise; and the row still leaving the
+  list when the pill down no longer matches it. `cd client && yarn build`; `cd server && yarn test` unchanged.
+  Out of scope: the status pills' own query, the frame payloads (KOL-116 settled them), the toast rule — this tab made
+  the write and says so in the panel — and the two verbs the panel still lacks (KOL-186).
 - [x] **(KOL-180) Clearing the detail panel leaves `detailLoading` stuck true, and has no caller but a test** (routine 2026-12-14, 4870123)
   Found by the grader of KOL-175 (low, `client/src/composables/useEntities.js:192`). `selectEntity(null)` bumps
   `selectToken`, clears `selectedEntity` and `detailError`, and returns (`:191-198`) — without clearing

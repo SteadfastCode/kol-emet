@@ -65,7 +65,7 @@
     "KOL-182": {
       "order": 4,
       "title": "Resolving a question from the questions panel never reaches the entity behind it",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-182",
