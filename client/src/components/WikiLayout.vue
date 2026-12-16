@@ -565,12 +565,13 @@
         <div class="settings-group">
           <div class="settings-group-title">Tags</div>
           <!-- Counts come from the entity list already loaded here, not a route of their own;
-               a rename or removal touches many entities, so the list is refetched after one. -->
+               a rename or removal touches many entities, so the list is refetched after one — and
+               a tag filter standing on the name that changed is moved with it (KOL-183). -->
           <TagSettings
             v-if="settingsVisible"
             :can-write="canWrite"
             :entities="entities"
-            @changed="loadEntities('Settings → Tags changed')"
+            @changed="onTagsChanged"
           />
         </div>
         <!-- Last on purpose: the irreversible action sits at the bottom of settings. -->
@@ -853,6 +854,68 @@ function onEntityTypesChanged({ from, to } = {}) {
   const source = `Settings → Entity types → ${to ? 'Save' : 'Remove'}`;
   if (to) loadEntities('Settings → Entity types renamed');
   repairCategoryFilter(from, to, source);
+}
+
+/**
+ * Tiered debug logging for what a workspace-wide tag write does to *this*
+ * layout: set localStorage.TAG_LOG_LEVEL to off | light | normal | verbose
+ * (default light) — the same key the Tags group and the server's own `/tags`
+ * route read, so one setting narrates a rename end to end.
+ *   light   — every tag-filter repair: the name the filter was standing on,
+ *             where it went, and which write said so
+ *   normal  — light, plus a repair that was *not* needed, which is the other
+ *             half of the same question when a filter is found wrong later
+ */
+const TAG_LEVELS = { off: 0, light: 1, normal: 2, verbose: 3 };
+
+function tagLog(level, msg) {
+  let configured = null;
+  try { configured = localStorage.getItem('TAG_LOG_LEVEL'); } catch { /* storage blocked */ }
+  if ((TAG_LEVELS[configured] ?? TAG_LEVELS.light) >= TAG_LEVELS[level]) {
+    console.log(`[tags/layout:${level}] ${msg}`);
+  }
+}
+
+/** A tag name for a log line, where the absence of one is itself the answer. */
+const tagLabel = (name) => (name ? `"${name}"` : 'no tag');
+
+/**
+ * `repairCategoryFilter` one axis over (KOL-183). `to` is the new name for a
+ * rename and null for a removal, where no tag is the only place left to stand
+ * — and a change that somehow named no `to` is the same case, because the name
+ * on screen is gone either way.
+ *
+ * Without it the pill the user is standing on matches nothing: `activeTag` is
+ * an exact-name match over each row's `tags` (useFilters), so after renaming
+ * `zephyr` → `zephyr-line` the sidebar reads `#zephyr ✕` over an empty
+ * workspace and the tag it names is on nothing. Milder than the category case,
+ * where the filter is not even rendered (KOL-167), and no less wrong.
+ */
+function repairTagFilter(from, to, source) {
+  if (!from || activeTag.value !== from) {
+    tagLog('normal', `no tag-filter repair needed: the filter is on ${tagLabel(activeTag.value)}, not "${from ?? 'a tag the change did not name'}" (source: ${source})`);
+    return;
+  }
+  // The same two calls the pill itself makes: `setTag` is a click on the new
+  // name, `clearTag` the ✕ beside the old one.
+  if (to) setTag(to); else clearTag();
+  tagLog('light', `moved the tag filter off "${from}" to ${tagLabel(activeTag.value)} (source: ${source})`);
+}
+
+/**
+ * A tag was renamed or removed from the Tags group (KOL-053, KOL-183). Both
+ * writes rewrite every entity that carried the name, so the list this tab holds
+ * is stale either way and is refetched either way — unlike the entity-type
+ * removal above, which the route refuses while any entity still holds the name.
+ *
+ * What only this layout can repair is a tag filter standing on the name that
+ * changed. `to` is the new name for a rename, and for a merge too: a rename
+ * into a name the workspace already has is the rename it looks like, the route
+ * adding then pulling (server/src/routes/tags.js).
+ */
+function onTagsChanged({ from, to } = {}) {
+  loadEntities('Settings → Tags changed');
+  repairTagFilter(from, to, `Settings → Tags → ${to ? 'Rename' : 'Remove'}`);
 }
 
 /**

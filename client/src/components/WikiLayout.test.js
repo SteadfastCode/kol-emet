@@ -4,8 +4,9 @@
  * mounted only while Settings shows, so their lists are fetched fresh on each open and
  * never on page load. What each group itself does is pinned in PasskeySettings.test.js,
  * RecentlyDeleted.test.js and TagSettings.test.js; what is asserted here is that Tags is handed the
- * entity list the layout already holds (its counts come from there, not from a route) and that a
- * change refetches it, and that a restore refetches it too — the restoring tab is excluded from its
+ * entity list the layout already holds (its counts come from there, not from a route), that a
+ * change refetches it and moves a tag filter standing on the name that changed (KOL-183), and
+ * that a restore refetches it too — the restoring tab is excluded from its
  * own entity:created broadcast, so nothing else would put the entity back in its sidebar. Also that
  * the entity-type registry is loaded once on mount; what the sidebar does with it is pinned in
  * EntitySidebar.test.js. Shallow: every child is a stub, and the composables that would reach the
@@ -46,6 +47,9 @@ enableAutoUnmount(afterEach);
 // controls, not the console.
 beforeEach(() => {
   localStorage.setItem('ENTITY_WRITE_LOG_LEVEL', 'off');
+  // The tag-filter repair logs at light too (KOL-183). Off by default here, and turned back on by
+  // the one case that reads the console.
+  localStorage.setItem('TAG_LOG_LEVEL', 'off');
 });
 
 const { entities, loadEntities, selectEntity, realEntities, stubbedEntities } = vi.hoisted(() => ({
@@ -396,6 +400,104 @@ describe('WikiLayout settings', () => {
     group.vm.$emit('changed');
     await wrapper.vm.$nextTick();
     expect(loadEntities.mock.calls.length).toBe(beforeChange + 1);
+  });
+
+  /**
+   * The Tags group's two stranding writes (KOL-183), `repairCategoryFilter` one axis over. Both
+   * rewrite every entity that carried the name, so the list is stale after either and is refetched
+   * after either — that part was already here. What was missing is the filter: `activeTag` is an
+   * exact-name match over each row's `tags`, so a filter standing on the old name survives the
+   * refetch and narrows it to nothing, with the pill still reading `#zephyr ✕` over an empty
+   * sidebar. This tab is the one guaranteed to be looking at that pill, and the server broadcasts
+   * only the per-entity `entity:updated` its rename writes, so `changed` is the only account it
+   * gets.
+   *
+   * Falsification: go back to a bare `changed` and the first three fail on a filter that never
+   * moved; follow a removal to a tag instead of clearing it and the third fails; repair on a name
+   * the filter is not on and the second fails; drop the refetch and all four fail.
+   */
+  const openTags = async (wrapper, tag) => {
+    const sidebar = wrapper.findComponent(EntitySidebar);
+    sidebar.vm.$emit('set-tag', tag);
+    await wrapper.vm.$nextTick();
+    expect(sidebar.props('activeTag')).toBe(tag);
+
+    await settingsTab(wrapper).trigger('click');
+    const group = wrapper.findComponent(TagSettings);
+    expect(group.exists()).toBe(true);
+    return { sidebar, group, before: loadEntities.mock.calls.length };
+  };
+
+  it('follows the filter to the new name when the Tags group renames the tag it is standing on', async () => {
+    const wrapper = shallowMount(WikiLayout);
+    const { sidebar, group, before } = await openTags(wrapper, 'zephyr');
+
+    group.vm.$emit('changed', { from: 'zephyr', to: 'zephyr-line' });
+    await wrapper.vm.$nextTick();
+
+    expect(sidebar.props('activeTag')).toBe('zephyr-line');
+    // The rename moved the tag on every entity that held it, so the list is stale too.
+    expect(loadEntities.mock.calls.length).toBe(before + 1);
+  });
+
+  it('leaves a filter on another tag alone when one is renamed, and still refetches', async () => {
+    const wrapper = shallowMount(WikiLayout);
+    const { sidebar, group, before } = await openTags(wrapper, 'steam');
+
+    group.vm.$emit('changed', { from: 'zephyr', to: 'zephyr-line' });
+    await wrapper.vm.$nextTick();
+
+    expect(sidebar.props('activeTag')).toBe('steam');
+    expect(loadEntities.mock.calls.length).toBe(before + 1);
+  });
+
+  it('clears the filter when the Tags group removes the tag it is standing on', async () => {
+    const wrapper = shallowMount(WikiLayout);
+    const { sidebar, group, before } = await openTags(wrapper, 'zephyr');
+
+    // The removal's contract: the name that went, and no replacement — there is no tag left to
+    // stand on, so the sidebar goes back to every entity.
+    group.vm.$emit('changed', { from: 'zephyr', to: null });
+    await wrapper.vm.$nextTick();
+
+    expect(sidebar.props('activeTag')).toBe(null);
+    // Unlike an entity-type removal, this one did strip the tag off every entity carrying it.
+    expect(loadEntities.mock.calls.length).toBe(before + 1);
+  });
+
+  it('treats a merge as the rename it is: the filter follows the name it was merged into', async () => {
+    const wrapper = shallowMount(WikiLayout);
+    const { sidebar, group, before } = await openTags(wrapper, 'zephyr');
+
+    // `PUT /tags/zephyr { to: 'steam' }` where `steam` already exists adds then pulls, so the
+    // entities keep one copy under the surviving name. Nothing here is a case of its own.
+    group.vm.$emit('changed', { from: 'zephyr', to: 'steam' });
+    await wrapper.vm.$nextTick();
+
+    expect(sidebar.props('activeTag')).toBe('steam');
+    expect(loadEntities.mock.calls.length).toBe(before + 1);
+  });
+
+  it('says which write moved the filter and off what, at light tier', async () => {
+    localStorage.setItem('TAG_LOG_LEVEL', 'light');
+    const logged = [];
+    const said = vi.spyOn(console, 'log').mockImplementation((line) => logged.push(line));
+
+    const wrapper = shallowMount(WikiLayout);
+    const { group } = await openTags(wrapper, 'zephyr');
+    logged.length = 0;
+
+    group.vm.$emit('changed', { from: 'zephyr', to: 'zephyr-line' });
+    await wrapper.vm.$nextTick();
+    said.mockRestore();
+
+    const line = logged.find((l) => l.includes('tag filter'));
+    expect(line).toBeTruthy();
+    expect(line).toContain('[tags/layout:light]');
+    expect(line).toContain('moved the tag filter off "zephyr" to "zephyr-line"');
+    expect(line).toContain('(source: Settings → Tags → Rename)');
+    // A repair that was not needed is the other half of the question, and is quieter than light.
+    expect(logged.some((l) => l.includes('no tag-filter repair needed'))).toBe(false);
   });
 
   it('opens the entity an Activity row names, leaving Settings behind it', async () => {

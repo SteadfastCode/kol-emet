@@ -90,6 +90,12 @@ const props = defineProps({
   canWrite: { type: Boolean, default: true },
 });
 
+/**
+ * `changed` carries `{ from, to }` — the name that went and the name it went
+ * to, `to` being null for a removal (KOL-183). The parent refetches on it
+ * either way; the names are what let it repair a tag filter left standing on
+ * `from`, which would otherwise match nothing in the list it just refetched.
+ */
 const emit = defineEmits(['changed']);
 
 const LEVELS = { off: 0, light: 1, normal: 2, verbose: 3 };
@@ -163,7 +169,7 @@ async function rename(t) {
     const res = await renameTag(t.name, to);
     log('light', `renamed "${t.name}" → "${to}" on ${res?.renamed ?? '?'} entities (source: Settings → Tags → Rename)`);
     reset();
-    emit('changed');
+    emit('changed', { from: t.name, to });
   } catch (err) {
     log('light', `renaming "${t.name}" → "${to}" failed: ${err.status ?? err.message} (source: Settings → Tags → Rename)`);
     error.value = messageFor(err, 'rename');
@@ -179,7 +185,7 @@ async function remove(t) {
     const res = await removeTag(t.name);
     log('light', `removed "${t.name}" from ${res?.removed ?? '?'} entities (source: Settings → Tags → Remove)`);
     reset();
-    emit('changed');
+    emit('changed', { from: t.name, to: null });
   } catch (err) {
     log('light', `removing "${t.name}" failed: ${err.status ?? err.message} (source: Settings → Tags → Remove)`);
     error.value = messageFor(err, 'remove');
