@@ -5,8 +5,13 @@
  * are derived from the entity list the layout already holds, so there is no request on mount, and
  * a group that quietly added one would fail the "unexpected request" throw below.
  *
+ * What `changed` carries is pinned here too (KOL-183): `{ from, to }`, with `to` null for a
+ * removal. The layout repairs a tag filter standing on `from` off those two names, so a group
+ * that went back to a bare `changed` would leave the sidebar filtering on a tag that is gone.
+ *
  * The server's own rules — merging, the changelog trail, the 200-entity bound — are in
- * server/tests/http/tags.test.js. Where the group sits in Settings is in WikiLayout.test.js.
+ * server/tests/http/tags.test.js. Where the group sits in Settings, and what the layout does with
+ * `changed`, are in WikiLayout.test.js.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
@@ -74,9 +79,24 @@ describe('TagSettings', () => {
     await flushPromises();
 
     expect(calls).toEqual([{ key: 'PUT /tags/train', body: JSON.stringify({ to: 'rail' }) }]);
-    expect(wrapper.emitted('changed')).toHaveLength(1);
+    // `changed` names both ends (KOL-183): the parent repairs a tag filter standing on `from`.
+    expect(wrapper.emitted('changed')).toEqual([[{ from: 'train', to: 'rail' }]]);
     // The field closes; the row comes back only when the parent's refetch changes the prop.
     expect(wrapper.find('.tag-rename').exists()).toBe(false);
+  });
+
+  it('names the new name even when it is one the workspace already has — a merge is a rename', async () => {
+    routes['PUT /tags/steam'] = () => [200, { renamed: 1, from: 'steam', to: 'train' }];
+    const wrapper = mount(TagSettings, { props: { entities: ENTITIES } });
+
+    await button(wrapper, 'Rename', itemFor(wrapper, 'steam')).trigger('click');
+    await wrapper.get('.tag-rename input').setValue('train');
+    await wrapper.get('.tag-rename').trigger('submit');
+    await flushPromises();
+
+    // The route adds then pulls, so `steam` ends up merged into `train`; nothing here treats
+    // that as a case of its own, and the parent must not either.
+    expect(wrapper.emitted('changed')).toEqual([[{ from: 'steam', to: 'train' }]]);
   });
 
   it('removes through DELETE /tags/:tag, but only after the action is confirmed', async () => {
@@ -90,7 +110,9 @@ describe('TagSettings', () => {
     await flushPromises();
 
     expect(calls.map((c) => c.key)).toEqual(['DELETE /tags/steam']);
-    expect(wrapper.emitted('changed')).toHaveLength(1);
+    // A removal has no new name, and says so: null is what tells the parent to clear the filter
+    // rather than follow it somewhere (KOL-183).
+    expect(wrapper.emitted('changed')).toEqual([[{ from: 'steam', to: null }]]);
   });
 
   it('shows the server\'s own sentence when a bulk operation is refused, and does not claim a change', async () => {
