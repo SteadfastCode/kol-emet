@@ -66,7 +66,7 @@ registration, or removes a feature.
   for `diff-policy`).
 
 
-- [ ] **(KOL-183) A tag renamed or removed in Settings leaves the sidebar filtering on a tag that is gone**
+- [x] **(KOL-183) A tag renamed or removed in Settings leaves the sidebar filtering on a tag that is gone**
   KOL-167 built `repairCategoryFilter` (`client/src/components/WikiLayout.vue:830`) for exactly this failure one axis
   over: a category filter standing on a type that was just renamed or removed matches nothing, so the sidebar shows 0
   entities under a filter the user cannot act on. Tags have the same two writes and no repair. `TagSettings.vue`
