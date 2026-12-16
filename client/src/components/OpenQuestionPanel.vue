@@ -626,6 +626,12 @@ async function commitRelink(row) {
  *
  * A question that no longer matches the pill that is down leaves the list — it
  * is no longer part of the answer to the query this panel is showing.
+ *
+ * And the layout is told, the way the add and the relink tell it (KOL-182): the
+ * server leaves this tab out of its own `question:*` frames, so the status the
+ * detail panel under the overlay is rendering — the open count on its header
+ * and the question's own badge — is the status before this write until the
+ * refetch `written` asks for. Every other tab was repainted by the frame.
  */
 async function toggleStatus(row) {
   if (pendingId.value) return;
@@ -645,6 +651,11 @@ async function toggleStatus(row) {
       closeRelinkIfGone();
       log('light', `updated ${row._id}: status ${row.status} → ${savedRow.status}, and dropped from the list (source: the status badge on that row; the "${status.value}" filter no longer matches it)`);
     }
+    log('verbose', `server returned ${JSON.stringify(saved)}`);
+    // Whichever entity is on screen behind this overlay may be one of this
+    // question's own, and it is still counting it under the old status.
+    emit('written', { question: saved, entry_ids: savedRow.entities.map((e) => e._id) });
+    log('light', `told the layout ${row._id} is now "${savedRow.status}" on [${savedRow.entities.map((e) => e._id).join(', ')}] (source: the status badge on that row)`);
   } catch (err) {
     writeError.value = err.status === 401
       ? 'Your session has expired. Sign in again to change a question.'

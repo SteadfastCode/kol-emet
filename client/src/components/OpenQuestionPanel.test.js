@@ -357,6 +357,47 @@ describe('OpenQuestionPanel resolve and reopen', () => {
     expect(statuses(wrapper)).toEqual(['open']);
   });
 
+  /**
+   * KOL-182. The write this panel exists for is the one that was not telling the layout: the add
+   * and the relink emit `written`, `toggleStatus` did not, so the detail panel under the overlay
+   * kept counting a resolved question as open — in every tab but the one that resolved it, the
+   * `question:updated` frame had already repainted it.
+   *
+   * Falsification: drop the emit and these two fail; emit a row of the panel's own making rather
+   * than the server's and the payload assertions fail.
+   */
+  it('tells the layout a question was resolved, so the entity under the overlay repaints', async () => {
+    getOpenQuestionPage.mockResolvedValueOnce({ items: PAGE_1, nextAfter: null });
+    const resolved = question('q1', 'Who stokes the boiler?', 'resolved');
+    setOpenQuestionStatus.mockResolvedValueOnce(resolved);
+    const wrapper = open();
+    await flushPromises();
+
+    await wrapper.findAll('.oq-status-btn')[0].trigger('click');
+    await flushPromises();
+
+    // Frame-shaped, like the add's and the relink's: the row the server answered with, and the
+    // bare ids it is linked to. That is what the layout's rule for a frame reads.
+    expect(wrapper.emitted('written')).toEqual([[{ question: resolved, entry_ids: ['e1'] }]]);
+  });
+
+  it('tells it the same way when a question is reopened', async () => {
+    getOpenQuestionPage.mockResolvedValueOnce({
+      items: [question('q7', 'Does the line reach the coast?', 'resolved')], nextAfter: null,
+    });
+    const reopened = question('q7', 'Does the line reach the coast?', 'open', [
+      { _id: 'e2', title: 'Alder Street', category: 'Worlds' },
+    ]);
+    setOpenQuestionStatus.mockResolvedValueOnce(reopened);
+    const wrapper = open();
+    await flushPromises();
+
+    await wrapper.get('.oq-status-btn').trigger('click');
+    await flushPromises();
+
+    expect(wrapper.emitted('written')).toEqual([[{ question: reopened, entry_ids: ['e2'] }]]);
+  });
+
   it('drops a row that the filter on screen no longer matches', async () => {
     getOpenQuestionPage.mockResolvedValueOnce({ items: PAGE_1, nextAfter: null });
     const wrapper = open();
@@ -365,13 +406,17 @@ describe('OpenQuestionPanel resolve and reopen', () => {
     await pill(wrapper, 'Open').trigger('click');
     await flushPromises();
 
-    setOpenQuestionStatus.mockResolvedValueOnce(question('q1', 'Who stokes the boiler?', 'resolved'));
+    const resolved = question('q1', 'Who stokes the boiler?', 'resolved');
+    setOpenQuestionStatus.mockResolvedValueOnce(resolved);
     await wrapper.findAll('.oq-status-btn')[0].trigger('click');
     await flushPromises();
 
     // An "Open" list is the answer to `?status=open`, and this question is no longer part of it.
     expect(texts(wrapper)).toEqual(['How fast does the train run?']);
     expect(getOpenQuestionPage).toHaveBeenCalledTimes(2);
+    // The row leaving this list is not the write failing: the entity under the overlay still has
+    // to hear about it (KOL-182).
+    expect(wrapper.emitted('written')).toEqual([[{ question: resolved, entry_ids: ['e1'] }]]);
   });
 
   it('keeps the rows on screen when a write is refused, and says what the server said', async () => {
@@ -389,6 +434,8 @@ describe('OpenQuestionPanel resolve and reopen', () => {
     // Above the list, not instead of it: the row is where the retry is.
     expect(texts(wrapper)).toHaveLength(2);
     expect(statuses(wrapper)).toEqual(['open', 'open']);
+    // And the layout is told nothing: nothing landed, so there is nothing to repaint (KOL-182).
+    expect(wrapper.emitted('written')).toBeUndefined();
   });
 
   it('gives a viewer no resolve control at all', async () => {
