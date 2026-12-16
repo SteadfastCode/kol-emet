@@ -65,10 +65,10 @@
     "KOL-182": {
       "order": 4,
       "title": "Resolving a question from the questions panel never reaches the entity behind it",
-      "status": "pending",
-      "attempts": 0,
+      "status": "claimed",
+      "attempts": 1,
       "cluster": null,
-      "branch": null,
+      "branch": "routine/item/KOL-182",
       "dependsOn": [],
       "needsHuman": false,
       "proposed": false,
@@ -76,8 +76,8 @@
       "distribute": null,
       "coldReview": false,
       "notBefore": null,
-      "claimedAtUtc": null,
-      "runId": null,
+      "claimedAtUtc": "2026-12-16T05:57:24.837Z",
+      "runId": "2026-12-16T05:55:43.092Z",
       "lastFail": null
     },
     "KOL-183": {

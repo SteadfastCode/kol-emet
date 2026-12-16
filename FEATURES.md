@@ -65,7 +65,7 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [ ] **(KOL-182) Resolving a question from the questions panel never reaches the entity behind it**
+- [x] **(KOL-182) Resolving a question from the questions panel never reaches the entity behind it**
   The server leaves the writing client out of its own `question:*` frames (`excludeClientId`), so every write made
   from `OpenQuestionPanel.vue` has to tell this tab's detail panel itself — which is what `written` is for, and what
   `WikiLayout.vue:1970` (`onQuestionWritten`) does with it: refetch the open entity when the write touched it, the
