@@ -65,38 +65,6 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [x] **(KOL-185) `GET /conversations` answers with every chat the user has ever saved: no cap, no cursor**
-  `server/src/routes/conversations.js:111-130` is `find(filter).sort({ updatedAt: -1 }).select(…).lean()` with no
-  `.limit()` of any kind, and `client/src/api/conversations.js:15` asks for it whole (`ChatPanel.vue:232`). It is the
-  last list route in the product with neither a cap nor a cursor: `/entities` pages (KOL-067), `/open-questions`
-  (KOL-092), `/relationship-groups`, `/drafts` (KOL-172) and the activity feed (`routes/changelog.js:306`) all take
-  `?limit=`/`?after=` through `lib/searchFilter.js`, and `GET /entities/:id/history` at least caps
-  (`changelog.js:205`). A saved chat is created by every conversation the assistant holds and nothing ages one out,
-  so this grows for the life of an account — and KOL-067's own out-of-scope line already says the wrong thing about
-  it ("pagination for `/conversations`, `/drafts` and `GET /entities/:id/history`, **which already cap at 50**"):
-  two of those three do, and this one caps at nothing.
-  Build: the cursor the other routes have, with the one wrinkle this list carries — it is newest-*updated* first, and
-  `idCursor` (`lib/searchFilter.js:175`) is keyed on `_id` alone, so the cursor is the compound `(updatedAt, _id)`
-  pair rather than a bare id. Keep the `updatedAt: -1` sort: a chat that was just continued or renamed belongs at the
-  top, which is the whole point of it. No `?limit=` keeps answering the bare array it answers today, `?limit=` opts
-  into `{ items, nextAfter }`, an unusable cursor is 400 with nothing read — the contract `/drafts` and
-  `/open-questions` already publish — and `ChatPanel.vue` walks it the way `DraftList.vue` does: append, paint after
-  the first page, and a page that fails keeps what arrived and says so. While in that route, drop the dead
-  `messageCount: undefined` at `:128`: `JSON.stringify` removes the key, so the comment above it promises a count no
-  client has ever received and nothing reads.
-  Files: `server/src/routes/conversations.js`, `client/src/api/conversations.js`,
-  `client/src/components/ChatPanel.vue`, `server/tests/http/conversations.test.js`,
-  `client/src/components/ChatPanel.test.js`, `docs/api.md`.
-  Verify: `cd server && yarn test` with cases for: no `?limit=` answering the bare array unchanged; `?limit=2`
-  answering the envelope with the two most recently updated chats and a cursor that walks the rest exactly once;
-  two chats sharing an `updatedAt` each appearing once across the walk (the reason the cursor is compound);
-  `?limit=0`, `?limit=abc`, `?limit=-1` and `?limit[$gt]=1` all meaning no limit and `?limit=9999` clamped; a
-  malformed `?after=` refused 400; and another user's or another workspace's chats never appearing on any page
-  (`lib/personalScope.js` unchanged). `cd client && yarn test --run` with a two-page load ending with every chat
-  listed and a failed second page keeping the first. `cd client && yarn build`.
-  Out of scope: a total count; filtering the list by provider or model; moving a chat between workspaces or sharing
-  one (KOL-091 settled both as out); capping or paging `GET /tags`, `/entity-types` and `/relationship-types`; and
-  any change to how a conversation's messages are loaded by id.
 
 - [ ] **(KOL-186) A question is editable and deletable where it is read in context, and from nowhere else**
   `docs/wishlist.md` carries it: "Editing a question's text in the panel is still open — it is editable where it is
@@ -207,6 +175,38 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-185) `GET /conversations` answers with every chat the user has ever saved: no cap, no cursor** (routine 2026-12-17, 7cdd16c)
+  `server/src/routes/conversations.js:111-130` is `find(filter).sort({ updatedAt: -1 }).select(…).lean()` with no
+  `.limit()` of any kind, and `client/src/api/conversations.js:15` asks for it whole (`ChatPanel.vue:232`). It is the
+  last list route in the product with neither a cap nor a cursor: `/entities` pages (KOL-067), `/open-questions`
+  (KOL-092), `/relationship-groups`, `/drafts` (KOL-172) and the activity feed (`routes/changelog.js:306`) all take
+  `?limit=`/`?after=` through `lib/searchFilter.js`, and `GET /entities/:id/history` at least caps
+  (`changelog.js:205`). A saved chat is created by every conversation the assistant holds and nothing ages one out,
+  so this grows for the life of an account — and KOL-067's own out-of-scope line already says the wrong thing about
+  it ("pagination for `/conversations`, `/drafts` and `GET /entities/:id/history`, **which already cap at 50**"):
+  two of those three do, and this one caps at nothing.
+  Build: the cursor the other routes have, with the one wrinkle this list carries — it is newest-*updated* first, and
+  `idCursor` (`lib/searchFilter.js:175`) is keyed on `_id` alone, so the cursor is the compound `(updatedAt, _id)`
+  pair rather than a bare id. Keep the `updatedAt: -1` sort: a chat that was just continued or renamed belongs at the
+  top, which is the whole point of it. No `?limit=` keeps answering the bare array it answers today, `?limit=` opts
+  into `{ items, nextAfter }`, an unusable cursor is 400 with nothing read — the contract `/drafts` and
+  `/open-questions` already publish — and `ChatPanel.vue` walks it the way `DraftList.vue` does: append, paint after
+  the first page, and a page that fails keeps what arrived and says so. While in that route, drop the dead
+  `messageCount: undefined` at `:128`: `JSON.stringify` removes the key, so the comment above it promises a count no
+  client has ever received and nothing reads.
+  Files: `server/src/routes/conversations.js`, `client/src/api/conversations.js`,
+  `client/src/components/ChatPanel.vue`, `server/tests/http/conversations.test.js`,
+  `client/src/components/ChatPanel.test.js`, `docs/api.md`.
+  Verify: `cd server && yarn test` with cases for: no `?limit=` answering the bare array unchanged; `?limit=2`
+  answering the envelope with the two most recently updated chats and a cursor that walks the rest exactly once;
+  two chats sharing an `updatedAt` each appearing once across the walk (the reason the cursor is compound);
+  `?limit=0`, `?limit=abc`, `?limit=-1` and `?limit[$gt]=1` all meaning no limit and `?limit=9999` clamped; a
+  malformed `?after=` refused 400; and another user's or another workspace's chats never appearing on any page
+  (`lib/personalScope.js` unchanged). `cd client && yarn test --run` with a two-page load ending with every chat
+  listed and a failed second page keeping the first. `cd client && yarn build`.
+  Out of scope: a total count; filtering the list by provider or model; moving a chat between workspaces or sharing
+  one (KOL-091 settled both as out); capping or paging `GET /tags`, `/entity-types` and `/relationship-types`; and
+  any change to how a conversation's messages are loaded by id.
 - [x] **(KOL-184) Relationship-type writes reach no other tab, and no open panel in the tab that made them** (routine 2026-12-16, 5f8b5f7)
   `server/src/routes/relationshipTypes.js` never imports `broadcast`: its create (`:134`), rename (`:188`) and delete
   (`:265`) are the last registry writes in the product that go out silently. The same argument `useEvents.js:304-312`

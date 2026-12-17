@@ -65,7 +65,7 @@
     "KOL-185": {
       "order": 4,
       "title": "`GET /conversations` answers with every chat the user has ever saved: no cap, no cursor",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-185",
