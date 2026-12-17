@@ -66,34 +66,6 @@ registration, or removes a feature.
   for `diff-policy`).
 
 
-- [x] **(KOL-186) A question is editable and deletable where it is read in context, and from nowhere else**
-  `docs/wishlist.md` carries it: "Editing a question's text in the panel is still open — it is editable where it is
-  read in context — as are deleting one from the panel". The entity header has both verbs: the pencil
-  (`client/src/components/EntityHeader.vue:127`) opens the row's text inline and `PUT`s it (`:600-607`), and the ✕
-  asks first and then deletes (`:102`, `:141`, `:661`). `OpenQuestionPanel.vue` — the one screen that lists a whole
-  workspace's questions (KOL-152), the one the `q` key opens, and the only place a question attached to nothing is
-  reachable at all — imports `getOpenQuestionPage`, `createOpenQuestion`, `setOpenQuestionStatus` and
-  `setOpenQuestionEntries` (`:180-186`) and neither of the other two, although `renameOpenQuestion`
-  (`client/src/api/openQuestions.js:95`) and `deleteOpenQuestion` (`:117`) are already written and the routes already
-  answer (`server/src/routes/openQuestions.js:187` for the text, `:246` for the delete). So a typo in a question asked
-  from the panel is fixed by hunting down an entity it is attached to, and a question asked by mistake can be resolved
-  but never removed from the screen that asked it.
-  Build: the pencil and the confirmed ✕ the header already has, on the panel's rows, under the same `canWrite` gate as
-  the status badge and the relink form, and mutually exclusive with an open relink picker. The row is replaced with
-  **what came back**, not what was typed, which is this panel's rule for both of its existing writes; a refused edit
-  keeps the typed text in the open editor (KOL-156); a delete drops the row and clears it from `syncInserts`; and both
-  emit `written` so the entity behind the overlay repaints, with the `question:updated`/`question:deleted` frames
-  (KOL-116) carrying them to every other tab through the `applyFrame` already there.
-  Files: `client/src/components/OpenQuestionPanel.vue`, `client/src/components/OpenQuestionPanel.test.js`; no server
-  file changes.
-  Verify: `cd client && yarn test --run` with cases for: a saved edit showing the server's text and not the typed one;
-  a refused edit keeping the typed text in the open editor; an edit to the same text writing nothing; the ✕ asking
-  before it deletes and deleting nothing when the confirmation is dismissed; a deleted row leaving the list; both
-  writes logging their source at `light`; and a viewer (`canWrite: false`) seeing neither control. `cd client && yarn
-  build`; `cd server && yarn test` unchanged.
-  Out of scope: any sort other than newest-first and any filter beyond the status pills (both still open in
-  `docs/wishlist.md`); editing which entities a question is about, which is the relink form (KOL-173); the entity
-  header, which needs no change; and the missing `written` on `toggleStatus` (KOL-182).
 
 ## Proposed
 
@@ -175,6 +147,34 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-186) A question is editable and deletable where it is read in context, and from nowhere else** (routine 2026-12-17, 2880372)
+  `docs/wishlist.md` carries it: "Editing a question's text in the panel is still open — it is editable where it is
+  read in context — as are deleting one from the panel". The entity header has both verbs: the pencil
+  (`client/src/components/EntityHeader.vue:127`) opens the row's text inline and `PUT`s it (`:600-607`), and the ✕
+  asks first and then deletes (`:102`, `:141`, `:661`). `OpenQuestionPanel.vue` — the one screen that lists a whole
+  workspace's questions (KOL-152), the one the `q` key opens, and the only place a question attached to nothing is
+  reachable at all — imports `getOpenQuestionPage`, `createOpenQuestion`, `setOpenQuestionStatus` and
+  `setOpenQuestionEntries` (`:180-186`) and neither of the other two, although `renameOpenQuestion`
+  (`client/src/api/openQuestions.js:95`) and `deleteOpenQuestion` (`:117`) are already written and the routes already
+  answer (`server/src/routes/openQuestions.js:187` for the text, `:246` for the delete). So a typo in a question asked
+  from the panel is fixed by hunting down an entity it is attached to, and a question asked by mistake can be resolved
+  but never removed from the screen that asked it.
+  Build: the pencil and the confirmed ✕ the header already has, on the panel's rows, under the same `canWrite` gate as
+  the status badge and the relink form, and mutually exclusive with an open relink picker. The row is replaced with
+  **what came back**, not what was typed, which is this panel's rule for both of its existing writes; a refused edit
+  keeps the typed text in the open editor (KOL-156); a delete drops the row and clears it from `syncInserts`; and both
+  emit `written` so the entity behind the overlay repaints, with the `question:updated`/`question:deleted` frames
+  (KOL-116) carrying them to every other tab through the `applyFrame` already there.
+  Files: `client/src/components/OpenQuestionPanel.vue`, `client/src/components/OpenQuestionPanel.test.js`; no server
+  file changes.
+  Verify: `cd client && yarn test --run` with cases for: a saved edit showing the server's text and not the typed one;
+  a refused edit keeping the typed text in the open editor; an edit to the same text writing nothing; the ✕ asking
+  before it deletes and deleting nothing when the confirmation is dismissed; a deleted row leaving the list; both
+  writes logging their source at `light`; and a viewer (`canWrite: false`) seeing neither control. `cd client && yarn
+  build`; `cd server && yarn test` unchanged.
+  Out of scope: any sort other than newest-first and any filter beyond the status pills (both still open in
+  `docs/wishlist.md`); editing which entities a question is about, which is the relink form (KOL-173); the entity
+  header, which needs no change; and the missing `written` on `toggleStatus` (KOL-182).
 - [x] **(KOL-185) `GET /conversations` answers with every chat the user has ever saved: no cap, no cursor** (routine 2026-12-17, 7cdd16c)
   `server/src/routes/conversations.js:111-130` is `find(filter).sort({ updatedAt: -1 }).select(…).lean()` with no
   `.limit()` of any kind, and `client/src/api/conversations.js:15` asks for it whole (`ChatPanel.vue:232`). It is the

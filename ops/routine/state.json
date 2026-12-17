@@ -65,7 +65,7 @@
     "KOL-186": {
       "order": 4,
       "title": "A question is editable and deletable where it is read in context, and from nowhere else",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-186",
