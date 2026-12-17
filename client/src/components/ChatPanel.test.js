@@ -1,5 +1,20 @@
 /**
- * What an AI reply is allowed to put in the page (KOL-176).
+ * Two things the chat panel owns, in one file because they share a mount.
+ *
+ * ─── The conversation list walks pages (KOL-185) ─────────────────────────────
+ * `loadConversations` was `conversations.value = await listConversations()`,
+ * against a route with no cap and no cursor — every chat the account had ever
+ * saved, in one response, and a failure swallowed by a bare `catch {}`. It now
+ * walks `{ items, nextAfter }` the way `DraftList.vue` does: append, paint after
+ * the first page, and a page that fails keeps what arrived and says so.
+ *
+ * What is pinned below: the request carries a `limit` and the previous page's
+ * cursor; the first page is on screen while the second is still in flight; the
+ * walk ends with every chat listed; a failed second page keeps the first and
+ * puts a sentence under it; and a server from before the cursor — the client and
+ * the API deploy independently — still answers a bare array that is read whole.
+ *
+ * ─── What an AI reply is allowed to put in the page (KOL-176) ────────────────
  *
  * The panel renders an assistant message as HTML — twice over, on two separate
  * `v-html` bindings: the settled message in the transcript, and the buffer as
@@ -24,6 +39,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import ChatPanel from './ChatPanel.vue';
 import { getProviders, streamChat } from '../api/chat.js';
+import { listConversations, CONVERSATION_PAGE_SIZE } from '../api/conversations.js';
 
 vi.mock('../api/chat.js', () => ({
   getProviders: vi.fn(),
@@ -37,6 +53,9 @@ vi.mock('../api/conversations.js', () => ({
   renameConversation: vi.fn(),
   deleteConversation: vi.fn(),
   generateTitle: vi.fn(async () => ({ title: 'A title' })),
+  // The real module's value, so a test can assert the page size is sent without
+  // restating it. 200 is `CONVERSATION_LIMIT_MAX` in the route.
+  CONVERSATION_PAGE_SIZE: 200,
 }));
 
 const HOSTILE = [
@@ -55,6 +74,10 @@ beforeEach(() => {
   getProviders.mockResolvedValue([
     { id: 'anthropic', name: 'Anthropic', defaultModel: 'a-model', models: ['a-model'] },
   ]);
+  // Reset, not just clear: a `…Once` queued by a list test must not survive into
+  // the next one, where a stray second page would be read as this panel's.
+  listConversations.mockReset();
+  listConversations.mockResolvedValue([]);
 });
 
 /** A promise this test settles by hand, so a reply can sit half-streamed. */
@@ -93,6 +116,139 @@ async function askAndStream(reply, question = 'What does the entity say?') {
 }
 
 const assistantHtml = (wrapper) => wrapper.get('.chat-msg.assistant .msg-content').html();
+
+/** Mounts the panel and lets whatever `onMounted` started settle. */
+async function mountPanel() {
+  const wrapper = mount(ChatPanel, { props: { open: true } });
+  await flushPromises();
+  return wrapper;
+}
+
+/** The titles the sidebar is showing, in the order it shows them. */
+const listedTitles = (wrapper) => wrapper.findAll('.convo-title').map(el => el.text());
+
+/** One chat row as `GET /conversations` serves it. */
+const chat = (n, at) => ({
+  _id: `c${n}`,
+  title: `Chat ${n}`,
+  autoTitle: true,
+  provider: 'anthropic',
+  model: 'a-model',
+  createdAt: at,
+  updatedAt: at,
+});
+
+/** The cursor a page hands over: this route's is compound, not a bare id. */
+const cursorFor = (row) => ({ updatedAt: row.updatedAt, _id: row._id });
+
+const PAGE_1 = [chat(1, '2026-03-01T10:00:00.000Z'), chat(2, '2026-03-01T09:00:00.000Z')];
+const PAGE_2 = [chat(3, '2026-03-01T08:00:00.000Z')];
+const CURSOR = cursorFor(PAGE_1[1]);
+
+describe('ChatPanel conversation list', () => {
+  it('asks for a page, then asks for the next one with the cursor it was given', async () => {
+    listConversations
+      .mockResolvedValueOnce({ items: PAGE_1, nextAfter: CURSOR })
+      .mockResolvedValueOnce({ items: PAGE_2, nextAfter: null });
+
+    await mountPanel();
+
+    expect(listConversations).toHaveBeenCalledTimes(2);
+    expect(listConversations).toHaveBeenNthCalledWith(1, { limit: CONVERSATION_PAGE_SIZE, after: null });
+    expect(listConversations).toHaveBeenNthCalledWith(2, { limit: CONVERSATION_PAGE_SIZE, after: CURSOR });
+  });
+
+  it('ends a two-page load with every chat listed, in the order they were served', async () => {
+    listConversations
+      .mockResolvedValueOnce({ items: PAGE_1, nextAfter: CURSOR })
+      .mockResolvedValueOnce({ items: PAGE_2, nextAfter: null });
+
+    const wrapper = await mountPanel();
+
+    expect(listedTitles(wrapper)).toEqual(['Chat 1', 'Chat 2', 'Chat 3']);
+    expect(wrapper.find('.sidebar-empty').exists()).toBe(false);
+    expect(wrapper.find('.sidebar-error').exists()).toBe(false);
+  });
+
+  it('paints the first page while the second is still in flight', async () => {
+    const held = deferred();
+    listConversations
+      .mockResolvedValueOnce({ items: PAGE_1, nextAfter: CURSOR })
+      .mockImplementationOnce(() => held.promise);
+
+    const wrapper = await mountPanel();
+
+    // The point of appending rather than assigning at the end: a reader with a
+    // long history gets their recent chats immediately.
+    expect(listedTitles(wrapper)).toEqual(['Chat 1', 'Chat 2']);
+    expect(wrapper.find('.sidebar-empty').exists()).toBe(false);
+
+    held.settle({ items: PAGE_2, nextAfter: null });
+    await flushPromises();
+    expect(listedTitles(wrapper)).toEqual(['Chat 1', 'Chat 2', 'Chat 3']);
+  });
+
+  it('keeps the first page when the second one fails, and says the list is short', async () => {
+    listConversations
+      .mockResolvedValueOnce({ items: PAGE_1, nextAfter: CURSOR })
+      .mockRejectedValueOnce(new Error('503 Service Unavailable'));
+
+    const wrapper = await mountPanel();
+
+    expect(listedTitles(wrapper)).toEqual(['Chat 1', 'Chat 2']);
+    expect(wrapper.get('.sidebar-error').text()).toContain('Some of your conversations could not be loaded');
+    // The rows that arrived are the only way back into those conversations, so
+    // the sentence must not replace them — and must not claim the list is empty.
+    expect(wrapper.find('.sidebar-empty').exists()).toBe(false);
+  });
+
+  it('a retry after a failed page reloads the walk', async () => {
+    listConversations
+      .mockResolvedValueOnce({ items: PAGE_1, nextAfter: CURSOR })
+      .mockRejectedValueOnce(new Error('503 Service Unavailable'))
+      .mockResolvedValueOnce({ items: [...PAGE_1, ...PAGE_2], nextAfter: null });
+
+    const wrapper = await mountPanel();
+    expect(wrapper.find('.sidebar-error').exists()).toBe(true);
+
+    await wrapper.get('.sidebar-retry').trigger('click');
+    await flushPromises();
+
+    expect(listedTitles(wrapper)).toEqual(['Chat 1', 'Chat 2', 'Chat 3']);
+    expect(wrapper.find('.sidebar-error').exists()).toBe(false);
+  });
+
+  it('says so when the very first page fails, with nothing to keep', async () => {
+    listConversations.mockRejectedValueOnce(Object.assign(new Error('Unauthorized'), { status: 401 }));
+
+    const wrapper = await mountPanel();
+
+    expect(listedTitles(wrapper)).toEqual([]);
+    expect(wrapper.get('.sidebar-error').text()).toContain('Your session has expired');
+  });
+
+  it('reads a bare array as the whole answer, for an API from before the cursor', async () => {
+    // The client and the API deploy independently (Netlify and Railway), so a
+    // browser on this build can be talking to an older server, which answers the
+    // unpaged array however it is asked. Then there is nothing to page.
+    listConversations.mockResolvedValueOnce([...PAGE_1, ...PAGE_2]);
+
+    const wrapper = await mountPanel();
+
+    expect(listConversations).toHaveBeenCalledTimes(1);
+    expect(listedTitles(wrapper)).toEqual(['Chat 1', 'Chat 2', 'Chat 3']);
+  });
+
+  it('still says the list is empty when it really is', async () => {
+    listConversations.mockResolvedValueOnce({ items: [], nextAfter: null });
+
+    const wrapper = await mountPanel();
+
+    expect(listedTitles(wrapper)).toEqual([]);
+    expect(wrapper.get('.sidebar-empty').text()).toContain('No conversations yet');
+    expect(wrapper.find('.sidebar-error').exists()).toBe(false);
+  });
+});
 
 describe('ChatPanel assistant markdown', () => {
   it('sanitizes the reply while it is still streaming', async () => {

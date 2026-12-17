@@ -752,16 +752,41 @@ caller's current workspace, so pre-switcher history is not lost; see
 
 | Method | Route | Description |
 |--------|-------|-------------|
-| GET | `/conversations` | List the caller's conversations in the acting workspace, newest first |
+| GET | `/conversations` | List the caller's conversations in the acting workspace, **newest updated first** (`updatedAt` descending, then `_id`). Each row carries `_id`, `title`, `autoTitle`, `provider`, `model`, `createdAt` and `updatedAt` — never `messages`, and never `workspaceId` (it is a filter, not a field a client reads). **Pagination (opt-in):** with `?limit=` (an integer 1–200; clamped to 200 above it, and *no limit* for anything else — `0`, `-1`, `abc`, a repeated parameter or `?limit[$gt]=1`) the response is an envelope `{ items, nextAfter: { updatedAt, _id } \| null }` instead of a bare array. Without `limit` the response is the unbounded bare array it has always been, so existing callers are unaffected. Pages are keyset, not offset: send the previous page's `nextAfter` back as `?after[updatedAt]=<iso>&after[_id]=<id>`. `nextAfter` is `null` on the last page, and a present but unusable `after` is **400** rather than a silent first page. There is no `total`: nothing pages this route for a "page 2 of 7", and a count per page is a second query. |
 | POST | `/conversations` | Create a conversation, stamped with the acting workspace |
 | GET | `/conversations/:id` | Single conversation with messages |
 | PATCH | `/conversations/:id` | Rename (sets `autoTitle: false`) or update |
 | DELETE | `/conversations/:id` | Delete |
 | POST | `/conversations/:id/title` | Auto-generate a title from the conversation |
 
+### Why this list's cursor is two fields
+
+`/open-questions` and `/drafts` page over a bare `?after=<id>`, because they sort by `_id` alone and
+an ObjectId is unique. This list is ordered by **`updatedAt`** — a chat that was just continued or
+renamed belongs at the top, which is the whole point of it — and `updatedAt` is not unique: two chats
+written in the same millisecond share one. A cursor on `updatedAt` alone would let such a pair
+straddle a page boundary and lose one of them, so `_id` rides along as the tie-break and the sort
+carries it too. Same shape, and same reason, as [`GET /entities`](#entities), whose sort is by a
+non-unique `title`.
+
+Send the pair back exactly as `nextAfter` handed it over — `after[updatedAt]` is the ISO-8601 instant
+from the response, milliseconds included. Anything else (a bare string, one half of the pair, a date
+that is not an instant, an `_id` that is not 24 hex characters, or a bracketed operator inside
+either) is
+**400 `after must be the previous page's nextAfter, as after[updatedAt]=<iso>&after[_id]=<id>`**,
+answered before anything is read. An empty `?after=` is the one exception: that is a client that
+built a query string around a value it does not have, which is no cursor, so it is page one.
+
+Until this cap existed the route answered with every chat the account had ever saved. A chat is
+created by every conversation the assistant holds and nothing ages one out, so that response grew
+for the life of the account; `client/src/components/ChatPanel.vue` walks pages now.
+
 Set `CONVERSATION_LOG_LEVEL` (`off`/`light`/`normal`/`verbose`, default `light`) to trace a 404: the
 light tier says whether the row exists at all, belongs to another user, or is the caller's own in a
-different workspace — which is the one thing a 404 cannot say for itself.
+different workspace — which is the one thing a 404 cannot say for itself. The same tier names every
+page of the list (the limit and cursor it ran with, and the query string they were read from) and
+every refused cursor: a page that drops or repeats a chat leaves no other trace, because the sidebar
+concatenates pages and shows a list.
 
 ## Drafts
 
