@@ -217,6 +217,11 @@ vi.mock('../api/conversations.js', () => ({
   listConversations, renameConversation,
   createConversation: vi.fn(), getConversation: vi.fn(),
   deleteConversation: vi.fn(), generateTitle: vi.fn(),
+  // The page size the panel asks for (KOL-185). A mock missing an export the
+  // component imports throws on first access, and the panel reads this one
+  // before its first request — which surfaced here as a sidebar that could not
+  // load rather than as a missing mock.
+  CONVERSATION_PAGE_SIZE: 200,
 }));
 // useFilters is deliberately NOT mocked: it reaches nothing by itself — the layout hands it the
 // keyword request, which is the mocked `searchEntities` above — and the fields it reads off a

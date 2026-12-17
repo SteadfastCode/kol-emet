@@ -49,8 +49,20 @@
               @click.stop="deleteConv(conv._id)"
             >✕</button>
           </div>
-          <div v-if="conversations.length === 0" class="sidebar-empty">
+          <div v-if="loadingConvs && conversations.length === 0" class="sidebar-empty">
+            Loading…
+          </div>
+          <div v-else-if="conversations.length === 0 && !convError" class="sidebar-empty">
             No conversations yet
+          </div>
+          <!-- After the rows, not instead of them: a page that failed keeps
+               whatever arrived, and the sentence says the list is short rather
+               than empty (KOL-185). -->
+          <div v-if="convError" class="sidebar-error">
+            <span>{{ convError }}</span>
+            <button class="sidebar-retry" @click="loadConversations('Retry in the conversation sidebar')">
+              Retry
+            </button>
           </div>
         </div>
       </div>
@@ -154,6 +166,7 @@ import {
   renameConversation,
   deleteConversation,
   generateTitle,
+  CONVERSATION_PAGE_SIZE,
 } from '../api/conversations.js';
 
 /**
@@ -214,6 +227,16 @@ const activeConvId  = ref(null);
 const editingConvId = ref(null);
 const editingTitle  = ref('');
 const renameInput   = ref(null);
+const loadingConvs  = ref(false);
+const convError     = ref('');
+
+/** A walk that is no longer the current one leaves the list to whoever is. */
+let loadToken = 0;
+
+const SESSION_EXPIRED_LOAD = 'Your session has expired. Sign in again to see your conversations.';
+const LOAD_FAILED          = 'Could not load your conversations.';
+/** A later page that failed: the chats that did arrive are worth keeping. */
+const PARTIAL_LOAD_FAILED  = 'Some of your conversations could not be loaded.';
 
 /**
  * A function ref, not `ref="renameInput"`: a plain string ref inside a v-for collects an *array*
@@ -227,11 +250,75 @@ function setRenameInput(el) {
   renameInput.value = el;
 }
 
-async function loadConversations() {
+/**
+ * The caller's saved chats, a page at a time (KOL-185).
+ *
+ * `GET /conversations` had no cap and no cursor, and this function asked for it
+ * whole: a saved chat is created by every conversation the assistant holds and
+ * nothing ages one out, so the response grew for the life of the account.
+ *
+ * Shaped on `DraftList.vue`'s `load` (and through it on `loadEntities`):
+ * append, clear `loadingConvs` after the first page so the sidebar paints while
+ * the rest arrives, and record a failed page instead of swallowing it — the
+ * chats that did arrive are the only way back into a conversation, and a sidebar
+ * that is silently short is indistinguishable from one that is complete.
+ *
+ * A server from before the cursor answers the bare array however it is asked;
+ * the client and the API deploy independently (Netlify and Railway), so a
+ * browser on this build can be talking to an older API. Then the array is the
+ * whole answer and there is nothing to page.
+ *
+ * @param {string} source what asked for the walk — what the log reports
+ */
+async function loadConversations(source = 'GET /conversations on the panel opening') {
+  const token = ++loadToken;
+  loadingConvs.value = true;
+  convError.value = '';
+  const collected = [];
+  let after = null;
+  let pageNo = 0;
+
   try {
-    conversations.value = await listConversations();
-  } catch {
-    // silently fail
+    do {
+      const page = await listConversations({ limit: CONVERSATION_PAGE_SIZE, after });
+      if (token !== loadToken) {
+        chatLog('normal', `discarded page ${pageNo + 1} of the load from ${source}: a newer load owns the sidebar`);
+        return;
+      }
+      pageNo += 1;
+
+      if (Array.isArray(page)) {
+        conversations.value = page;
+        loadingConvs.value = false;
+        chatLog('normal', `load from ${source}: an unpaged bare array of ${page.length} chat(s) — an API from before the page cursor`);
+        return;
+      }
+
+      collected.push(...page.items);
+      // Replaced rather than mutated, so the sidebar repaints on the new array.
+      conversations.value = [...collected];
+      loadingConvs.value = false;
+      after = page.nextAfter;
+      chatLog('normal', `load from ${source}: page ${pageNo} brought ${page.items.length} chat(s), ${collected.length} on screen, next ${after ? `${after.updatedAt}/${after._id}` : '(none)'}`);
+    } while (after);
+
+    chatLog('normal', `load from ${source}: ${conversations.value.length} chat(s) over ${pageNo} page(s)`);
+  } catch (err) {
+    if (token !== loadToken) {
+      chatLog('normal', `ignored a failed page ${pageNo + 1} from the load from ${source}: a newer load owns the sidebar (${err.message})`);
+      return;
+    }
+    // What is on screen, which is not always what this walk collected: a retry
+    // whose own first page fails leaves the previous walk's rows up, and
+    // "Could not load your conversations" would be a sentence contradicted by
+    // the list above it.
+    const onScreen = collected.length || conversations.value.length;
+    let message = onScreen ? PARTIAL_LOAD_FAILED : LOAD_FAILED;
+    if (err.status === 401) message = SESSION_EXPIRED_LOAD;
+    convError.value = message;
+    chatLog('light', `load from ${source} failed on page ${pageNo + 1} with ${onScreen} chat(s) on screen: ${err.status ?? 'no status'} ${err.message}`);
+  } finally {
+    if (token === loadToken) loadingConvs.value = false;
   }
 }
 
@@ -518,6 +605,33 @@ function chatLog(level, msg) {
   text-align: center;
   padding: 16px 8px;
 }
+
+/* A page that failed, below whatever rows arrived (KOL-185). */
+.sidebar-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 6px 4px;
+  padding: 8px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #c9a227;
+  background: #1a1506;
+  border: 1px solid #3a2f0a;
+  border-radius: 4px;
+}
+
+.sidebar-retry {
+  font: inherit;
+  color: #e4e4e4;
+  background: #1f1f1f;
+  border: 1px solid #333;
+  border-radius: 3px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+.sidebar-retry:hover { background: #2a2a2a; }
 
 .convo-item {
   display: flex;
