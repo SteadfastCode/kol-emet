@@ -62,13 +62,13 @@
       "runId": null,
       "lastFail": null
     },
-    "KOL-185": {
+    "KOL-186": {
       "order": 4,
-      "title": "`GET /conversations` answers with every chat the user has ever saved: no cap, no cursor",
-      "status": "done",
+      "title": "A question is editable and deletable where it is read in context, and from nowhere else",
+      "status": "claimed",
       "attempts": 1,
       "cluster": null,
-      "branch": "routine/item/KOL-185",
+      "branch": "routine/item/KOL-186",
       "dependsOn": [],
       "needsHuman": false,
       "proposed": false,
@@ -76,30 +76,12 @@
       "distribute": null,
       "coldReview": false,
       "notBefore": null,
-      "claimedAtUtc": "2026-12-17T06:15:57.256Z",
+      "claimedAtUtc": "2026-12-17T06:33:02.635Z",
       "runId": "2026-12-17T06:14:43.143Z",
       "lastFail": null
     },
-    "KOL-186": {
-      "order": 5,
-      "title": "A question is editable and deletable where it is read in context, and from nowhere else",
-      "status": "pending",
-      "attempts": 0,
-      "cluster": null,
-      "branch": null,
-      "dependsOn": [],
-      "needsHuman": false,
-      "proposed": false,
-      "priority": false,
-      "distribute": null,
-      "coldReview": false,
-      "notBefore": null,
-      "claimedAtUtc": null,
-      "runId": null,
-      "lastFail": null
-    },
     "KOL-014": {
-      "order": 6,
+      "order": 5,
       "title": "Per-user MCP identity instead of the global Settings.mcpUserId singleton",
       "status": "pending",
       "attempts": 0,
@@ -117,7 +99,7 @@
       "lastFail": null
     },
     "KOL-018": {
-      "order": 7,
+      "order": 6,
       "title": "Post-trial self-hosted fallback",
       "status": "pending",
       "attempts": 0,
@@ -135,7 +117,7 @@
       "lastFail": null
     },
     "KOL-019": {
-      "order": 8,
+      "order": 7,
       "title": "Lift the ChangeLog 30-day TTL for versioned workspaces",
       "status": "pending",
       "attempts": 0,
@@ -153,7 +135,7 @@
       "lastFail": null
     },
     "KOL-125": {
-      "order": 9,
+      "order": 8,
       "title": "A local model is configured by a URL, not an API key: Ollama as a first-class provider",
       "status": "pending",
       "attempts": 0,
@@ -171,7 +153,7 @@
       "lastFail": null
     },
     "KOL-187": {
-      "order": 10,
+      "order": 9,
       "title": "Reordering a block needs a mouse: the drag handle is an unfocusable span",
       "status": "pending",
       "attempts": 0,
@@ -186,6 +168,24 @@
       "notBefore": null,
       "claimedAtUtc": null,
       "runId": null,
+      "lastFail": null
+    },
+    "KOL-185": {
+      "order": null,
+      "title": "`GET /conversations` answers with every chat the user has ever saved: no cap, no cursor",
+      "status": "done",
+      "attempts": 1,
+      "cluster": null,
+      "branch": "routine/item/KOL-185",
+      "dependsOn": [],
+      "needsHuman": false,
+      "proposed": false,
+      "priority": false,
+      "distribute": null,
+      "coldReview": false,
+      "notBefore": null,
+      "claimedAtUtc": "2026-12-17T06:15:57.256Z",
+      "runId": "2026-12-17T06:14:43.143Z",
       "lastFail": null
     },
     "KOL-184": {

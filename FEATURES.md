@@ -66,7 +66,7 @@ registration, or removes a feature.
   for `diff-policy`).
 
 
-- [ ] **(KOL-186) A question is editable and deletable where it is read in context, and from nowhere else**
+- [x] **(KOL-186) A question is editable and deletable where it is read in context, and from nowhere else**
   `docs/wishlist.md` carries it: "Editing a question's text in the panel is still open — it is editable where it is
   read in context — as are deleting one from the panel". The entity header has both verbs: the pencil
   (`client/src/components/EntityHeader.vue:127`) opens the row's text inline and `PUT`s it (`:600-607`), and the ✕
