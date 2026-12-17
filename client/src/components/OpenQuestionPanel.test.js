@@ -32,11 +32,14 @@ import OpenQuestionPanel from './OpenQuestionPanel.vue';
 
 const {
   getOpenQuestionPage, setOpenQuestionStatus, createOpenQuestion, setOpenQuestionEntries,
+  renameOpenQuestion, deleteOpenQuestion,
 } = vi.hoisted(() => ({
   getOpenQuestionPage: vi.fn(),
   setOpenQuestionStatus: vi.fn(),
   createOpenQuestion: vi.fn(),
   setOpenQuestionEntries: vi.fn(),
+  renameOpenQuestion: vi.fn(),
+  deleteOpenQuestion: vi.fn(),
 }));
 vi.mock('../api/openQuestions.js', () => ({
   QUESTION_PAGE_SIZE: 200,
@@ -44,9 +47,9 @@ vi.mock('../api/openQuestions.js', () => ({
   setOpenQuestionStatus,
   createOpenQuestion,
   setOpenQuestionEntries,
+  renameOpenQuestion,
+  deleteOpenQuestion,
   getOpenQuestion: vi.fn(),
-  renameOpenQuestion: vi.fn(),
-  deleteOpenQuestion: vi.fn(),
 }));
 
 /**
@@ -106,6 +109,8 @@ beforeEach(() => {
   setOpenQuestionStatus.mockReset();
   createOpenQuestion.mockReset();
   setOpenQuestionEntries.mockReset();
+  renameOpenQuestion.mockReset();
+  deleteOpenQuestion.mockReset();
 });
 
 describe('OpenQuestionPanel paging', () => {
@@ -864,5 +869,329 @@ describe('OpenQuestionPanel relinking a question', () => {
     expect(wrapper.find('button[title="Change entities"]').exists()).toBe(false);
     // The links are still readable, and still a way in to the entity.
     expect(chipsOf(rowAt(wrapper, 0))).toEqual(['Boiler Room']);
+  });
+});
+
+/**
+ * Rewriting and deleting a question from the list that reads it (KOL-186).
+ *
+ * The entity header had both verbs; this panel had neither, although `renameOpenQuestion` and
+ * `deleteOpenQuestion` were written and the routes answered. So a typo in a question asked *from
+ * this panel* was fixed by hunting down an entity it happened to be attached to, a question asked
+ * by mistake could be resolved but never removed from the screen that asked it, and a question
+ * attached to nothing — reachable from this list and nowhere else in the product — could be
+ * neither.
+ *
+ * What is pinned here is what no server test can see:
+ *
+ *   The row shows **what came back**, not what was typed. This panel's rule for its other writes,
+ *   and the server is the one that decides: it could normalize or refuse the text.
+ *
+ *   A refused edit **keeps the typed text in the open editor** (KOL-156). An editor wrongly left
+ *   open costs a click on Cancel; one wrongly closed costs everything typed into it.
+ *
+ *   The ✕ **asks**. `DELETE /open-questions/:id` is permanent — no ChangeLog, no rollback route —
+ *   so a mis-click destroys the question outright.
+ *
+ *   Both writes **name their source** at the light tier: a row that changed or vanished leaves no
+ *   other trace, because this collection keeps no history anywhere.
+ *
+ * Falsification: render `editText` instead of the answer and the first case fails; close the editor
+ * in the `catch` and the refused case fails on the text it no longer holds; delete straight from
+ * the ✕ and the confirmation cases fail on the request they did not ask about; leave the deleted id
+ * in `localInserts` and the mid-walk case fails when the next page paints it back.
+ */
+describe('OpenQuestionPanel rewriting a question', () => {
+  const ready = async (items = PAGE_1, props = {}) => {
+    getOpenQuestionPage.mockResolvedValueOnce({ items, nextAfter: null });
+    const wrapper = open(props);
+    await flushPromises();
+    getOpenQuestionPage.mockClear();
+    return wrapper;
+  };
+
+  /** Opens the editor on a row, the way a reader does. */
+  const openEditor = async (wrapper, i) => {
+    await wrapper.findAll('button[title="Edit question"]')[i].trigger('click');
+    return wrapper.get('.oq-edit-text');
+  };
+
+  const editor = (wrapper) => wrapper.get('.oq-edit-text');
+  const submitEdit = (wrapper) => wrapper.get('form.oq-edit-form').trigger('submit');
+  const cancelEdit = (wrapper) => wrapper.findAll('.oq-edit-form .oq-btn')[0].trigger('click');
+
+  it('sends the trimmed text alone and lists the question the server answered with', async () => {
+    const wrapper = await ready();
+    // Not the text that was typed: `PUT` answers the stored document, and only that is the question.
+    const saved = question('q1', 'Who stokes the boiler, exactly?');
+    renameOpenQuestion.mockResolvedValueOnce(saved);
+
+    const field = await openEditor(wrapper, 0);
+    // Seeded with what the row says now, so a rewrite is an edit and not a retype.
+    expect(field.element.value).toBe('Who stokes the boiler?');
+
+    await field.setValue('  who stokes the boiler?  ');
+    await submitEdit(wrapper);
+    await flushPromises();
+
+    // `question` alone — a body built from the row would carry a status somebody else may own.
+    expect(renameOpenQuestion).toHaveBeenCalledWith('q1', 'who stokes the boiler?');
+    expect(texts(wrapper)).toEqual(['Who stokes the boiler, exactly?', 'How fast does the train run?']);
+    expect(wrapper.find('.oq-edit-form').exists()).toBe(false);
+    // In place: the other row is untouched and nothing was refetched.
+    expect(chipsOf(rowAt(wrapper, 0))).toEqual(['Boiler Room']);
+    expect(getOpenQuestionPage).not.toHaveBeenCalled();
+    // And the entity under the overlay is still rendering the text this write replaced.
+    expect(wrapper.emitted('written')).toEqual([[{ question: saved, entry_ids: ['e1'] }]]);
+  });
+
+  it('keeps the typed text in the open editor when the write is refused', async () => {
+    const wrapper = await ready();
+    renameOpenQuestion.mockRejectedValueOnce(
+      Object.assign(new Error('NOT_WORKSPACE_EDITOR'), { status: 403 }),
+    );
+
+    const field = await openEditor(wrapper, 0);
+    await field.setValue('Who stokes it, then?');
+    await submitEdit(wrapper);
+    await flushPromises();
+
+    // Beside the editor it was refused in: what has to be fixed is in the editor.
+    expect(wrapper.get('.oq-edit-form .oq-form-error').text()).toContain('NOT_WORKSPACE_EDITOR');
+    expect(editor(wrapper).element.value).toBe('Who stokes it, then?');
+    // Nothing landed, so the layout is told nothing and the row keeps the text the server has.
+    expect(wrapper.emitted('written')).toBeUndefined();
+    await cancelEdit(wrapper);
+    expect(texts(wrapper)).toEqual(['Who stokes the boiler?', 'How fast does the train run?']);
+  });
+
+  it('writes nothing when the text is unchanged', async () => {
+    const wrapper = await ready();
+
+    const field = await openEditor(wrapper, 0);
+    await field.setValue('  Who stokes the boiler?  ');
+    await submitEdit(wrapper);
+    await flushPromises();
+
+    // A `PUT` would answer 200 and broadcast `question:updated` to every other tab, saying a
+    // question changed when nothing did.
+    expect(renameOpenQuestion).not.toHaveBeenCalled();
+    expect(wrapper.find('.oq-edit-form').exists()).toBe(false);
+    expect(texts(wrapper)).toEqual(['Who stokes the boiler?', 'How fast does the train run?']);
+    expect(wrapper.emitted('written')).toBeUndefined();
+  });
+
+  it('refuses to empty a question’s text', async () => {
+    const wrapper = await ready();
+
+    const field = await openEditor(wrapper, 0);
+    await field.setValue('   ');
+    await submitEdit(wrapper);
+    await flushPromises();
+
+    expect(renameOpenQuestion).not.toHaveBeenCalled();
+    // The editor stays open: an empty question is not a question, and nothing was written.
+    expect(wrapper.find('.oq-edit-form').exists()).toBe(true);
+  });
+
+  it('is mutually exclusive with an open picker and an armed ✕: one write at a time', async () => {
+    const wrapper = await ready();
+
+    // The picker replaces that row's whole control line, so its own pencil is already out of
+    // reach — the editor that opens below is on the *other* row, and the picker closes anyway.
+    await wrapper.findAll('button[title="Change entities"]')[0].trigger('click');
+    expect(wrapper.find('.oq-relink-form').exists()).toBe(true);
+
+    await openEditor(wrapper, 0);
+    expect(wrapper.find('.oq-relink-form').exists()).toBe(false);
+
+    // The edited row's controls are gone while its editor is open, so Cancel is the way back. The
+    // row that had the picker is whole again.
+    expect(rowAt(wrapper, 1).find('button[title="Edit question"]').exists()).toBe(false);
+    expect(rowAt(wrapper, 1).find('button[title="Change entities"]').exists()).toBe(false);
+    expect(rowAt(wrapper, 0).find('button[title="Change entities"]').exists()).toBe(true);
+
+    await cancelEdit(wrapper);
+    expect(rowAt(wrapper, 1).find('button[title="Change entities"]').exists()).toBe(true);
+
+    // And an armed ✕ goes the same way: rewriting a question is not deleting it.
+    await wrapper.findAll('button[title="Delete question"]')[0].trigger('click');
+    expect(wrapper.find('.oq-confirm').exists()).toBe(true);
+    await wrapper.findAll('button[title="Edit question"]')[0].trigger('click');
+    expect(wrapper.find('.oq-confirm').exists()).toBe(false);
+    expect(deleteOpenQuestion).not.toHaveBeenCalled();
+  });
+
+  it('closes an editor open on a row a frame has just taken off the list', async () => {
+    const wrapper = await ready();
+    await openEditor(wrapper, 0);
+
+    wrapper.vm.applyFrame('question:deleted', { questionId: 'q1', entry_ids: ['e1'] });
+    await wrapper.vm.$nextTick();
+
+    // There is no question left to `PUT` that text to.
+    expect(wrapper.find('.oq-edit-form').exists()).toBe(false);
+    expect(texts(wrapper)).toEqual(['How fast does the train run?']);
+  });
+
+  it('gives a viewer no pencil at all', async () => {
+    const wrapper = await ready(PAGE_1, { canWrite: false });
+
+    // `PUT /open-questions/:id` is refused for a viewer with 403 NOT_WORKSPACE_EDITOR.
+    expect(wrapper.find('button[title="Edit question"]').exists()).toBe(false);
+    expect(wrapper.find('.oq-edit-text').exists()).toBe(false);
+    // The question is still readable, and still a way in to its entity.
+    expect(texts(wrapper)).toEqual(['Who stokes the boiler?', 'How fast does the train run?']);
+  });
+
+  it('says what it rewrote, and where that came from, at the light tier', async () => {
+    const wrapper = await ready();
+    renameOpenQuestion.mockResolvedValueOnce(question('q1', 'Who stokes the boiler, exactly?'));
+    localStorage.setItem('OPEN_QUESTION_PANEL_LOG_LEVEL', 'light');
+    const logged = [];
+    vi.spyOn(console, 'log').mockImplementation((line) => logged.push(line));
+
+    const field = await openEditor(wrapper, 0);
+    await field.setValue('Who stokes the boiler, exactly?');
+    await submitEdit(wrapper);
+    await flushPromises();
+
+    const line = logged.find((l) => l.includes('updated q1'));
+    expect(line).toContain('[questionPanel:light]');
+    // Both sides of the rewrite, because nothing else keeps either: no ChangeLog, no rollback.
+    expect(line).toContain('"Who stokes the boiler?" → "Who stokes the boiler, exactly?"');
+    expect(line).toContain('(source: the pencil on that row)');
+  });
+});
+
+describe('OpenQuestionPanel deleting a question', () => {
+  const ready = async (items = PAGE_1, props = {}) => {
+    getOpenQuestionPage.mockResolvedValueOnce({ items, nextAfter: null });
+    const wrapper = open(props);
+    await flushPromises();
+    getOpenQuestionPage.mockClear();
+    return wrapper;
+  };
+
+  const askDelete = (wrapper, i) => wrapper.findAll('button[title="Delete question"]')[i].trigger('click');
+  const choice = (wrapper, label) => wrapper.findAll('.oq-row .oq-btn').find((b) => b.text().startsWith(label));
+
+  it('asks before it deletes, and deletes nothing when the choice is dismissed', async () => {
+    const wrapper = await ready();
+
+    await askDelete(wrapper, 0);
+
+    // The ✕ asks; it does not delete. This collection writes no ChangeLog and has no rollback
+    // route, so a mis-click would destroy the question outright.
+    expect(deleteOpenQuestion).not.toHaveBeenCalled();
+    expect(wrapper.get('.oq-confirm').text()).toMatch(/permanently/i);
+    // Inline, so the question is still on screen beside the choice.
+    expect(texts(wrapper)[0]).toBe('Who stokes the boiler?');
+
+    await choice(wrapper, 'Keep').trigger('click');
+
+    expect(deleteOpenQuestion).not.toHaveBeenCalled();
+    expect(wrapper.find('.oq-confirm').exists()).toBe(false);
+    expect(texts(wrapper)).toEqual(['Who stokes the boiler?', 'How fast does the train run?']);
+    expect(wrapper.emitted('written')).toBeUndefined();
+  });
+
+  it('drops the row on a confirmed delete and tells the layout the question is gone', async () => {
+    const wrapper = await ready();
+    deleteOpenQuestion.mockResolvedValueOnce(null);
+
+    await askDelete(wrapper, 0);
+    await choice(wrapper, 'Delete').trigger('click');
+    await flushPromises();
+
+    expect(deleteOpenQuestion).toHaveBeenCalledWith('q1');
+    expect(texts(wrapper)).toEqual(['How fast does the train run?']);
+    expect(getOpenQuestionPage).not.toHaveBeenCalled();
+    // Shaped like the `question:deleted` frame every *other* tab is getting (KOL-116): the id, the
+    // row as it was, and the entities whose panels just lost it — 204 carries nothing to render.
+    expect(wrapper.emitted('written')).toEqual([[{
+      questionId: 'q1',
+      question: { _id: 'q1', question: 'Who stokes the boiler?', status: 'open' },
+      entry_ids: ['e1'],
+    }]]);
+  });
+
+  it('keeps the row and the choice when the delete is refused', async () => {
+    const wrapper = await ready();
+    deleteOpenQuestion.mockRejectedValueOnce(
+      Object.assign(new Error('NOT_WORKSPACE_EDITOR'), { status: 403 }),
+    );
+
+    await askDelete(wrapper, 0);
+    await choice(wrapper, 'Delete').trigger('click');
+    await flushPromises();
+
+    expect(wrapper.get('.oq-error').text()).toContain('NOT_WORKSPACE_EDITOR');
+    // The retry is still one click away, and no other row has quietly become armed.
+    expect(wrapper.findAll('.oq-confirm')).toHaveLength(1);
+    expect(texts(wrapper)).toEqual(['Who stokes the boiler?', 'How fast does the train run?']);
+    expect(wrapper.emitted('written')).toBeUndefined();
+  });
+
+  it('keeps a question deleted mid-walk off the list when the next page lands', async () => {
+    let releasePage2;
+    getOpenQuestionPage
+      .mockResolvedValueOnce({ items: PAGE_1, nextAfter: 'q2' })
+      .mockReturnValueOnce(new Promise((resolve) => { releasePage2 = resolve; }));
+    createOpenQuestion.mockResolvedValueOnce({
+      _id: 'q10', question: 'Who owns the shed?', status: 'open', entry_ids: ['e9'],
+    });
+    deleteOpenQuestion.mockResolvedValueOnce(null);
+
+    const wrapper = open();
+    await flushPromises();
+
+    // Asked here, so it is held outside the walk's own accumulator — and deleting it has to clear
+    // it from there too, or the next page that lands paints it back.
+    await addText(wrapper).setValue('Who owns the shed?');
+    await pickEntity(wrapper.get('.oq-add-picker'), 'Coupling');
+    await addForm(wrapper).trigger('submit');
+    await flushPromises();
+    expect(texts(wrapper)[0]).toBe('Who owns the shed?');
+
+    await askDelete(wrapper, 0);
+    await choice(wrapper, 'Delete').trigger('click');
+    await flushPromises();
+    expect(texts(wrapper)).toEqual(['Who stokes the boiler?', 'How fast does the train run?']);
+
+    releasePage2({ items: PAGE_2, nextAfter: null });
+    await flushPromises();
+
+    expect(texts(wrapper)).toEqual([
+      'Who stokes the boiler?',
+      'How fast does the train run?',
+      'Where does the northern line end?',
+    ]);
+  });
+
+  it('gives a viewer no ✕ at all', async () => {
+    const wrapper = await ready(PAGE_1, { canWrite: false });
+
+    // `DELETE /open-questions/:id` is refused for a viewer with 403 NOT_WORKSPACE_EDITOR.
+    expect(wrapper.find('button[title="Delete question"]').exists()).toBe(false);
+    expect(wrapper.find('.oq-confirm').exists()).toBe(false);
+  });
+
+  it('names the question it destroyed, and where that came from, at the light tier', async () => {
+    const wrapper = await ready();
+    deleteOpenQuestion.mockResolvedValueOnce(null);
+    localStorage.setItem('OPEN_QUESTION_PANEL_LOG_LEVEL', 'light');
+    const logged = [];
+    vi.spyOn(console, 'log').mockImplementation((line) => logged.push(line));
+
+    await askDelete(wrapper, 0);
+    await choice(wrapper, 'Delete').trigger('click');
+    await flushPromises();
+
+    const line = logged.find((l) => l.includes('deleted q1'));
+    expect(line).toContain('[questionPanel:light]');
+    // The whole question, because after this there is nowhere left that holds it.
+    expect(line).toContain('"Who stokes the boiler?"');
+    expect(line).toContain('(source: the confirmed Delete on that row)');
   });
 });

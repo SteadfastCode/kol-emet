@@ -89,11 +89,38 @@
           <span v-else class="oq-status">{{ row.status }}</span>
 
           <div class="oq-row-body">
+            <!-- Rewriting a question, where it is read (KOL-186). The text was
+                 editable from an entity's header and from nowhere else, so a
+                 typo in a question asked *here* was fixed by hunting down an
+                 entity it happened to be attached to — and a question attached
+                 to nothing could not be fixed at all. `renameOpenQuestion`
+                 sends `question` alone, and only a write that landed closes
+                 this editor (KOL-156): the typed text is all there is. -->
+            <form v-if="editingId === row._id" class="oq-edit-form" @submit.prevent="commitEdit(row)">
+              <input
+                v-model="editText"
+                class="input oq-edit-text"
+                aria-label="Question text"
+                :disabled="pendingId === row._id"
+                @click.stop
+              />
+              <button
+                type="button" class="oq-btn"
+                :disabled="pendingId === row._id"
+                @click.stop="cancelEdit()"
+              >Cancel</button>
+              <button
+                type="submit" class="oq-btn oq-btn-primary"
+                :disabled="!editText.trim() || pendingId === row._id"
+              >{{ pendingId === row._id ? 'Saving…' : 'Save' }}</button>
+              <p v-if="editError" class="oq-form-error" role="alert">{{ editError }}</p>
+            </form>
+
             <!-- The question is the row: a click opens the entity it is
                  attached to, through the layout's `openEntry`. A question with
                  several entities names them all below, each its own way in. -->
             <button
-              v-if="row.entities.length"
+              v-else-if="row.entities.length"
               type="button"
               class="oq-question oq-question-btn"
               :title="`Open ${row.entities[0].title}`"
@@ -140,14 +167,62 @@
                    than left as an empty line, because this row is the only
                    place in the product such a question is visible at all. -->
               <span v-if="!row.entities.length" class="oq-unattached">Not attached to an entity</span>
-              <button
-                v-if="canWrite"
-                type="button"
-                class="oq-relink"
-                title="Change entities"
-                :disabled="pendingId === row._id"
-                @click.stop="startRelink(row)"
-              >Entities…</button>
+
+              <!-- The row's three writes, under the same gate as the status
+                   badge and the relink form: a viewer's `PUT`/`DELETE` is
+                   refused with 403 NOT_WORKSPACE_EDITOR, so these would be
+                   controls whose click can only fail. Gone while the editor is
+                   open on this row, the way the relink form replaces this whole
+                   line — one write at a time on one row. -->
+              <template v-if="canWrite && editingId !== row._id">
+                <!-- The ✕ asks; it does not delete. `DELETE /open-questions/:id`
+                     is permanent — this collection writes no ChangeLog and has
+                     no rollback route (KOL-115 gave the delete a confirmation
+                     rather than an undo for exactly that reason) — and a
+                     question deleted from here may have been the only record
+                     that the graph does not know something. Inline rather than
+                     `window.confirm`, like EntityHeader's rows: the question
+                     stays on screen beside the choice, and the other rows'
+                     controls stay usable. -->
+                <template v-if="confirmingId === row._id">
+                  <span class="oq-confirm">Delete permanently?</span>
+                  <button
+                    :ref="(el) => { if (el) confirmButton = el; }"
+                    type="button" class="oq-btn oq-btn-danger"
+                    title="Open questions keep no history, so this cannot be undone"
+                    :disabled="pendingId === row._id"
+                    @click.stop="removeQuestion(row)"
+                  >{{ pendingId === row._id ? 'Deleting…' : 'Delete' }}</button>
+                  <button
+                    type="button" class="oq-btn"
+                    :disabled="pendingId === row._id"
+                    @click.stop="cancelDelete()"
+                  >Keep</button>
+                </template>
+                <template v-else>
+                  <button
+                    type="button"
+                    class="oq-action"
+                    title="Edit question"
+                    :disabled="pendingId === row._id"
+                    @click.stop="startEdit(row)"
+                  ><PencilIcon :size="11" /></button>
+                  <button
+                    type="button"
+                    class="oq-relink"
+                    title="Change entities"
+                    :disabled="pendingId === row._id"
+                    @click.stop="startRelink(row)"
+                  >Entities…</button>
+                  <button
+                    type="button"
+                    class="oq-action oq-action-danger"
+                    title="Delete question"
+                    :disabled="pendingId === row._id"
+                    @click.stop="askDelete(row)"
+                  >✕</button>
+                </template>
+              </template>
             </div>
           </div>
         </li>
@@ -176,15 +251,18 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue';
+import { nextTick, onMounted, ref } from 'vue';
 import {
   getOpenQuestionPage,
   createOpenQuestion,
   setOpenQuestionStatus,
   setOpenQuestionEntries,
+  renameOpenQuestion,
+  deleteOpenQuestion,
   QUESTION_PAGE_SIZE,
 } from '../api/openQuestions.js';
 import EntityPickerInput from './EntityPickerInput.vue';
+import PencilIcon from './icons/PencilIcon.vue';
 
 /**
  * The workspace's open questions, in one place (KOL-152).
@@ -214,12 +292,14 @@ import EntityPickerInput from './EntityPickerInput.vue';
  *   row in place — so a question answered in another tab arrives here without a
  *   request. `applyFrame` is what the layout hands them to.
  *
- *   **Not a writer of a question's text.** Rewriting one belongs where it is
- *   read in context, beside the entity that gives it its meaning
- *   (`EntityHeader.vue`). Resolving, asking and relinking are the three writes
- *   a list of unanswered things is for, and each sends one field: `status`
- *   alone (KOL-104), a question with its `entry_ids` (KOL-173), or `entry_ids`
- *   alone.
+ *   **Not a refuser of the writes a reader makes where they read.** A question
+ *   is editable and deletable where it is read in context, and this list is
+ *   where a whole workspace's questions are read — the only place one attached
+ *   to nothing is reachable at all. So the pencil and the confirmed ✕ that
+ *   `EntityHeader.vue` has are here too (KOL-186), beside the three writes that
+ *   came first, each still sending one field: `status` alone (KOL-104), a
+ *   question with its `entry_ids` (KOL-173), `entry_ids` alone, `question`
+ *   alone — or, for the ✕, no body at all.
  *
  * Asking and relinking are what KOL-173 added, and they are the same gap from
  * two sides. A question's entity links used to be write-once, fixed by
@@ -241,8 +321,11 @@ import EntityPickerInput from './EntityPickerInput.vue';
  * and a row that is missing could be a dropped page or a filter.
  *   light   — every change to the list that did not come from a plain page
  *             (each frame applied and what it did, each write — a status, an
- *             ask, a relink — and how it ended, each failed page), always
- *             naming what caused it
+ *             ask, a relink, a rewrite, a delete — and how it ended, each
+ *             failed page), always naming what caused it. A rewrite names the
+ *             text on both sides of it and a delete names the question it
+ *             destroyed, because nothing else keeps either: this collection
+ *             has no ChangeLog
  *   normal  — light, plus every load and page that landed with its source, and
  *             every page discarded because a newer load took the list
  *   verbose — normal, plus the row ids each page brought, in order
@@ -331,6 +414,20 @@ const relinkingId = ref(null);
 const relinkSelection = ref([]);
 const relinkError = ref('');
 
+/** The id of the question whose text is open in the editor, or null. */
+const editingId = ref(null);
+/** What is in that editor. A refused write keeps it (KOL-156). */
+const editText = ref('');
+const editError = ref('');
+
+/** The id of the question whose ✕ has been pressed and not yet answered. */
+const confirmingId = ref(null);
+/**
+ * The Delete button of that choice, so the keyboard lands on it rather than
+ * back at the top of the panel — the same ref dance EntityHeader's rows do.
+ */
+let confirmButton = null;
+
 /**
  * Questions created from this panel since the current walk began.
  *
@@ -412,13 +509,18 @@ function syncInserts(id, row = null) {
 }
 
 /**
- * A picker open on a row the list no longer holds has nothing left to write to:
- * the question was deleted elsewhere, or left the filter that is down.
+ * A control open on a row the list no longer holds has nothing left to write
+ * to: the question was deleted elsewhere, or left the filter that is down. All
+ * three of the row's own controls are checked, not just the picker — an editor
+ * left open over a row that is gone would `PUT` a question that no longer
+ * exists, and an armed ✕ would delete one the reader is no longer looking at.
  */
-function closeRelinkIfGone() {
-  if (!relinkingId.value) return;
-  if (rows.value.some((r) => r._id === relinkingId.value)) return;
-  cancelRelink('the list no longer holding that row');
+function closeRowControlsIfGone() {
+  const gone = (id) => id && !rows.value.some((r) => r._id === id);
+  const because = 'the list no longer holding that row';
+  if (gone(relinkingId.value)) cancelRelink(because);
+  if (gone(editingId.value)) cancelEdit(because);
+  if (gone(confirmingId.value)) cancelDelete(because);
 }
 
 /**
@@ -459,7 +561,7 @@ async function load(source) {
       if (Array.isArray(page)) {
         rows.value = painted(page.map((q) => asRow(q)));
         loading.value = false;
-        closeRelinkIfGone();
+        closeRowControlsIfGone();
         log('normal', `load from ${source}: an unpaged bare array of ${page.length} question(s) — an API from before the page cap`);
         return;
       }
@@ -468,7 +570,7 @@ async function load(source) {
       // Replaced rather than mutated, so the list repaints on the new array.
       rows.value = painted(collected);
       loading.value = false;
-      closeRelinkIfGone();
+      closeRowControlsIfGone();
       after = page.nextAfter;
       log('normal', `load from ${source}: page ${pageNo} brought ${page.items.length} question(s), ${collected.length} on screen, next ${after ?? '(none)'}`);
       log('verbose', `load from ${source}: page ${pageNo} ids: ${page.items.map((q) => q._id).join(', ')}`);
@@ -565,6 +667,9 @@ async function addQuestion() {
 
 /** Opens the picker on a row, holding the entities it is linked to now. */
 function startRelink(row) {
+  if (pendingId.value) return;
+  if (editingId.value) cancelEdit('the entity picker opening');  // moving a question is not rewriting it
+  if (confirmingId.value) cancelDelete('the entity picker opening');  // nor deleting it
   relinkingId.value = row._id;
   relinkSelection.value = row.entities.map((e) => ({ _id: e._id, title: e.title }));
   relinkError.value = '';
@@ -576,6 +681,132 @@ function cancelRelink(source = 'the Cancel button on that row') {
   relinkingId.value = null;
   relinkSelection.value = [];
   relinkError.value = '';
+}
+
+/**
+ * Opens the row's text in an editor, holding what it says now. Exclusive with
+ * the other two controls on a row: a question being rewritten is not one being
+ * moved or deleted, and all three write the same document.
+ */
+function startEdit(row) {
+  if (pendingId.value) return;
+  if (relinkingId.value) cancelRelink('the editor opening on a row');
+  if (confirmingId.value) cancelDelete('the editor opening on a row');
+  editingId.value = row._id;
+  editText.value = row.question;
+  editError.value = '';
+  log('normal', `opened the editor on ${row._id} holding ${JSON.stringify(row.question)} (source: the pencil on that row)`);
+}
+
+function cancelEdit(source = 'the Cancel button on that row') {
+  log('normal', `closed the editor open on ${editingId.value} with nothing written (source: ${source})`);
+  editingId.value = null;
+  editText.value = '';
+  editError.value = '';
+}
+
+/**
+ * Rewrites a question's text (KOL-186) — the write this panel used to send
+ * readers elsewhere for. `renameOpenQuestion` sends `question` alone, so a
+ * status somebody else resolved while the editor was open cannot ride along
+ * with the text, and the row is replaced with **what came back**: this panel's
+ * rule for every write, because the server is the one that decides (it could
+ * normalize or refuse the text).
+ *
+ * The same text written again is not a request: `PUT` would answer 200 and a
+ * `question:updated` frame would go out to every other tab, saying a question
+ * changed when nothing did.
+ */
+async function commitEdit(row) {
+  const text = editText.value.trim();
+  if (!text || pendingId.value) return;
+  if (text === row.question) {
+    log('light', `wrote nothing for ${row._id}: the text is unchanged (source: the Save button on that row)`);
+    return cancelEdit('the text being unchanged');
+  }
+  pendingId.value = row._id;
+  editError.value = '';
+  try {
+    const saved = await renameOpenQuestion(row._id, text);
+    const savedRow = asRow(saved);
+    rows.value = rows.value.map((r) => (r._id === savedRow._id ? savedRow : r));
+    syncInserts(savedRow._id, savedRow);
+    editingId.value = null;
+    editText.value = '';
+    log('light', `updated ${row._id}: question ${JSON.stringify(row.question)} → ${JSON.stringify(savedRow.question)} (source: the pencil on that row)`);
+    log('verbose', `server returned ${JSON.stringify(saved)}`);
+    // The entity on screen behind this overlay may be one of this question's
+    // own, and it is still rendering the text this write replaced.
+    emit('written', { question: saved, entry_ids: savedRow.entities.map((e) => e._id) });
+  } catch (err) {
+    // The editor stays open holding the typed text (KOL-156); the row keeps the
+    // text the server still has. Nothing landed, so the layout is told nothing.
+    editError.value = err.status === 401 ? WRITE_SESSION_EXPIRED : err.message;
+    log('light', `rewriting ${row._id} to ${JSON.stringify(text)} failed: ${err.status ?? 'no status'} ${err.message} (source: the pencil on that row)`);
+  } finally {
+    pendingId.value = null;
+  }
+}
+
+/** Opens the row's Delete / Keep choice and puts the keyboard on Delete. */
+async function askDelete(row) {
+  if (pendingId.value) return;
+  confirmingId.value = row._id;
+  writeError.value = '';
+  log('normal', `asked whether to delete ${row._id} (source: the ✕ on that row)`);
+  await nextTick();
+  confirmButton?.focus();
+}
+
+function cancelDelete(source = 'the Keep button on that row') {
+  log('normal', `kept ${confirmingId.value} (source: ${source})`);
+  confirmingId.value = null;
+  confirmButton = null;
+}
+
+/**
+ * Deletes a question from the list that asked it (KOL-186). Until this, a
+ * question asked by mistake from here could be resolved and never removed from
+ * the screen that asked it — and `DELETE` was reachable only from an entity's
+ * header, which a question attached to nothing has none of.
+ *
+ * The answer is a 204, so there is nothing to render: the row leaves the list
+ * and leaves `localInserts` with it (a page of the walk fetched before the
+ * delete would otherwise paint it back). The layout is told in the shape of the
+ * `question:deleted` frame every *other* tab is getting — the id, the row as it
+ * was, and the entities it was linked to, which is what decides whether the
+ * detail panel under this overlay just lost a question.
+ */
+async function removeQuestion(row) {
+  if (pendingId.value) return;
+  // The guard lives here and not only in the template: nothing may delete a
+  // question the reader was not asked about, so an unconfirmed call asks.
+  if (confirmingId.value !== row._id) return askDelete(row);
+  const links = row.entities.map((e) => e._id);
+  pendingId.value = row._id;
+  writeError.value = '';
+  try {
+    await deleteOpenQuestion(row._id);
+    rows.value = rows.value.filter((r) => r._id !== row._id);
+    syncInserts(row._id);
+    confirmingId.value = null;
+    confirmButton = null;
+    if (editingId.value === row._id) cancelEdit('the row being deleted');
+    if (relinkingId.value === row._id) cancelRelink('the row being deleted');
+    log('light', `deleted ${row._id}: the whole question ${JSON.stringify(row.question)} on [${links.join(', ') || 'no entity'}] (source: the confirmed Delete on that row)`);
+    emit('written', {
+      questionId: row._id,
+      question: { _id: row._id, question: row.question, status: row.status },
+      entry_ids: links,
+    });
+  } catch (err) {
+    // The choice stays open on the row the error names, so the retry is one
+    // click away and no other row has quietly become armed.
+    writeError.value = err.status === 401 ? WRITE_SESSION_EXPIRED : err.message;
+    log('light', `deleting ${row._id} failed: ${err.status ?? 'no status'} ${err.message} (source: the confirmed Delete on that row)`);
+  } finally {
+    pendingId.value = null;
+  }
 }
 
 /**
@@ -648,7 +879,7 @@ async function toggleStatus(row) {
     } else {
       rows.value = rows.value.filter((r) => r._id !== savedRow._id);
       syncInserts(savedRow._id);
-      closeRelinkIfGone();
+      closeRowControlsIfGone();
       log('light', `updated ${row._id}: status ${row.status} → ${savedRow.status}, and dropped from the list (source: the status badge on that row; the "${status.value}" filter no longer matches it)`);
     }
     log('verbose', `server returned ${JSON.stringify(saved)}`);
@@ -692,7 +923,7 @@ function applyFrame(frame, payload = {}) {
     if (!held) return log('normal', `${frame} for ${id}: not listed here, nothing to drop (source: the /events stream)`);
     rows.value = rows.value.filter((r) => r._id !== id);
     syncInserts(id);
-    closeRelinkIfGone();
+    closeRowControlsIfGone();
     return log('light', `dropped ${id} from the list (source: a ${frame} frame)`);
   }
 
@@ -707,7 +938,7 @@ function applyFrame(frame, payload = {}) {
     if (!held) return log('normal', `${frame} for ${id}: status "${row.status}" is outside the "${status.value}" filter (source: the /events stream)`);
     rows.value = rows.value.filter((r) => r._id !== id);
     syncInserts(id);
-    closeRelinkIfGone();
+    closeRowControlsIfGone();
     return log('light', `dropped ${id} from the list: its status is now "${row.status}", outside the "${status.value}" filter (source: a ${frame} frame)`);
   }
 
@@ -849,7 +1080,7 @@ defineExpose({ applyFrame, reload });
 }
 .oq-question-btn:hover { color: #fff; }
 
-.oq-attached { display: flex; flex-wrap: wrap; gap: 5px; }
+.oq-attached { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 
 .oq-entity {
   padding: 1px 7px;
@@ -889,6 +1120,8 @@ defineExpose({ applyFrame, reload });
 .oq-btn:disabled { opacity: 0.4; cursor: default; }
 .oq-btn-primary { color: #0a0a0a; background: #9aa7b4; border-color: #9aa7b4; }
 .oq-btn-primary:hover:not(:disabled) { background: #b0bcc8; }
+.oq-btn-danger { color: #e07070; border-color: #5a2a2a; }
+.oq-btn-danger:hover:not(:disabled) { background: #2a1a1a; }
 
 /* The add form, under the toolbar and over the list (KOL-173). */
 .oq-add {
@@ -909,7 +1142,12 @@ defineExpose({ applyFrame, reload });
 .oq-relink-form { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; }
 .oq-relink-picker { flex: 1 1 220px; }
 
-.oq-relink {
+/* The editor that replaces the question text on a row (KOL-186). */
+.oq-edit-form { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.oq-edit-text { flex: 1 1 260px; min-width: 0; font-size: 13px; }
+
+.oq-relink,
+.oq-action {
   padding: 1px 7px;
   font-size: 11px;
   font-family: inherit;
@@ -919,6 +1157,14 @@ defineExpose({ applyFrame, reload });
   border-radius: 4px;
   cursor: pointer;
 }
-.oq-relink:hover:not(:disabled) { color: #cfe0ec; border-color: #2e4150; }
-.oq-relink:disabled { opacity: 0.5; cursor: default; }
+.oq-relink:hover:not(:disabled),
+.oq-action:hover:not(:disabled) { color: #cfe0ec; border-color: #2e4150; }
+.oq-relink:disabled,
+.oq-action:disabled { opacity: 0.5; cursor: default; }
+
+/* The pencil's svg sits on the text baseline without this. */
+.oq-action { display: inline-flex; align-items: center; line-height: 1.4; }
+.oq-action-danger:hover:not(:disabled) { color: #e07070; border-color: #5a2a2a; }
+
+.oq-confirm { font-size: 11px; color: #e07070; align-self: center; }
 </style>
