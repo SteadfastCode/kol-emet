@@ -65,7 +65,7 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [ ] **(KOL-185) `GET /conversations` answers with every chat the user has ever saved: no cap, no cursor**
+- [x] **(KOL-185) `GET /conversations` answers with every chat the user has ever saved: no cap, no cursor**
   `server/src/routes/conversations.js:111-130` is `find(filter).sort({ updatedAt: -1 }).select(…).lean()` with no
   `.limit()` of any kind, and `client/src/api/conversations.js:15` asks for it whole (`ChatPanel.vue:232`). It is the
   last list route in the product with neither a cap nor a cursor: `/entities` pages (KOL-067), `/open-questions`
