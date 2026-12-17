@@ -25,9 +25,11 @@ Unordered backlog of ideas and nice-to-haves. Not committed to, just captured.
   server, resolve/reopen in place, live on the `question:*` frames. Asking a question from it, and
   moving one already asked to other entities, shipped 2026-12-09 (KOL-173): one entity picker
   (`EntityPickerInput.vue`, over the entity list the layout already holds) behind an add form in
-  the panel and a relink beside the pencil in `EntityHeader.vue`. **Editing a question's text in
-  the panel is still open** — it is editable where it is read in context — as are deleting one from
-  the panel and any sort other than newest-first
+  the panel and a relink beside the pencil in `EntityHeader.vue`. Rewriting a question's text and
+  deleting one, from the panel's own rows, shipped 2026-12-17 (KOL-186): a question is editable and
+  deletable where it is read in context, and this list is where a whole workspace's questions are
+  read — the only place one attached to nothing is reachable at all. **Any sort other than
+  newest-first is still open**, as is any filter beyond the status pills
 - Soft delete (archive instead of hard delete)
 - ✅ Entry revision history — the `ChangeLog` API shipped with Phase 3; the per-entity history list
   with snapshot rollback in the detail panel shipped 2026-10-07 (KOL-059), as did restoring a
