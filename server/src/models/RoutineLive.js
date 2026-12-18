@@ -75,6 +75,10 @@ const routineLiveSchema = new mongoose.Schema(
     // repo -> when the box last read that repo's queue and found the knowledge base current. A
     // sync is skipped when nothing changed, so RoutineRepo.syncedAt alone cannot say how fresh it is.
     checked: { type: Map, of: Date, default: {} },
+    // The routine's health beside the fires (2026-12-18, for the Steadfast Code admin's Routine
+    // page): usage as the last fire read it and whether it could, the gate's verdict and reasons,
+    // and the checks. Shape checked on the way in (bridge_sync_live); null from an older box.
+    status: { type: mongoose.Schema.Types.Mixed, default: null },
   },
   { timestamps: true }
 );

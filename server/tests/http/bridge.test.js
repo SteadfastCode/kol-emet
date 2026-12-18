@@ -68,6 +68,9 @@ const MCP_TOKEN = 'test-mcp-bearer-token';
 const BRIDGE_TOKEN = 'test-bridge-token-distinct';
 process.env.MCP_BEARER_TOKEN = MCP_TOKEN;
 process.env.BRIDGE_TOKEN = BRIDGE_TOKEN;
+// The admin Routine view's own token (routes/routineView.js), distinct from both.
+const VIEW_TOKEN = 'test-routine-view-token';
+process.env.ROUTINE_VIEW_TOKEN = VIEW_TOKEN;
 delete process.env.BEARER_TOKEN;
 process.env.SEED_LOG_LEVEL ??= 'off';
 process.env.MCP_LOG_LEVEL ??= 'off';
@@ -819,5 +822,119 @@ describe('tenancy', () => {
     } finally {
       await actAs(alice);
     }
+  });
+});
+
+describe('the admin Routine view (routes/routineView.js)', () => {
+  const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
+  const view = () => request(app).get('/bridge/routine').set('Authorization', `Bearer ${VIEW_TOKEN}`);
+  const queue = (body) => request(app).post('/bridge/routine/queue').set('Authorization', `Bearer ${VIEW_TOKEN}`).send(body);
+  const status = {
+    usage: { fiveHourPct: 12, weeklyAllPct: 61, weeklyCapPct: 80, fiveHourCapPct: 70, reservePct: 5, sampledAt: ago(30), unreadable: false, unreadableSince: null, unreadableReason: null },
+    gate: { ok: false, reasons: ['Daniel active 2 min ago on box (< 30)'], at: ago(20), inFlight: 0, concurrencyCap: 2 },
+    checks: [{ id: 'disk-free', ok: true, summary: 'ok', at: ago(60) }],
+  };
+
+  before(async () => {
+    await actAs(alice);
+    parsed('bridge_sync_routine', await callTool('bridge_sync_routine', {
+      repo: 'steadfast-ai', github: 'SteadfastCode/steadfast-ai', host: 'steadfast-ai', synced_at: ago(2), facts_hash: 'v1',
+      counts: { pending: 1, proposed: 1, done: 2, unreviewed: 1 },
+      items: [
+        { itemId: 'SAI-300', title: 'Shipped and read', state: 'done', mergeSha: 'aaa', acked: true },
+        { itemId: 'SAI-301', title: 'Shipped, unread', state: 'done', mergeSha: 'bbb', acked: false, bucket: 'unreviewed' },
+        { itemId: 'SAI-302', title: 'A proposal', state: 'pending', proposed: true, bucket: 'proposed', body: 'What it would do.', auto: { status: 'held', reason: 'inside the veto window' } },
+        { itemId: 'SAI-303', title: 'Next', state: 'pending', bucket: 'eligible', position: 1 },
+      ],
+    }));
+    parsed('bridge_sync_live', await callTool('bridge_sync_live', { host: 'steadfast-ai', synced_at: ago(0.5), running: [], fires: [{ runId: 'v1', at: ago(20), decision: 'gate-closed', reasons: ['Daniel active'] }], status }));
+  });
+
+  test('fails closed with no token set, and only its own token opens it', async () => {
+    const saved = process.env.ROUTINE_VIEW_TOKEN;
+    delete process.env.ROUTINE_VIEW_TOKEN;
+    try {
+      assert.equal((await view()).status, 503);
+    } finally {
+      process.env.ROUTINE_VIEW_TOKEN = saved;
+    }
+    assert.equal((await request(app).get('/bridge/routine')).status, 401);
+    assert.equal((await request(app).get('/bridge/routine').set('Authorization', `Bearer ${BRIDGE_TOKEN}`)).status, 401, 'the bridge token is not this door');
+    assert.equal((await request(app).get('/bridge/routine').set('Authorization', `Bearer ${MCP_TOKEN}`)).status, 401);
+    assert.equal((await view()).status, 200);
+  });
+
+  test('one read carries usage, the gate, the checks, the fires and each repo\'s open items', async () => {
+    const r = await view();
+    assert.equal(r.status, 200);
+    assert.equal(r.body.live.status.usage.weeklyAllPct, 61);
+    assert.equal(r.body.live.status.gate.ok, false);
+    assert.equal(r.body.live.status.checks[0].id, 'disk-free');
+    assert.equal(r.body.live.stale, false);
+    assert.equal(r.body.live.fires[0].run_id, 'v1');
+    const repo = r.body.repos.find((x) => x.repo === 'steadfast-ai');
+    assert.deepEqual(repo.items.map((i) => i.item), ['SAI-301', 'SAI-302', 'SAI-303'], 'done and acked is history');
+    const prop = repo.items.find((i) => i.item === 'SAI-302');
+    assert.equal(prop.body, 'What it would do.');
+    assert.deepEqual(prop.auto, { status: 'held', reason: 'inside the veto window' });
+  });
+
+  test('a box that sends no status keeps the last one rather than blanking it', async () => {
+    parsed('bridge_sync_live', await callTool('bridge_sync_live', { host: 'steadfast-ai', synced_at: ago(0.2), running: [] }));
+    assert.equal((await view()).body.live.status.usage.weeklyAllPct, 61);
+  });
+
+  test('unreadable usage comes through as the box said it', async () => {
+    const unreadable = { ...status, usage: { ...status.usage, unreadable: true, unreadableSince: ago(90), unreadableReason: 'no "Current week" line' } };
+    parsed('bridge_sync_live', await callTool('bridge_sync_live', { host: 'steadfast-ai', synced_at: ago(0.1), running: [], status: unreadable }));
+    const u = (await view()).body.live.status.usage;
+    assert.equal(u.unreadable, true);
+    assert.equal(u.unreadableReason, 'no "Current week" line');
+    assert.equal((await callTool('bridge_sync_live', { host: 'steadfast-ai', synced_at: ago(0), running: [], status: { usage: {} } })).isError, true, 'a malformed status is refused');
+  });
+
+  test('kb_item hands back a proposal\'s text', async () => {
+    const it = parsed('bridge_kb_item', await callTool('bridge_kb_item', { repo: 'steadfast-ai', item: 'SAI-302' }));
+    assert.equal(it.body, 'What it would do.');
+  });
+
+  test('a queue edit becomes the same typed command a chat would send, labelled as the admin\'s', async () => {
+    const r = await queue({ action: 'promote', repo: 'steadfast-ai', id: 'SAI-302', wait_seconds: 0 });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.done, false);
+    const m = await BridgeMessage.findById(r.body.id).lean();
+    assert.deepEqual({ to: m.to, kind: m.kind, name: m.command.name, args: m.command.args, session: m.session }, { to: 'box', kind: 'command', name: 'queue.promote', args: { repo: 'steadfast-ai', id: 'SAI-302', confirm: 'SAI-302' }, session: 'admin-routine' });
+    const p = await queue({ action: 'prioritize', repo: 'steadfast-ai', id: 'SAI-303', off: true, wait_seconds: 0 });
+    assert.deepEqual((await BridgeMessage.findById(p.body.id).lean()).command.args, { repo: 'steadfast-ai', id: 'SAI-303', confirm: 'SAI-303', off: true });
+    const a = await queue({ action: 'ack', items: ['SAI-301'], wait_seconds: 0 });
+    assert.deepEqual((await BridgeMessage.findById(a.body.id).lean()).command, { name: 'queue.ack', args: { items: ['SAI-301'] } });
+  });
+
+  test('anything but the four typed edits is refused before it is sent', async () => {
+    const before = await BridgeMessage.countDocuments({ to: 'box' });
+    for (const body of [
+      { action: 'add', repo: 'steadfast-ai', title: 'x', body: 'y' },
+      { action: 'session.start', repo: 'steadfast-ai' },
+      { action: 'promote', repo: 'steadfast-ai', id: 'sai-1' },
+      { action: 'demote', repo: 'nowhere', id: 'SAI-302' },
+      { action: 'ack' },
+      { action: 'ack', items: ['rm -rf'] },
+    ]) {
+      const r = await queue({ ...body, wait_seconds: 0 });
+      assert.equal(r.status, 400, `should refuse ${JSON.stringify(body)}`);
+    }
+    assert.equal(await BridgeMessage.countDocuments({ to: 'box' }), before);
+  });
+
+  test('the reply route reads the box\'s answer to its own edits and nothing else', async () => {
+    const sent = (await queue({ action: 'demote', repo: 'steadfast-ai', id: 'SAI-303', wait_seconds: 0 })).body;
+    parsed('bridge_send', await callTool('bridge_send', { to: 'chat', text: 'Ran `orchestrator queue demote` (exit 0).', reply_to: sent.id }));
+    const got = await request(app).get(`/bridge/routine/reply/${sent.id}?wait=0`).set('Authorization', `Bearer ${VIEW_TOKEN}`);
+    assert.equal(got.status, 200);
+    assert.equal(got.body.done, true);
+    assert.match(got.body.reply.text, /demote/);
+    const chat = parsed('bridge_send', await callTool('bridge_send', { to: 'box', text: 'a question from a chat', session: 'plumb' }));
+    assert.equal((await request(app).get(`/bridge/routine/reply/${chat.id}?wait=0`).set('Authorization', `Bearer ${VIEW_TOKEN}`)).status, 404, 'a chat\'s conversation is not readable with this token');
+    assert.equal((await request(app).get('/bridge/routine/reply/nope').set('Authorization', `Bearer ${VIEW_TOKEN}`)).status, 400);
   });
 });

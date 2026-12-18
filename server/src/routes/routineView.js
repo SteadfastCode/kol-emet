@@ -1,0 +1,194 @@
+/**
+ * The routine as the Steadfast Code admin's Routine page sees it (2026-12-18): one read that
+ * returns everything the box has pushed, and the four queue edits Daniel makes most from there
+ * (promote, demote, priority, ack). The page lives on the public site behind Cloudflare Access;
+ * its server function calls these with ROUTINE_VIEW_TOKEN, and the browser never sees the token.
+ *
+ * Why its own token and not BRIDGE_TOKEN: the box executes what arrives on the bridge, so
+ * BRIDGE_TOKEN is a remote-execution credential and belongs in as few places as possible. This
+ * token can read the routine's state and send exactly the four typed queue commands below, each
+ * checked here and again on the box. It cannot send free text, start a session, run a fire, or
+ * read any message it did not send. A leak of it is a nuisance (someone could promote or ack an
+ * item), not a way onto the box.
+ *
+ * Fails closed: with no ROUTINE_VIEW_TOKEN every request answers 503.
+ *
+ * Routes, all under /bridge/routine:
+ *   GET  /                 live view, usage, gate, checks, and each repo with its open items
+ *   POST /queue            { action: promote | demote | prioritize | ack, repo, id?, items?, off? }
+ *   GET  /reply/:id?wait=N the box's answer to a queue edit sent from here
+ */
+
+import express, { Router } from 'express';
+import { timingSafeEqual } from 'crypto';
+import mongoose from 'mongoose';
+import BridgeMessage from '../models/BridgeMessage.js';
+import RoutineRepo from '../models/RoutineRepo.js';
+import RoutineItem from '../models/RoutineItem.js';
+import { mcpWorkspaceId } from '../lib/mcpWorkspace.js';
+import { runningView, fireView, freshness } from '../lib/routineStatus.js';
+import { loadLive, replyView, checkRepo, MAX_WAIT_S } from '../lib/routineBridge.js';
+
+const router = Router();
+
+const VIEW_PATH = '/bridge/routine';
+
+// The session label every edit from the admin page carries. The reply route only reads replies to
+// messages with this label, so the token cannot read a chat's or a session's conversation.
+export const ADMIN_SESSION = 'admin-routine';
+
+const ITEM_ID_RE = /^[A-Z]{2,4}-\d+$/;
+const ACTIONS = new Set(['promote', 'demote', 'prioritize', 'ack']);
+const ACK_ITEMS_MAX = 100;
+const FIRES_SHOWN = 20;
+// A Pages function has about 30 s of wall time; the page polls /reply for anything slower.
+const QUEUE_WAIT_DEFAULT_S = 8;
+
+function tokenMatches(given, expected) {
+  const a = Buffer.from(String(given ?? ''));
+  const b = Buffer.from(String(expected));
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+// Read per request rather than at module load, so a test (or a restart with the variable set)
+// sees the current value.
+router.use(VIEW_PATH, (req, res, next) => {
+  const token = process.env.ROUTINE_VIEW_TOKEN;
+  if (!token) return res.status(503).json({ error: 'NOT_CONFIGURED', detail: 'ROUTINE_VIEW_TOKEN is not set on this server' });
+  const auth = req.headers.authorization ?? '';
+  const given = auth.startsWith('Bearer ') ? auth.slice('Bearer '.length) : null;
+  if (!given || !tokenMatches(given, token)) return res.status(401).json({ error: 'UNAUTHORIZED' });
+  return next();
+});
+
+const iso = (d) => (d ? new Date(d).toISOString() : null);
+
+/** One item, with what the page needs to show and act on it. */
+function itemCard(d) {
+  return {
+    item: d.itemId,
+    title: d.title,
+    state: d.state,
+    bucket: d.bucket ?? (d.needsHuman ? 'needs-human' : d.proposed ? 'proposed' : null),
+    why: d.why ?? null,
+    position: d.position ?? null,
+    priority: Boolean(d.priority),
+    needs_human: Boolean(d.needsHuman),
+    proposed: Boolean(d.proposed),
+    attempts: d.attempts ?? 0,
+    filed_at: iso(d.filedAt),
+    completed_at: iso(d.completedAt),
+    merge_sha: d.mergeSha ?? null,
+    blocked_at: iso(d.blockedAt),
+    blocked_detail: d.blockedDetail ?? null,
+    acked: Boolean(d.acked),
+    body: d.body ?? null,
+    auto: d.auto?.status ? { status: d.auto.status, reason: d.auto.reason ?? null } : null,
+  };
+}
+
+router.get(VIEW_PATH, async (req, res, next) => {
+  try {
+    const workspaceId = await mcpWorkspaceId();
+    const now = new Date();
+    const [live, repoDocs, itemDocs] = await Promise.all([
+      loadLive(workspaceId),
+      RoutineRepo.find({ workspaceId }).sort({ repo: 1 }).lean(),
+      // Open items and merged-but-unacked ones: what the page shows. Done-and-acked is history.
+      RoutineItem.find({ workspaceId, missingSince: null, $or: [{ state: { $ne: 'done' } }, { acked: false }] }).sort({ itemId: 1 }).lean(),
+    ]);
+    const itemsByRepo = new Map();
+    for (const d of itemDocs) {
+      if (!itemsByRepo.has(d.repo)) itemsByRepo.set(d.repo, []);
+      itemsByRepo.get(d.repo).push(itemCard(d));
+    }
+    res.json({
+      generated_at: now.toISOString(),
+      live: {
+        ...freshness(live, now),
+        hosts: live?.hosts ?? [],
+        running: (live?.running ?? []).map((r) => runningView(r, now)),
+        waiting: (live?.waiting ?? []).map((w) => ({ id: w.id, since: iso(w.since), reason: w.reason ?? null })),
+        next_fire_at: iso(live?.nextFireAt),
+        fire_every_min: live?.fireEveryMin ?? null,
+        fires: [...(live?.fires ?? [])].reverse().slice(0, FIRES_SHOWN).map(fireView),
+        pending_edits: (live?.pendingEdits ?? []).map((e) => ({ repo: e.repo, action: e.action, id: e.id ?? null, title: e.title ?? null, at: iso(e.at) })),
+        status: live?.status ?? null,
+      },
+      repos: repoDocs.map((r) => ({
+        repo: r.repo,
+        github: r.github ?? null,
+        synced_at: iso(r.syncedAt),
+        checked_at: iso(live?.checked?.[r.repo]),
+        counts: r.counts ?? {},
+        backpressure: r.backpressure?.level ? r.backpressure : null,
+        last_completed: r.lastCompleted?.itemId ? { ...r.lastCompleted, at: iso(r.lastCompleted.at) } : null,
+        last_blocked: r.lastBlocked?.itemId ? { ...r.lastBlocked, at: iso(r.lastBlocked.at) } : null,
+        items: itemsByRepo.get(r.repo) ?? [],
+      })),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** The command a page action becomes, or a reason it cannot be one. Same shapes the bridge's typed tools send. */
+export function queueCommand(body) {
+  const action = String(body?.action ?? '');
+  if (!ACTIONS.has(action)) return { error: `action must be one of ${[...ACTIONS].join(', ')}` };
+  const repo = body.repo == null ? null : String(body.repo);
+  if (repo != null && !/^[A-Za-z0-9._-]{1,100}$/.test(repo)) return { error: 'repo is not a repo name' };
+  if (action === 'ack') {
+    const items = Array.isArray(body.items) ? body.items.map(String) : [];
+    if (!repo && !items.length) return { error: 'ack needs a repo (its whole unreviewed backlog) or items' };
+    if (items.length > ACK_ITEMS_MAX) return { error: `at most ${ACK_ITEMS_MAX} items at once` };
+    const bad = items.filter((id) => !ITEM_ID_RE.test(id));
+    if (bad.length) return { error: `item ids look like PLB-219 (got ${bad.slice(0, 3).join(', ')})` };
+    const args = { ...(repo ? { repo } : {}), ...(items.length ? { items } : {}) };
+    return { repo, name: 'queue.ack', args, text: `queue.ack ${repo ?? ''} ${items.join(' ')}`.trim() };
+  }
+  if (!repo) return { error: `${action} needs a repo` };
+  const id = String(body.id ?? '');
+  if (!ITEM_ID_RE.test(id)) return { error: `${action} needs an item id like PLB-221` };
+  // The bridge tools ask a chat to say the id twice; the page's own confirm step is that second
+  // saying, so the id goes as its own confirmation.
+  const args = { repo, id, confirm: id };
+  if (action === 'prioritize' && body.off === true) args.off = true;
+  return { repo, name: `queue.${action}`, args, text: `queue.${action} ${repo} ${id}${args.off ? ' off' : ''}` };
+}
+
+const waitOf = (v, fallback) => {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(Math.max(Math.round(n), 0), MAX_WAIT_S);
+};
+
+router.post(`${VIEW_PATH}/queue`, express.json({ limit: '16kb' }), async (req, res, next) => {
+  try {
+    const cmd = queueCommand(req.body);
+    if (cmd.error) return res.status(400).json({ error: 'BAD_REQUEST', detail: cmd.error });
+    const workspaceId = await mcpWorkspaceId();
+    if (cmd.repo) {
+      const bad = await checkRepo(workspaceId, cmd.repo);
+      if (bad) return res.status(400).json({ error: 'BAD_REQUEST', detail: bad });
+    }
+    const m = await BridgeMessage.create({ workspaceId, to: 'box', session: ADMIN_SESSION, kind: 'command', text: cmd.text, command: { name: cmd.name, args: cmd.args } });
+    return res.json(await replyView(workspaceId, m, waitOf(req.body?.wait_seconds, QUEUE_WAIT_DEFAULT_S)));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get(`${VIEW_PATH}/reply/:id`, async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ error: 'BAD_REQUEST', detail: 'not a message id' });
+    const workspaceId = await mcpWorkspaceId();
+    const m = await BridgeMessage.findOne({ _id: req.params.id, workspaceId, session: ADMIN_SESSION, kind: 'command' }).lean();
+    if (!m) return res.status(404).json({ error: 'NOT_FOUND' });
+    return res.json(await replyView(workspaceId, m, waitOf(req.query.wait, QUEUE_WAIT_DEFAULT_S)));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+export default router;

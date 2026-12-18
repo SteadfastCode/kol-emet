@@ -5,8 +5,9 @@ import { ownerGuard } from '../lib/ownerGuard.js';
 /**
  * One FEATURES.md item of one repository, with what the routine's ledger and review files say
  * about it — synced whole from the box (see RoutineRepo). The chat answers "what needs review,
- * what is blocked, what did SAI-038 do" from these. Titles and ids only: the item body, the diff
- * and the review text stay on the box, where the bridge responder reads them on demand.
+ * what is blocked, what did SAI-038 do" from these. Titles and ids, plus a proposal's body: other
+ * items' bodies, the diff and the review text stay on the box, where the bridge responder reads them
+ * on demand.
  */
 export const ROUTINE_ITEM_STATES = ['pending', 'claimed', 'blocked', 'done'];
 
@@ -52,6 +53,13 @@ const routineItemSchema = new mongoose.Schema(
       confirmed: { type: Number, default: null },
       falsePositive: { type: Number, default: null },
       duplicate: { type: Number, default: null },
+    },
+    // A proposal's text and what the auto-promoter last made of it (2026-12-18), so a proposal can
+    // be read before it is promoted from the admin's Routine page. Null on every other item.
+    body: { type: String, default: null },
+    auto: {
+      status: { type: String, default: null },
+      reason: { type: String, default: null },
     },
     // Set when a sync no longer lists the item: it left FEATURES.md entirely.
     missingSince: { type: Date, default: null },

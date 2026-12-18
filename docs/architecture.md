@@ -200,6 +200,16 @@ The server sends MCP `instructions` on connect (`BRIDGE_INSTRUCTIONS` in `routes
 cached tools first, write through the typed queue tools, check what you filed with
 `bridge_item_status`.
 
+**The admin's Routine view** (2026-12-18, `routes/routineView.js`): the Steadfast Code site's
+`/admin/routine` page reads the same cache over REST, `GET /bridge/routine` (the live view, usage,
+the gate, the checks, and each repo's open items with proposal bodies), and sends the four queue
+edits Daniel makes most, `POST /bridge/routine/queue` (promote, demote, prioritize, ack), reading
+the box's answer at `GET /bridge/routine/reply/:id`. It has its own token, `ROUTINE_VIEW_TOKEN`,
+because the site is public and `BRIDGE_TOKEN` is a remote-execution credential: this one can send
+only those four typed commands and read only replies to its own messages (session label
+`admin-routine`). The box pushes its live view every 20 s while a fire runs and at least every 2
+minutes otherwise, so the page is about half a minute behind the box at most.
+
 ## Auth
 Session cookies (bcrypt, 12 rounds) for browsers plus WebAuthn passkeys; bearer token for MCP.
 Registration is open. Details in [api.md](api.md#authentication).

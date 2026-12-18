@@ -50,6 +50,7 @@ import RoutineRepo from '../models/RoutineRepo.js';
 import RoutineItem, { ROUTINE_ITEM_STATES } from '../models/RoutineItem.js';
 import RoutineLive from '../models/RoutineLive.js';
 import { itemStatus, runningView, fireView, freshness, lastFireFor } from '../lib/routineStatus.js';
+import { loadLive, replyView, checkRepo, POLL_MS, MAX_WAIT_S, PROGRESS_MARK } from '../lib/routineBridge.js';
 import { mcpWorkspaceId } from '../lib/mcpWorkspace.js';
 import { setMcpUser } from '../lib/mcpUserStore.js';
 // The approval form binds the MCP identity, so it is behind a live-session
@@ -226,8 +227,6 @@ router.use(MCP_PATH, (req, res, next) => {
 // ─── Tools ───────────────────────────────────────────────────────────────────
 
 const SIDE = z.enum(['box', 'chat']);
-const POLL_MS = 1000;
-const MAX_WAIT_S = 25;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const json = (obj) => ({ content: [{ type: 'text', text: JSON.stringify(obj, null, 2) }] });
 const failure = (msg) => ({ isError: true, content: [{ type: 'text', text: msg }] });
@@ -277,7 +276,6 @@ const ITEM_ID_RE = /^[A-Z]{2,4}-\d+$/;
 const QUEUE_TITLE_MAX = 120;
 const QUEUE_BODY_MAX = 2000;
 const ACK_ITEMS_MAX = 100;
-const PROGRESS_MARK = '⏳';
 
 /**
  * `req` is the request this server was built for (the transport is stateless,
@@ -443,6 +441,9 @@ export function createBridgeServer(req = null) {
       localFindings: z.number().int().nullable().optional(), localModel: z.string().nullable().optional(), reviewedAt: z.string().nullable().optional(),
       gradedAt: z.string().nullable().optional(), confirmed: z.number().int().nullable().optional(), falsePositive: z.number().int().nullable().optional(), duplicate: z.number().int().nullable().optional(),
     }).optional(),
+     // Since 2026-12-18, on proposals only: the text, and the auto-promoter's last word on it.
+    body: z.string().max(4000).nullable().optional(),
+    auto: z.object({ status: z.enum(['due', 'held']), reason: z.string().max(1000).nullable().optional() }).nullable().optional(),
   });
   const date = (v) => (v ? new Date(v) : null);
   const itemView = (d) => ({
@@ -507,6 +508,8 @@ export function createBridgeServer(req = null) {
             localFindings: it.review?.localFindings ?? null, localModel: it.review?.localModel ?? null, reviewedAt: date(it.review?.reviewedAt),
             gradedAt: date(it.review?.gradedAt), confirmed: it.review?.confirmed ?? null, falsePositive: it.review?.falsePositive ?? null, duplicate: it.review?.duplicate ?? null,
           },
+          body: it.body ?? null,
+          auto: { status: it.auto?.status ?? null, reason: it.auto?.reason ?? null },
           missingSince: null, syncedAt,
         };
         const d = existing.get(it.itemId);
@@ -570,13 +573,14 @@ export function createBridgeServer(req = null) {
 
   server.tool(
     'bridge_kb_item',
-    'ANSWER FROM HERE FIRST. One routine item: its state, merge sha, blocked detail, and review/grade counts. For the item body, the diff or the review text itself, ask the box with bridge_send.',
+    'ANSWER FROM HERE FIRST. One routine item: its state, merge sha, blocked detail, and review/grade counts; for a proposal, its body too. For any other item\'s body, the diff or the review text itself, ask the box with bridge_send.',
     { repo: z.string(), item: z.string().describe('e.g. "SAI-038"') },
     async ({ repo, item }) => {
       const workspaceId = await mcpWorkspaceId();
       const d = await RoutineItem.findOne({ workspaceId, repo, itemId: item }).lean();
       if (!d) return fail('bridge_kb_item', `no item ${item} in ${repo} (as of the last sync)`);
-      return json(itemView(d));
+      // A proposal's text rides here and not in kb_items, so a list stays short.
+      return json({ ...itemView(d), ...(d.body ? { body: d.body } : {}), ...(d.auto?.status ? { auto: d.auto } : {}) });
     }
   );
 
@@ -595,6 +599,19 @@ export function createBridgeServer(req = null) {
     lastTool: z.object({ name: z.string().max(100), target: z.string().max(300).optional(), at: z.string().nullable().optional() }).nullable().optional(),
     lastText: z.string().max(600).nullable().optional(),
   });
+  const pct = z.number().nullable().optional();
+  const StatusInput = z.object({
+    usage: z.object({
+      fiveHourPct: pct, weeklyAllPct: pct, weeklyCapPct: pct, fiveHourCapPct: pct, reservePct: pct,
+      sampledAt: z.string().nullable().optional(),
+      unreadable: z.boolean(), unreadableSince: z.string().nullable().optional(), unreadableReason: z.string().max(500).nullable().optional(),
+    }),
+    gate: z.object({
+      ok: z.boolean().nullable().optional(), reasons: z.array(z.string().max(500)).max(20).optional(), at: z.string().nullable().optional(),
+      inFlight: z.number().nullable().optional(), concurrencyCap: z.number().nullable().optional(),
+    }),
+    checks: z.array(z.object({ id: z.string().max(100), ok: z.boolean(), summary: z.string().max(300).nullable().optional(), at: z.string().nullable().optional() })).max(50),
+  });
   const FireInput = z.object({
     runId: z.string().max(64), at: z.string().nullable().optional(), decision: z.string().max(64).nullable().optional(),
     picked: z.string().max(100).nullable().optional(), reasons: z.array(z.string().max(500)).max(20).optional(),
@@ -605,28 +622,6 @@ export function createBridgeServer(req = null) {
     })).max(20).optional(),
   });
 
-  /** Every host's live view folded into one: the box is one host today, and a second must not hide the first. */
-  async function loadLive(workspaceId) {
-    const docs = await RoutineLive.find({ workspaceId }).lean();
-    if (!docs.length) return null;
-    const oldest = docs.reduce((a, b) => (a.syncedAt <= b.syncedAt ? a : b));
-    const checked = {};
-    for (const d of docs) {
-      for (const [repo, at] of Object.entries(d.checked ?? {})) if (!checked[repo] || at > checked[repo]) checked[repo] = at;
-    }
-    const next = docs.map((d) => d.nextFireAt).filter(Boolean).sort((a, b) => a - b)[0] ?? null;
-    return {
-      hosts: docs.map((d) => d.host).sort(),
-      syncedAt: oldest.syncedAt,
-      running: docs.flatMap((d) => d.running ?? []),
-      waiting: docs.flatMap((d) => d.waiting ?? []),
-      pendingEdits: docs.flatMap((d) => d.pendingEdits ?? []),
-      nextFireAt: next,
-      fireEveryMin: docs.find((d) => d.fireEveryMin)?.fireEveryMin ?? null,
-      fires: docs.flatMap((d) => d.fires ?? []).sort((a, b) => new Date(a.at ?? 0) - new Date(b.at ?? 0)),
-      checked,
-    };
-  }
   const pendingEditView = (e) => ({ repo: e.repo, action: e.action, id: e.id ?? null, title: e.title ?? null, at: e.at ? new Date(e.at).toISOString() : null });
   const nextFireView = (live, now) => (live?.nextFireAt ? { at: live.nextFireAt.toISOString(), in_minutes: Math.max(0, Math.round((live.nextFireAt - now) / 60000)), every_minutes: live.fireEveryMin ?? null } : null);
 
@@ -644,6 +639,7 @@ export function createBridgeServer(req = null) {
         repo: z.string().max(100), action: z.string().max(32), id: z.string().max(64).nullable().optional(),
         title: z.string().max(500).nullable().optional(), at: z.string().nullable().optional(),
       })).max(50).optional().describe('Queue edits waiting for a fire to release their repo'),
+      status: StatusInput.nullable().optional().describe('Usage, the gate and the checks, as the box last read them'),
     },
     async (a) => {
       const workspaceId = await mcpWorkspaceId();
@@ -657,6 +653,8 @@ export function createBridgeServer(req = null) {
         fires: (a.fires ?? []).map((f) => ({ ...f, at: date(f.at), reasons: f.reasons ?? [], items: f.items ?? [] })),
         pendingEdits: (a.pending_edits ?? []).map((e) => ({ repo: e.repo, action: e.action, id: e.id ?? null, title: e.title ?? null, at: date(e.at) })),
         checked: Object.fromEntries(Object.entries(a.checked ?? {}).map(([k, v]) => [k, date(v)]).filter(([, v]) => v && !Number.isNaN(v.getTime()))),
+        // An older box sends none; keep what was there rather than blank the admin's usage line.
+        ...(a.status ? { status: a.status } : {}),
       };
       // findOne + save/create rather than an upsert, so ownerGuard sees the insert (as bridge_announce).
       let d = await RoutineLive.findOne({ workspaceId, host: a.host });
@@ -716,48 +714,7 @@ export function createBridgeServer(req = null) {
   // save the trip. Each waits up to wait_seconds for the box's reply and hands back the message id
   // for bridge_wait_reply when the answer takes longer.
 
-  /** The replies to one message so far: progress lines and, once it lands, the answer. Marks them delivered. */
-  async function repliesTo(workspaceId, id, waitSeconds) {
-    const deadline = Date.now() + Math.min(Math.max(waitSeconds, 0), MAX_WAIT_S) * 1000;
-    let replies;
-    for (;;) {
-      replies = await BridgeMessage.find({ workspaceId, replyTo: id, to: 'chat' }).sort({ createdAt: 1 }).lean();
-      const done = replies.some((r) => !String(r.text).startsWith(PROGRESS_MARK));
-      if (done || Date.now() >= deadline) break;
-      await sleep(POLL_MS);
-    }
-    // Read here, so bridge_poll does not hand the same lines out again.
-    const now = new Date();
-    await BridgeMessage.updateMany({ _id: { $in: replies.map((r) => r._id) }, workspaceId, status: 'pending' }, { $set: { status: 'delivered', deliveredAt: now } });
-    const answer = replies.find((r) => !String(r.text).startsWith(PROGRESS_MARK)) ?? null;
-    return { replies, answer };
-  }
 
-  async function replyView(workspaceId, request, waitSeconds) {
-    const { replies, answer } = await repliesTo(workspaceId, request._id, waitSeconds);
-    const fresh = await BridgeMessage.findById(request._id).select('status').lean();
-    const status = fresh?.status ?? request.status;
-    const out = {
-      id: String(request._id),
-      done: Boolean(answer),
-      request_status: status,
-      progress: replies.filter((r) => String(r.text).startsWith(PROGRESS_MARK)).map((r) => r.text),
-      reply: answer ? { id: String(answer._id), text: answer.text, created_at: answer.createdAt } : null,
-    };
-    if (!answer) {
-      out.note = status === 'pending'
-        ? 'The box has not picked this up yet. bridge_status shows whether its poller is alive; call bridge_wait_reply with this id to keep waiting.'
-        : 'The box has it and is still working. Call bridge_wait_reply with this id to keep waiting.';
-    }
-    return out;
-  }
-
-  /** Known repos, from the knowledge base. An empty one knows none yet, so nothing is refused for it. */
-  async function checkRepo(workspaceId, repo) {
-    const known = (await RoutineRepo.find({ workspaceId }).select('repo').lean()).map((r) => r.repo).sort();
-    if (known.length && !known.includes(repo)) return `unknown repo "${repo}"; known: ${known.join(', ')}`;
-    return null;
-  }
 
   async function sendQueueCommand(tool, { name, args, text, session, waitSeconds }) {
     const workspaceId = await mcpWorkspaceId();

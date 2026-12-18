@@ -26,6 +26,7 @@ import templatesRouter from './routes/templates.js';
 import mcpRouter from './routes/mcp.js';
 import oauthRouter from './routes/oauth.js';
 import bridgeRouter, { MCP_PATH as BRIDGE_MCP_PATH, bridgeJsonBody } from './routes/bridge.js';
+import routineViewRouter from './routes/routineView.js';
 import eventsRouter from './routes/events.js';
 import changelogRouter from './routes/changelog.js';
 import relationshipGroupsRouter from './routes/relationshipGroups.js';
@@ -137,6 +138,9 @@ export function createApp({ sessionStore, authLimits } = {}) {
   // The Steadfast bridge: its own MCP endpoint (/bridge/mcp), token and OAuth
   // issuer, mounted at root for the /.well-known discovery paths. See routes/bridge.js.
   app.use('/', bridgeRouter);
+  // The routine for the Steadfast Code admin's Routine page: read plus four typed queue edits,
+  // on its own token (ROUTINE_VIEW_TOKEN), never BRIDGE_TOKEN. See routes/routineView.js.
+  app.use('/', routineViewRouter);
   app.use('/auth', authRouter);
   // Unauthenticated: the signup form lists these before an account exists.
   app.use('/templates', templatesRouter);
