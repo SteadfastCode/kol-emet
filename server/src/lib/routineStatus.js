@@ -55,7 +55,7 @@ export function freshness(live, now = new Date()) {
     as_of: iso(live.syncedAt),
     age_minutes: age,
     stale,
-    ...(stale ? { note: `The box last pushed ${age} min ago (it pushes every 5 min while its bridge poller runs), so this may be out of date. bridge_status shows whether the poller is alive.` } : {}),
+    ...(stale ? { note: `The box last pushed ${age} min ago (it pushes at least every 2 min while its bridge poller runs), so this may be out of date. bridge_status shows whether the poller is alive.` } : {}),
   };
 }
 

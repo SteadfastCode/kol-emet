@@ -34,6 +34,9 @@ const routineRepoSchema = new mongoose.Schema(
     lastBlocked: { itemId: String, title: String, detail: String, at: Date },
     lastFire: { runId: String, decision: String, at: Date },
     backpressure: { level: String, count: Number, oldestDays: Number },
+    // The backlog audit that brings new proposals, and the date it is parked until (2026-12-18),
+    // so the admin's Routine page can offer to run it now. Empty from an older box.
+    audit: { id: String, notBefore: String },
   },
   { timestamps: true }
 );
