@@ -910,7 +910,26 @@ describe('the admin Routine view (routes/routineView.js)', () => {
     assert.deepEqual((await BridgeMessage.findById(a.body.id).lean()).command, { name: 'queue.ack', args: { items: ['SAI-301'] } });
   });
 
-  test('anything but the four typed edits is refused before it is sent', async () => {
+  test('Fire now, Retry, Run check and Run audit become their typed box commands (2026-12-18)', async () => {
+    const cmd = async (body) => (await BridgeMessage.findById((await queue({ ...body, wait_seconds: 0 })).body.id).lean()).command;
+    // Mongo drops an empty args object; the box reads a missing one as {}.
+    assert.deepEqual({ args: {}, ...(await cmd({ action: 'fire' })) }, { name: 'fire.now', args: {} });
+    assert.deepEqual(await cmd({ action: 'fire', repo: 'steadfast-ai', id: 'SAI-303' }), { name: 'fire.now', args: { repo: 'steadfast-ai', item: 'SAI-303' } });
+    assert.deepEqual(await cmd({ action: 'retry', repo: 'steadfast-ai', id: 'SAI-303' }), { name: 'queue.retry', args: { repo: 'steadfast-ai', id: 'SAI-303', confirm: 'SAI-303' } });
+    assert.deepEqual(await cmd({ action: 'check', id: 'disk-free' }), { name: 'checks.run', args: { id: 'disk-free' } });
+    assert.deepEqual(await cmd({ action: 'resupply', repo: 'steadfast-ai' }), { name: 'queue.resupply', args: { repo: 'steadfast-ai' } });
+  });
+
+  test('the repo carries its backlog audit for Run audit', async () => {
+    parsed('bridge_sync_routine', await callTool('bridge_sync_routine', {
+      repo: 'steadfast-ai', synced_at: ago(1), audit: { id: 'SAI-310', notBefore: '2026-12-25' },
+      items: [{ itemId: 'SAI-310', title: 'Backlog audit', state: 'pending', bucket: 'waiting', notBefore: '2026-12-25' }],
+    }));
+    const repo = (await view()).body.repos.find((x) => x.repo === 'steadfast-ai');
+    assert.deepEqual(repo.audit, { id: 'SAI-310', not_before: '2026-12-25' });
+  });
+
+  test('anything but the typed edits is refused before it is sent', async () => {
     const before = await BridgeMessage.countDocuments({ to: 'box' });
     for (const body of [
       { action: 'add', repo: 'steadfast-ai', title: 'x', body: 'y' },
@@ -919,6 +938,12 @@ describe('the admin Routine view (routes/routineView.js)', () => {
       { action: 'demote', repo: 'nowhere', id: 'SAI-302' },
       { action: 'ack' },
       { action: 'ack', items: ['rm -rf'] },
+      { action: 'fire', id: 'SAI-302' },
+      { action: 'check', id: 'Disk; rm' },
+      { action: 'check' },
+      { action: 'resupply' },
+      { action: 'retry', repo: 'steadfast-ai' },
+      { action: 'ops.restart', unit: 'orchestrator-bridge' },
     ]) {
       const r = await queue({ ...body, wait_seconds: 0 });
       assert.equal(r.status, 400, `should refuse ${JSON.stringify(body)}`);

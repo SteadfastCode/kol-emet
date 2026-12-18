@@ -202,12 +202,13 @@ cached tools first, write through the typed queue tools, check what you filed wi
 
 **The admin's Routine view** (2026-12-18, `routes/routineView.js`): the Steadfast Code site's
 `/admin/routine` page reads the same cache over REST, `GET /bridge/routine` (the live view, usage,
-the gate, the checks, and each repo's open items with proposal bodies), and sends the four queue
-edits Daniel makes most, `POST /bridge/routine/queue` (promote, demote, prioritize, ack), reading
-the box's answer at `GET /bridge/routine/reply/:id`. It has its own token, `ROUTINE_VIEW_TOKEN`,
-because the site is public and `BRIDGE_TOKEN` is a remote-execution credential: this one can send
-only those four typed commands and read only replies to its own messages (session label
-`admin-routine`). The box pushes its live view every 20 s while a fire runs and at least every 2
+the gate, the checks, and each repo's open items with proposal bodies and its backlog audit), and
+sends the tailnet dashboard's buttons, `POST /bridge/routine/queue` (promote, demote, prioritize,
+ack, fire, retry, check, resupply), reading the box's answer at `GET /bridge/routine/reply/:id`. It
+has its own token, `ROUTINE_VIEW_TOKEN`, because `BRIDGE_TOKEN` is a remote-execution credential and
+the site's Pages project holds public functions too: this one can send only those typed commands and
+read only replies to its own messages (session label `admin-routine`). No free text, no sessions,
+no deploys or restarts. The box pushes its live view every 20 s while a fire runs and at least every 2
 minutes otherwise, so the page is about half a minute behind the box at most.
 
 ## Auth

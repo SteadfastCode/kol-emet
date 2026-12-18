@@ -476,6 +476,7 @@ export function createBridgeServer(req = null) {
       last_blocked: z.object({ itemId: z.string(), title: z.string().optional(), detail: z.string().nullable().optional(), at: z.string().nullable().optional() }).nullable().optional(),
       last_fire: z.object({ runId: z.string(), decision: z.string().nullable().optional(), at: z.string().nullable().optional() }).nullable().optional(),
       backpressure: z.object({ level: z.string(), count: z.number(), oldestDays: z.number() }).nullable().optional(),
+      audit: z.object({ id: z.string().max(64), notBefore: z.string().max(64).nullable().optional() }).nullable().optional(),
       items: z.array(ItemInput).max(2000),
     },
     async (a) => {
@@ -488,6 +489,7 @@ export function createBridgeServer(req = null) {
         lastBlocked: a.last_blocked ? { ...a.last_blocked, at: date(a.last_blocked.at) } : {},
         lastFire: a.last_fire ? { ...a.last_fire, at: date(a.last_fire.at) } : {},
         backpressure: a.backpressure ?? {},
+        audit: a.audit ? { id: a.audit.id, notBefore: a.audit.notBefore ?? null } : {},
       };
       // findOne + save/create rather than upserts, so ownerGuard sees every insert (as bridge_announce).
       let r = await RoutineRepo.findOne({ workspaceId, repo: a.repo });

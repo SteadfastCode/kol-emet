@@ -1,21 +1,23 @@
 /**
  * The routine as the Steadfast Code admin's Routine page sees it (2026-12-18): one read that
- * returns everything the box has pushed, and the four queue edits Daniel makes most from there
- * (promote, demote, priority, ack). The page lives on the public site behind Cloudflare Access;
+ * returns everything the box has pushed, and the buttons the tailnet dashboard has: the queue edits
+ * (promote, demote, priority, ack) and, since Daniel asked to do everything from the app, Fire now,
+ * Retry, Run check and Run audit. The page lives on the public site behind Cloudflare Access;
  * its server function calls these with ROUTINE_VIEW_TOKEN, and the browser never sees the token.
  *
  * Why its own token and not BRIDGE_TOKEN: the box executes what arrives on the bridge, so
  * BRIDGE_TOKEN is a remote-execution credential and belongs in as few places as possible. This
- * token can read the routine's state and send exactly the four typed queue commands below, each
- * checked here and again on the box. It cannot send free text, start a session, run a fire, or
- * read any message it did not send. A leak of it is a nuisance (someone could promote or ack an
- * item), not a way onto the box.
+ * token can read the routine's state and send exactly the typed commands below, each checked here
+ * and again on the box. It cannot send free text, start or talk to a Claude session, deploy, restart
+ * a unit, or read any message it did not send. A leak of it could fire the routine or move items in
+ * a queue, never run code of its choosing on the box.
  *
  * Fails closed: with no ROUTINE_VIEW_TOKEN every request answers 503.
  *
  * Routes, all under /bridge/routine:
  *   GET  /                 live view, usage, gate, checks, and each repo with its open items
- *   POST /queue            { action: promote | demote | prioritize | ack, repo, id?, items?, off? }
+ *   POST /queue            { action, repo?, id?, items?, off? }; action is promote | demote |
+ *                          prioritize | ack, or fire | retry | check | resupply (2026-12-18)
  *   GET  /reply/:id?wait=N the box's answer to a queue edit sent from here
  */
 
@@ -38,7 +40,10 @@ const VIEW_PATH = '/bridge/routine';
 export const ADMIN_SESSION = 'admin-routine';
 
 const ITEM_ID_RE = /^[A-Z]{2,4}-\d+$/;
-const ACTIONS = new Set(['promote', 'demote', 'prioritize', 'ack']);
+// The queue edits, and since 2026-12-18 the tailnet dashboard's other buttons: Fire now, Retry,
+// Run check and Run audit (resupply). Each is one typed box command; nothing here takes free text.
+const ACTIONS = new Set(['promote', 'demote', 'prioritize', 'ack', 'fire', 'retry', 'check', 'resupply']);
+const CHECK_ID_RE = /^[a-z0-9-]{1,64}$/;
 const ACK_ITEMS_MAX = 100;
 const FIRES_SHOWN = 20;
 // A Pages function has about 30 s of wall time; the page polls /reply for anything slower.
@@ -122,6 +127,7 @@ router.get(VIEW_PATH, async (req, res, next) => {
         checked_at: iso(live?.checked?.[r.repo]),
         counts: r.counts ?? {},
         backpressure: r.backpressure?.level ? r.backpressure : null,
+        audit: r.audit?.id ? { id: r.audit.id, not_before: r.audit.notBefore ?? null } : null,
         last_completed: r.lastCompleted?.itemId ? { ...r.lastCompleted, at: iso(r.lastCompleted.at) } : null,
         last_blocked: r.lastBlocked?.itemId ? { ...r.lastBlocked, at: iso(r.lastBlocked.at) } : null,
         items: itemsByRepo.get(r.repo) ?? [],
@@ -147,7 +153,23 @@ export function queueCommand(body) {
     const args = { ...(repo ? { repo } : {}), ...(items.length ? { items } : {}) };
     return { repo, name: 'queue.ack', args, text: `queue.ack ${repo ?? ''} ${items.join(' ')}`.trim() };
   }
+  if (action === 'fire') {
+    // A plain Fire now, or one aimed at a repo, or at one item in it.
+    const item = body.id == null || body.id === '' ? null : String(body.id);
+    if (item && !repo) return { error: 'a fire aimed at an item needs its repo' };
+    if (item && !ITEM_ID_RE.test(item)) return { error: 'fire needs an item id like PLB-221' };
+    const args = { ...(repo ? { repo } : {}), ...(item ? { item } : {}) };
+    return { repo, name: 'fire.now', args, text: `fire.now ${repo ?? ''} ${item ?? ''}`.trim() };
+  }
+  if (action === 'check') {
+    const id = String(body.id ?? '');
+    if (!CHECK_ID_RE.test(id)) return { error: 'check needs a check id like disk-free' };
+    return { repo: null, name: 'checks.run', args: { id }, text: `checks.run ${id}` };
+  }
   if (!repo) return { error: `${action} needs a repo` };
+  if (action === 'resupply') {
+    return { repo, name: 'queue.resupply', args: { repo }, text: `queue.resupply ${repo}` };
+  }
   const id = String(body.id ?? '');
   if (!ITEM_ID_RE.test(id)) return { error: `${action} needs an item id like PLB-221` };
   // The bridge tools ask a chat to say the id twice; the page's own confirm step is that second
