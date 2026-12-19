@@ -62,13 +62,13 @@
       "runId": null,
       "lastFail": null
     },
-    "KOL-186": {
+    "KOL-187": {
       "order": 4,
-      "title": "A question is editable and deletable where it is read in context, and from nowhere else",
-      "status": "done",
-      "attempts": 1,
+      "title": "Reordering a block needs a mouse: the drag handle is an unfocusable span",
+      "status": "pending",
+      "attempts": 0,
       "cluster": null,
-      "branch": "routine/item/KOL-186",
+      "branch": null,
       "dependsOn": [],
       "needsHuman": false,
       "proposed": false,
@@ -76,8 +76,8 @@
       "distribute": null,
       "coldReview": false,
       "notBefore": null,
-      "claimedAtUtc": "2026-12-17T06:33:02.635Z",
-      "runId": "2026-12-17T06:14:43.143Z",
+      "claimedAtUtc": null,
+      "runId": null,
       "lastFail": null
     },
     "KOL-014": {
@@ -152,22 +152,22 @@
       "runId": null,
       "lastFail": null
     },
-    "KOL-187": {
-      "order": 9,
-      "title": "Reordering a block needs a mouse: the drag handle is an unfocusable span",
-      "status": "pending",
-      "attempts": 0,
+    "KOL-186": {
+      "order": null,
+      "title": "A question is editable and deletable where it is read in context, and from nowhere else",
+      "status": "done",
+      "attempts": 1,
       "cluster": null,
-      "branch": null,
+      "branch": "routine/item/KOL-186",
       "dependsOn": [],
       "needsHuman": false,
-      "proposed": true,
+      "proposed": false,
       "priority": false,
       "distribute": null,
       "coldReview": false,
       "notBefore": null,
-      "claimedAtUtc": null,
-      "runId": null,
+      "claimedAtUtc": "2026-12-17T06:33:02.635Z",
+      "runId": "2026-12-17T06:14:43.143Z",
       "lastFail": null
     },
     "KOL-185": {

@@ -65,7 +65,35 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-
+- [ ] **(KOL-187) Reordering a block needs a mouse: the drag handle is an unfocusable span**
+  KOL-178 put reordering in the detail panel over `vuedraggable`, and `docs/wishlist.md` records what it left: "**keyboard
+  reordering is still open** — the accessibility half". The handle is a bare `<span class="drag-handle">⠿</span>`
+  (`client/src/components/BlockList.vue:52-56`, and the same markup in
+  `client/src/components/EntityEditor.vue:82`) — no `tabindex`, no role, no accessible name, and no key handler
+  anywhere in either file. Reordering an entity's content is therefore pointer-only on both surfaces that offer it, so
+  a keyboard or screen-reader user can write a block, edit it, delete it and never move it; the glyph is also
+  unreachable and unnamed, so nothing announces that the row can be moved at all.
+  Build: make the handle a real `<button type="button">` with an accessible name that says which block it moves and
+  where it is ("Move *quote* block, 2 of 5"), and bind the move to the arrow keys while it holds focus — one slot per
+  press, focus staying on the handle across the move so a run of presses walks a block through the list. The write is
+  the one that already exists: build the new sequence and hand it to `applyReorder` (`BlockList.vue:410`) through the
+  `draggableBlocks` setter (`:338`), so the whole-`blocks` payload, the `canReorder` gate (`:356`), the in-flight lock,
+  the refetch-landed-under-the-drag check and KOL-156's put-it-back-on-a-refusal all hold unchanged and a keyboard move
+  is indistinguishable from a drag to the server. A move announces itself in an `aria-live` region, and the existing
+  `inlineEditLog` line names the key as its source the way it names the drag. The key goes in the
+  `useKeyboardShortcuts` map only if it is global; a handle-local binding is not a global shortcut and does not belong
+  in the `?` cheatsheet.
+  Files: `client/src/components/BlockList.vue`, `client/src/components/EntityEditor.vue`,
+  `client/src/components/BlockList.test.js`, `client/src/components/EntityEditor.test.js`.
+  Verify: `cd client && yarn test --run` with cases for: the handle being focusable and carrying a name that says the
+  block and its position; an arrow press moving the block one slot and writing the same whole-`blocks` payload a drag
+  writes; focus still on the handle after the move; a press at either end of the list writing nothing; a press while an
+  inline editor holds the edit lock, while a write is in flight, and for a viewer all writing nothing; a refused
+  keyboard move putting the order back and showing the same notice a refused drag does; and the folded timeline still
+  keeping its events' relative order. `cd client && yarn build`; `cd server && yarn test` unchanged — no server file is
+  touched.
+  Out of scope: dragging with a pointer, which works; moving a block between entities; the fold itself (KOL-177); a
+  user-configurable binding (still open from KOL-072); and any change to the server's `normalizeBlockOrder`.
 
 ## Proposed
 
@@ -112,36 +140,6 @@ registration, or removes a feature.
   `cd client && yarn build`.
   Out of scope: shipping, packaging or pulling models for Ollama; a per-workspace default provider (it is per request
   today); the Responses-API/MCP relay path (Ollama advertises no `responsesApi`); and any change to what `steadfast` is.
-
-- [ ] **(KOL-187) Reordering a block needs a mouse: the drag handle is an unfocusable span** [proposed]
-  KOL-178 put reordering in the detail panel over `vuedraggable`, and `docs/wishlist.md` records what it left: "**keyboard
-  reordering is still open** — the accessibility half". The handle is a bare `<span class="drag-handle">⠿</span>`
-  (`client/src/components/BlockList.vue:52-56`, and the same markup in
-  `client/src/components/EntityEditor.vue:82`) — no `tabindex`, no role, no accessible name, and no key handler
-  anywhere in either file. Reordering an entity's content is therefore pointer-only on both surfaces that offer it, so
-  a keyboard or screen-reader user can write a block, edit it, delete it and never move it; the glyph is also
-  unreachable and unnamed, so nothing announces that the row can be moved at all.
-  Build: make the handle a real `<button type="button">` with an accessible name that says which block it moves and
-  where it is ("Move *quote* block, 2 of 5"), and bind the move to the arrow keys while it holds focus — one slot per
-  press, focus staying on the handle across the move so a run of presses walks a block through the list. The write is
-  the one that already exists: build the new sequence and hand it to `applyReorder` (`BlockList.vue:410`) through the
-  `draggableBlocks` setter (`:338`), so the whole-`blocks` payload, the `canReorder` gate (`:356`), the in-flight lock,
-  the refetch-landed-under-the-drag check and KOL-156's put-it-back-on-a-refusal all hold unchanged and a keyboard move
-  is indistinguishable from a drag to the server. A move announces itself in an `aria-live` region, and the existing
-  `inlineEditLog` line names the key as its source the way it names the drag. The key goes in the
-  `useKeyboardShortcuts` map only if it is global; a handle-local binding is not a global shortcut and does not belong
-  in the `?` cheatsheet.
-  Files: `client/src/components/BlockList.vue`, `client/src/components/EntityEditor.vue`,
-  `client/src/components/BlockList.test.js`, `client/src/components/EntityEditor.test.js`.
-  Verify: `cd client && yarn test --run` with cases for: the handle being focusable and carrying a name that says the
-  block and its position; an arrow press moving the block one slot and writing the same whole-`blocks` payload a drag
-  writes; focus still on the handle after the move; a press at either end of the list writing nothing; a press while an
-  inline editor holds the edit lock, while a write is in flight, and for a viewer all writing nothing; a refused
-  keyboard move putting the order back and showing the same notice a refused drag does; and the folded timeline still
-  keeping its events' relative order. `cd client && yarn build`; `cd server && yarn test` unchanged — no server file is
-  touched.
-  Out of scope: dragging with a pointer, which works; moving a block between entities; the fold itself (KOL-177); a
-  user-configurable binding (still open from KOL-072); and any change to the server's `normalizeBlockOrder`.
 
 ## Blocked Items
 
