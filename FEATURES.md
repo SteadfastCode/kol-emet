@@ -65,6 +65,22 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
+- [ ] **(KOL-194) Backlog audit: file new candidates under Proposed** [not-before: 2026-12-27]
+  A standing upkeep item, last on purpose: it runs only when nothing above it is claimable. Candidate sources, in
+  order: `docs/roadmap.md`, `docs/build-plan.md`, `docs/generator-v1-plan.md` "Remaining work", `docs/wishlist.md`,
+  the Decision Log in `kol_emet_spec.md`, the outcomes under Completed Items and the review files under
+  `ops/routine/reviews/`, and TODO/FIXME comments. For every candidate grep the code and `git log` and confirm it
+  is NOT built before filing it; re-proposing a shipped feature is the failure this item exists to prevent. File
+  3–8 items under `## Proposed` in this file's exact format (next free ids, never reuse one): a one-line title,
+  then an indented body with what to build, the files involved, the verify commands, and what is out of scope.
+  Every item must serve the public multi-tenant product (CLAUDE.md). Tag every filed item `[proposed]` — Daniel
+  promotes one by deleting the tag, and the daily update lists them. Skip anything needing a credential, a paid
+  generator run, an Atlas index change or a product decision unless the item IS that decision. Then renew this
+  item: append a copy of this block at the bottom of `## Workqueue Items` with the next free id and the tag
+  `[not-before: <today + 7 days as YYYY-MM-DD>]`, so it runs weekly. The PR touches only FEATURES.md. Verify:
+  `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
+  for `diff-policy`).
+
 
 ## Proposed
 
@@ -111,6 +127,159 @@ registration, or removes a feature.
   `cd client && yarn build`.
   Out of scope: shipping, packaging or pulling models for Ollama; a per-workspace default provider (it is per request
   today); the Responses-API/MCP relay path (Ollama advertises no `responsesApi`); and any change to what `steadfast` is.
+
+- [ ] **(KOL-189) The entity-type pair on a relationship type is decoration: nothing sets it and nothing reads it** [proposed]
+  `RelationshipType` has carried `sourceCategory` and `targetCategory` since the registry shipped, and
+  `server/src/routes/relationshipTypes.js` accepts both on POST and PUT and validates them against the workspace's
+  entity-type registry (`runValidators`, so a category no type holds is refused). The client does neither half.
+  `RelationshipTypeSettings.vue:52-53` *renders* the pair — `{{ t.sourceCategory ?? 'any' }} → {{ t.targetCategory ??
+  'any' }}` — and its own doc block says so: "Out of scope, and deliberately: editing `sourceCategory`/`targetCategory`"
+  (`:164`). So the only values any workspace has are the ones its template seeded, and nobody can change them or set
+  them on a type they added. The reading half is missing too: `RelationshipsSection.vue` fetches the whole vocabulary
+  (`:436`), filters it by `scope` alone and hands `LabelSuggestInput` a flat list of names, so linking a *Service* to a
+  *Team* offers `Wife` and `Marriage` with the same weight as `owned-by`. The KOL-159 Decision Log entry names this
+  exactly: "narrowing suggestions by the pair's `sourceCategory`/`targetCategory` (the fields exist and the row shows
+  them; the filter is its own item)".
+  Build, both halves. **Setting them:** two selects per row in `RelationshipTypeSettings.vue`, over the entity-type
+  registry the settings screen already loads, each offering "any" (`null`) beside the workspace's type names, saved
+  through the `updateRelationshipType` patch that already carries both fields, with the same refused-write handling the
+  rename has (`messageFor`, the typed value kept on a refusal — KOL-156) and the same `relationship-type:updated` frame
+  (KOL-184) repainting other tabs. A type whose pair names a category the workspace has since renamed still renders;
+  the select shows the stored value as a disabled option rather than silently re-pointing it. **Reading them:** rank,
+  never hide. `RelationshipsSection` knows the entity whose panel it is and, in the member rows, the entity being
+  linked, so it can mark the types whose pair matches that ordered pair (a `null` on either side matches anything) and
+  offer them first — a new optional `preferred` prop on `LabelSuggestInput`, applied *before* its existing
+  prefix-then-substring ordering so a typed prefix still wins inside each band. Hiding a mismatched word would stop a
+  legitimate link the vocabulary has no row for, which is the opposite of what a suggestion list is for.
+  Files: `client/src/components/RelationshipTypeSettings.vue`, `client/src/components/LabelSuggestInput.vue`,
+  `client/src/components/RelationshipsSection.vue`, their three test files, and the KOL-159 Decision Log entry in
+  `kol_emet_spec.md` (the "its own item" clause becomes a reference to this one). No server file changes.
+  Verify: `cd client && yarn test --run` with cases for: a select showing the stored category and "any"; saving a pair
+  sending exactly `{ sourceCategory, targetCategory }`; clearing one to "any" sending `null` and not `''`; a refused
+  save keeping the chosen value on screen with the server's sentence; a stored category the registry no longer holds
+  still rendering; a `Service → Team` field offering `owned-by` above `Wife`; a type with `null` on one side counting
+  as a match; a typed prefix still ranking inside the preferred band; and a section whose entity types failed to load
+  falling back to today's flat ordering rather than offering nothing. `cd client && yarn build`;
+  `cd server && yarn test` unchanged — no server file is touched.
+  Out of scope: refusing a *save* whose label contradicts the pair (the vocabulary is advice, not a constraint — that
+  is a product decision); a rename cascading onto stored labels; inverse names and directionality; the generator's
+  prompt, which reads this collection already; and the MCP relationship tools.
+
+- [ ] **(KOL-190) The list/detail split is a fixed width, and nothing can move it** [proposed]
+  `docs/wishlist.md` carries it under Frontend — UX: "Resize handle on the list/panel split boundary". Nothing in the
+  client resizes anything — `grep -rn resize client/src` finds only `resize: vertical` on textareas and the graph's
+  window handler — so the sidebar list and the sliding detail panel split at whatever the stylesheet says, on every
+  screen. A long title is truncated in a narrow list while a wide panel renders one column of text, and the reader has
+  no way to trade one for the other.
+  Build: a separator between the list and the panel, carrying `role="separator"`, `aria-orientation="vertical"` and
+  `aria-valuenow`/`aria-valuemin`/`aria-valuemax` in percent, with an accessible name that says what it moves. It is
+  focusable and the arrow keys move it one step per press with focus kept, `Home`/`End` jump to the bounds — the rule
+  KOL-187 set for the block handle: a control that only a pointer can reach is not shipped. The width is a CSS custom
+  property on the layout root, clamped to a minimum on both sides so neither pane can be dragged away, and persisted
+  per browser in `localStorage` (a window dimension is a property of the screen in front of the reader, not of the
+  account — the same reason the log levels live there). A stored value that is absent, unparseable or out of range
+  falls back to today's default rather than rendering a broken layout. The separator is not rendered at all in the
+  mobile single-column mode, where there is no split to move.
+  Files: `client/src/components/WikiLayout.vue` (the split, its CSS and the stored width — a small composable under
+  `client/src/composables/` if it does not fit), `client/src/components/WikiLayout.test.js`.
+  Verify: `cd client && yarn test --run` with cases for: a pointer drag changing the width and clamping at both ends;
+  an arrow press moving it one step with focus still on the separator; `Home`/`End` reaching each bound; the stored
+  width restored on mount; a corrupt or out-of-range stored value falling back to the default and writing nothing; the
+  separator absent in mobile portrait; and the move logged at `light` naming the key or the pointer as its source.
+  `cd client && yarn build`; `cd server && yarn test` unchanged — no server file is touched.
+  Out of scope: resizing the chat panel, the generator overlay or the graph; a per-account stored width (it would need
+  a user-preferences surface the product does not have — see the shortcuts half of KOL-072); the mobile layout itself;
+  and the right-edge minimized-panel taskbar.
+
+- [ ] **(KOL-191) "Delete it permanently" is armed and dead while the workspace read is in flight or has failed** [proposed]
+  `isOwner` (`client/src/components/WikiLayout.vue:1091`) is deliberately permissive — `!isRole(role) || role ===
+  'owner'` — so the three owner groups in Settings render before `loadWorkspace` has answered and after it has failed,
+  and the server refuses either way. KOL-162 chose that, and patched the delete group's copy for the null case
+  (`Deleting {{ workspace?.name ?? 'this workspace' }}`, `:269`). The handler did not follow:
+  `confirmWorkspaceDelete` (`:1396`) opens `if (workspaceDeleting.value || !workspace.value) return;`, so in exactly
+  that window the second press — the one past the arming confirmation, on the one destructive control in Settings —
+  sends no request, starts no spinner, writes no `workspaceError` and leaves the button sitting there saying "Delete
+  it permanently". Nothing on screen distinguishes that from a delete that worked, and the next thing the reader does
+  is press it again. The rename form two groups up does not have this: `saveWorkspaceName` (`:1217`) reads
+  `workspace.value?.name` optionally and sends.
+  Build: make the unresolved read visible instead of silent. While `workspace` is null the group's arm button is
+  disabled with a `settings-note` saying the workspace is still loading (and, after a failed read, offering the retry
+  the group already has a path for), and `confirmWorkspaceDelete` reached with no workspace sets `workspaceError`
+  naming the unresolved read rather than returning. Both are one-line changes; the point of the item is that the
+  silent return is the bug, so the test is what pins it.
+  Files: `client/src/components/WikiLayout.vue`, `client/src/components/WikiLayout.test.js`.
+  Verify: `cd client && yarn test --run` with cases for: `getWorkspace` still pending — Settings renders the delete
+  group, the arm button is disabled and the note says why; `getWorkspace` rejected — the same, and the error is
+  readable; the control working unchanged once the read lands as `owner`; `confirmWorkspaceDelete` called with no
+  workspace setting a visible error and issuing no `DELETE`; and the existing owner-delete cases staying green.
+  `cd client && yarn build`; `cd server && yarn test` unchanged — no server file is touched.
+  Out of scope: `isOwner`'s permissive rule, which KOL-162 chose on purpose; the server's owner gate and the
+  `LAST_WORKSPACE` 409 (KOL-133); the rename form and the invite form, which both send; and any change to the two-press
+  arming flow itself.
+
+- [ ] **(KOL-192) Tagging several entities at once** [proposed]
+  `docs/wishlist.md`: "Bulk tag operations — workspace-wide tag rename, merge and delete, shipped 2026-10-06 (KOL-053);
+  **tagging several entities at once in one action is still open**", and KOL-053's own out-of-scope line says the same.
+  Both shipped routes are tag-first — `PUT /tags/:tag` renames a tag everywhere it already is, `DELETE /tags/:tag`
+  removes it everywhere — so neither can *add* a tag to a chosen set, and `GET /tags` is the only other thing the
+  router answers. The client has no selection at all: `EntitySidebar.vue` passes `:selected="item._id === selectedId"`
+  and nothing else, so tagging twenty entities means opening twenty editors and typing the same word twenty times —
+  the exact "no way to fix it short of opening every entity" that KOL-053 was filed against, for the other half of the
+  problem.
+  Build, server first. `POST /tags/bulk` on the existing router (`requireActor`, so a viewer is 403 and the MCP bearer
+  is admitted like every other write) taking `{ entityIds, add, remove }`: `entityIds` capped and refused over the cap
+  with a 400 that names the cap, `add`/`remove` arrays of trimmed non-empty strings with the same normalization
+  `PUT /tags/:tag` uses, and an overlap between them a 400 rather than a coin toss. Every query filters on
+  `req.workspaceId`, so an id from another tenant matches nothing and comes back in the response's `notFound` rather
+  than touching anything. Per entity: `$addToSet`/`$pull`, one `ChangeLog` row *only* when the tags actually changed,
+  and the `entity:updated` frame the single-entity write already sends — an entity that already had every tag is
+  reported `unchanged` and writes nothing, so the action is idempotent and a re-press is free. Then the client: a
+  selection mode in the sidebar (a checkbox per card, a count and Clear in a bar above the list, selection surviving a
+  filter change but not a workspace switch) and an add/remove form over the tag vocabulary `GET /tags` already serves,
+  all behind `canWrite`. The sidebar list is virtualized (`VirtualList.vue`), so selection state lives in the
+  composable and not in the row component.
+  Files: `server/src/routes/tags.js`, `server/tests/http/tags.test.js`, `client/src/api/tags.js`,
+  `client/src/components/EntitySidebar.vue`, `client/src/components/WikiLayout.vue`, `client/src/composables/useEntities.js`
+  (or a small `useSelection.js` beside it), the matching client tests, the `## Tags` section of `docs/api.md`, and a
+  Decision Log line in `kol_emet_spec.md`.
+  Verify: `cd server && yarn test` with cases for: adding a tag to three entities writing three `ChangeLog` rows and
+  three frames; an entity that already carries it reported `unchanged` with no row and no frame; `remove` dropping the
+  tag from only the named ids; an id from another workspace landing in `notFound` and that entity untouched; a viewer
+  403; over the cap 400; a tag in both `add` and `remove` 400; and a non-array body 400 rather than a 500.
+  `cd client && yarn test --run` with cases for: selecting and clearing rows and the count; the form disabled with
+  nothing selected; a successful write repainting the selected cards from what came back; a refused write keeping the
+  selection and saying so; and a viewer seeing no checkboxes. `cd client && yarn build`.
+  Out of scope: bulk delete, bulk category change and bulk relationship writes; select-all-across-pages (the list is
+  paged — a selection is of rows the reader can see); tag colours; and rollback of a bulk write as one unit, since
+  each entity gets its own `ChangeLog` row and its own rollback exactly as a single edit does.
+
+- [ ] **(KOL-193) A write to a nested group never reaches the entities of a sibling subgroup** [proposed]
+  `entityIdsFor` in `server/src/lib/relationshipEvents.js` states the contract in its own doc block (`:131-139`):
+  "every entity whose panel this group's row appears in" — the group's entity members, the entities of every group
+  nested under it, **and** the entities of every group it is nested in. The upward walk does not deliver the third
+  clause. It finds each ancestor correctly (`:216-240`) but takes only that ancestor's *own* entity members from the
+  row it read (`memberIds(row, 'Entity')`, `:236`); it never descends into the ancestor's **other** subgroups. So for
+  a parent P holding two labelled subgroups G and S, with entity *e* a member of G: `resolveGroupLabels` pulls P in as
+  a parent candidate for *e* and `processGroup` expands S inline, members and all, which is what
+  `RelationshipsSection.vue:133` renders on *e*'s panel. A write to S fans out to S's own members plus P's direct
+  entity members — *e* is in neither — so *e*'s panel keeps rendering S's old member list with nothing on screen to
+  say it is stale. The grader on KOL-161 found it; the client needs no change, because `groupTouchesPanel`
+  (`client/src/components/WikiLayout.vue:2097`) already accepts any frame whose `entityIds` holds the open entity.
+  Build: descend from every ancestor the upward walk finds, reusing the downward walk already in the function and the
+  `visited` set it already keeps, so the reached set is the entities of the whole connected component — which is what
+  the contract claims and what `resolveGroupLabels` traverses. `MAX_SUBGROUP_DEPTH` still bounds both directions and
+  still logs when it stops short; `visited` still makes a cycle or a diamond terminate with each group read once.
+  Files: `server/src/lib/relationshipEvents.js`, `server/tests/http/relationshipEvents.test.js`, and the contract
+  sentence in `docs/api.md` if it restates the three clauses. No client file changes.
+  Verify: `cd server && yarn test` with cases for: P ⊃ {G, S} with *e* in G — a write to S lists *e* in `entityIds`;
+  a cousin two levels over reached through a three-level nest; a diamond (two parents holding the same subgroup)
+  listing each entity once; a cycle terminating; the depth cap still stopping and still logging that `entityIds` is
+  short; the existing down-only and up-only cases unchanged; and the frame staying workspace-scoped — a same-shaped
+  nest in another workspace contributing nothing. `cd client && yarn test --run` and `cd client && yarn build`
+  unchanged — no client file is touched.
+  Out of scope: what the client does with the frame; the value of `MAX_SUBGROUP_DEPTH`; `resolveGroupLabels` and
+  `processGroup` themselves; a `ChangeLog` trail for relationship writes (still deliberately absent, KOL-116); and the
+  MCP relationship tools, which write the collection directly rather than through the route.
 
 ## Blocked Items
 
