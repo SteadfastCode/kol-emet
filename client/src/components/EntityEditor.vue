@@ -69,6 +69,14 @@
     <div class="blocks-section">
       <div class="blocks-label">Blocks</div>
 
+      <!-- A reorder moves a glyph and changes nothing else on screen, so a
+           screen-reader user is told in words what the sighted one just
+           watched (KOL-187). Outside `draggable` so Sortable never reparents
+           it, and rendered from the first paint so the first message is a
+           *change* to a live region rather than a region arriving with text
+           already in it — which is not announced. -->
+      <p class="reorder-status" role="status" aria-live="polite">{{ reorderStatus }}</p>
+
       <draggable
         v-model="blocks"
         item-key="_key"
@@ -79,7 +87,20 @@
         <template #item="{ element: block, index }">
           <div class="editor-block">
             <div class="editor-block-toolbar">
-              <span class="drag-handle" title="Drag to reorder">⠿</span>
+              <!-- A real button, not the bare span it was until KOL-187: it
+                   took no focus, carried no name and answered no key, so the
+                   order of an entity's blocks was pointer-only here too. The
+                   arrow keys move it one slot per press while it holds
+                   focus. -->
+              <button
+                :ref="el => registerHandle(block._key, el)"
+                type="button"
+                class="drag-handle"
+                :title="HANDLE_TITLE"
+                :aria-label="handleName(block, index)"
+                @keydown.up.prevent="moveByKey(index, -1)"
+                @keydown.down.prevent="moveByKey(index, 1)"
+              >⠿</button>
               <span class="block-type-label">{{ BLOCK_TYPE_LABELS[block.type] }}</span>
               <button class="icon-btn small danger" title="Remove block" @click="removeBlock(index)">✕</button>
             </div>
@@ -180,7 +201,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, useId } from 'vue';
+import { ref, reactive, computed, onMounted, nextTick, useId } from 'vue';
 import draggable from 'vuedraggable';
 import { useEntityTypes } from '../composables/useEntityTypes.js';
 import { getTags } from '../api/tags.js';
@@ -404,6 +425,74 @@ function chooseTag(tag, source) {
   tagLog('light', `tags set by a ${source} suggestion "${tag}": "${previous}" -> "${tagsInput.value}"`);
 }
 
+/* ── Keyboard reordering (KOL-187) ─────────────────────────────────────────
+ * The handle was a bare `<span class="drag-handle">⠿</span>`: unfocusable,
+ * unnamed, and bound to no key, so the order of this entity's blocks could
+ * only be changed with a pointer and nothing announced that a row could be
+ * moved at all. It is a button now, and the arrow keys move the block it names
+ * one slot per press while it holds focus.
+ *
+ * Nothing is registered in `useKeyboardShortcuts`: that map owns the app's
+ * *global* keys and renders the `?` cheatsheet from them, and a binding that
+ * only fires while one handle has focus is neither.
+ *
+ * This list is local state — the editor writes nothing until "Create entity" —
+ * so a move here is a splice, not a request, and has no refusal to report.
+ */
+
+/** What the handle's accessible name calls a block: 'quote', 'timeline event'. */
+const blockTypeName = (type) => (BLOCK_TYPE_LABELS[type] ?? type).toLowerCase();
+
+/** The tooltip on the handle; the accessible name is `handleName` instead. */
+const HANDLE_TITLE = 'Drag to reorder, or move with the arrow keys';
+
+/**
+ * The handle's accessible name: which block it moves and where that block is —
+ * "Move quote block, 2 of 5" — because the position is the only feedback a
+ * non-visual user has that the last press did anything.
+ */
+const handleName = (block, index) =>
+  `Move ${blockTypeName(block.type)} block, ${index + 1} of ${blocks.value.length}`;
+
+/** What the live region says; empty until the first move. */
+const reorderStatus = ref('');
+
+/**
+ * The handle elements by block key, so a move can put focus back on the handle
+ * it moved. A plain Map: nothing renders it.
+ */
+const handleEls = new Map();
+function registerHandle(key, el) {
+  if (el) handleEls.set(key, el);
+  else handleEls.delete(key);
+}
+
+/**
+ * An arrow key on a block's move handle: one slot per press.
+ *
+ * Focus is put back on the handle afterwards. Vue reuses the keyed element and
+ * re-inserts it, and re-inserting a focused element drops focus to the body —
+ * so without this the *second* press of a run would have nothing focused to
+ * fire from, and walking a block down the list would cost a re-tab per slot.
+ */
+async function moveByKey(from, delta) {
+  const list = blocks.value;
+  const block = list[from];
+  const to = from + delta;
+  if (!block) return;
+  if (to < 0 || to >= list.length) {
+    reorderStatus.value = `${blockTypeName(block.type)} block is already ${delta < 0 ? 'first' : 'last'} of ${list.length}; nothing moved.`;
+    return;
+  }
+
+  list.splice(from, 1);
+  list.splice(to, 0, block);
+  reorderStatus.value = `Moved ${blockTypeName(block.type)} block to position ${to + 1} of ${list.length}.`;
+
+  await nextTick();
+  handleEls.get(block._key)?.focus?.();
+}
+
 function applyDefaultBlocks() {
   if (blocks.value.length === 0 && form.category) {
     const defaults = getDefaultBlocks(form.category);
@@ -555,6 +644,12 @@ async function save() {
 }
 
 .drag-handle {
+  /* It is a <button> since KOL-187; these four keep it looking like the span
+     it replaced rather than a browser-chrome button. */
+  background: none;
+  border: none;
+  padding: 0;
+  font-family: inherit;
   color: #444;
   cursor: grab;
   font-size: 14px;
@@ -562,6 +657,27 @@ async function save() {
   user-select: none;
 }
 .drag-handle:active { cursor: grabbing; }
+.drag-handle:focus-visible {
+  color: #e0e0e0;
+  outline: 1px solid #777;
+  outline-offset: 3px;
+  border-radius: 3px;
+}
+
+/* The live region carries the move for a screen reader only; `display: none`
+   and `visibility: hidden` would take it out of the accessibility tree with
+   the layout, so it is clipped instead. */
+.reorder-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
 
 .drag-ghost { opacity: 0.4; }
 

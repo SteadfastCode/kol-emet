@@ -547,7 +547,7 @@ describe('BlockList reordering', () => {
    * `WikiLayout.onEntityUpdated` → `editEntity`, which replaces the panel's
    * entity with the server's answer, so a landed write comes back as new props.
    */
-  function mountList({ list = blocks(), canEdit = true, landed = true, gate = null } = {}) {
+  function mountList({ list = blocks(), canEdit = true, landed = true, gate = null, attachTo = null } = {}) {
     const sent = [];
     let wrapper;
     const onReorderBlocks = vi.fn(async (next) => {
@@ -558,7 +558,12 @@ describe('BlockList reordering', () => {
       return true;
     });
     const onSaveBlock = vi.fn(async () => true);
-    wrapper = mount(BlockList, { props: { blocks: list, canEdit, onReorderBlocks, onSaveBlock } });
+    wrapper = mount(BlockList, {
+      props: { blocks: list, canEdit, onReorderBlocks, onSaveBlock },
+      // Only the focus cases need it: `document.activeElement` means nothing
+      // for a wrapper that was never put in the document.
+      ...(attachTo ? { attachTo } : {}),
+    });
     return { wrapper, onReorderBlocks, onSaveBlock, sent };
   }
 
@@ -853,6 +858,306 @@ describe('BlockList reordering', () => {
 
       expect(reorderLines(said)).toHaveLength(0);
       said.mockRestore();
+    });
+  });
+
+  /**
+   * Keyboard reordering (KOL-187).
+   *
+   * KOL-178 shipped the drag and left the accessibility half: the handle was a
+   * bare `<span class="drag-handle">⠿</span>` — no `tabindex`, no role, no
+   * accessible name and no key handler anywhere in the file. Reordering was
+   * therefore pointer-only: a keyboard or screen-reader user could write a
+   * block, edit it and delete it and never move it, and the glyph being
+   * unreachable and unnamed meant nothing announced that the row could move at
+   * all.
+   *
+   * The write is deliberately *not* new. An arrow press builds the sequence a
+   * drop would have produced and hands it to the same `draggableBlocks`
+   * setter, so every rule the drag already obeys — the whole-`blocks` payload,
+   * the `canReorder` gate, the in-flight lock, the refetch-landed-under-the-
+   * move check and KOL-156's put-it-back-on-a-refusal — holds unchanged, and
+   * the server cannot tell the two apart.
+   *
+   * Falsification: make the handle a span again and the name/focus cases fail;
+   * send only the moved block and the payload case fails; drop the focus
+   * restore and the run-of-presses case fails on the second press; move the
+   * `canReorder` gate into the `v-if` alone and the lock/viewer cases fail.
+   */
+  describe('with the keyboard', () => {
+    const press = (handle, key) => handle.trigger('keydown', { key });
+    const liveRegion = (w) => w.get('.reorder-status');
+    const names = (w) => handles(w).map((h) => h.attributes('aria-label'));
+    const reorderLines = (said) =>
+      said.mock.calls.map(([line]) => line).filter((l) => l.includes('reorder:'));
+
+    it('gives every block a focusable handle named for the block and its position', () => {
+      const { wrapper } = mountList();
+
+      const hs = handles(wrapper);
+      expect(hs).toHaveLength(3);
+      for (const handle of hs) {
+        // A <button>, so it is in the tab order and announced as something
+        // that can be operated — the span was neither.
+        expect(handle.element.tagName).toBe('BUTTON');
+        expect(handle.attributes('type')).toBe('button');
+        expect(handle.attributes('disabled')).toBeUndefined();
+        expect(handle.attributes('tabindex')).toBeUndefined();
+      }
+      // The name says which block this handle moves *and* where that block is:
+      // the position is the only feedback a non-visual user has that the last
+      // press did anything.
+      expect(names(wrapper)).toEqual([
+        'Move text block, 1 of 3',
+        'Move attribute block, 2 of 3',
+        'Move quote block, 3 of 3',
+      ]);
+    });
+
+    it('moves the block one slot per press and writes exactly what the same drag writes', async () => {
+      const dragged = mountList();
+      drop(dragged.wrapper, [1, 0, 2]);
+      await flushPromises();
+
+      const keyed = mountList();
+      // The attribute's handle, moved up past the text block.
+      await press(handles(keyed.wrapper)[1], 'ArrowUp');
+      await flushPromises();
+
+      expect(keyed.onReorderBlocks).toHaveBeenCalledTimes(1);
+      expect(keyed.sent).toEqual(dragged.sent);
+      expect(keyed.sent[0].map((b) => [b._id, b.order])).toEqual([['b2', 0], ['b1', 1], ['b3', 2]]);
+      // Distinct `order` values, so the server's sort-then-renumber reproduces
+      // the sequence rather than throwing array position away.
+      expect(normalizeBlockOrder(keyed.sent[0]).map((b) => b._id)).toEqual(['b2', 'b1', 'b3']);
+      expect(onScreen(keyed.wrapper)).toEqual(['Gauge', 'Text', 'Quote']);
+      expect(keyed.wrapper.find('.reorder-error').exists()).toBe(false);
+      // The name follows the block it moved.
+      expect(names(keyed.wrapper)).toEqual([
+        'Move attribute block, 1 of 3',
+        'Move text block, 2 of 3',
+        'Move quote block, 3 of 3',
+      ]);
+    });
+
+    it('leaves focus on the handle, so a run of presses walks the block through the list', async () => {
+      const { wrapper } = mountList({ attachTo: document.body });
+      const textHandle = () => handles(wrapper).find((h) => h.attributes('aria-label').startsWith('Move text block'));
+
+      textHandle().element.focus();
+      expect(document.activeElement).toBe(textHandle().element);
+
+      // Every press is fired at whatever actually has focus — which is the
+      // point: a run of presses is only a run if the handle still has focus
+      // when the next one arrives.
+      const pressFocused = async (key) => {
+        const pressed = document.activeElement;
+        pressed.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+        // Standing in for the browser. Vue moves a block by re-inserting the
+        // keyed element, and Chrome and Firefox drop focus to the body when a
+        // focused element is re-inserted; jsdom does not, so without this the
+        // case would pass with the focus restore deleted.
+        pressed.blur();
+        expect(document.activeElement).not.toBe(pressed);
+        await flushPromises();
+      };
+
+      await pressFocused('ArrowDown');
+      expect(onScreen(wrapper)).toEqual(['Gauge', 'Text', 'Quote']);
+      expect(document.activeElement).toBe(textHandle().element);
+      expect(textHandle().attributes('aria-label')).toBe('Move text block, 2 of 3');
+
+      await pressFocused('ArrowDown');
+      expect(onScreen(wrapper)).toEqual(['Gauge', 'Quote', 'Text']);
+      expect(document.activeElement).toBe(textHandle().element);
+      expect(textHandle().attributes('aria-label')).toBe('Move text block, 3 of 3');
+
+      wrapper.unmount();
+    });
+
+    it('writes nothing for a press at either end of the list', async () => {
+      const { wrapper, onReorderBlocks } = mountList();
+
+      await press(handles(wrapper)[0], 'ArrowUp');
+      await flushPromises();
+      expect(liveRegion(wrapper).text()).toContain('already first');
+
+      await press(handles(wrapper)[2], 'ArrowDown');
+      await flushPromises();
+      expect(liveRegion(wrapper).text()).toContain('already last');
+
+      expect(onReorderBlocks).not.toHaveBeenCalled();
+      expect(onScreen(wrapper)).toEqual(['Text', 'Gauge', 'Quote']);
+      // Nothing was refused, so nothing says a write failed.
+      expect(wrapper.find('.reorder-error').exists()).toBe(false);
+    });
+
+    it('writes nothing while an inline editor holds the edit lock', async () => {
+      const { wrapper, onReorderBlocks } = mountList();
+      // Captured while it is still on screen: the press below is the one a
+      // user already holding focus here would make.
+      const handle = handles(wrapper)[2];
+
+      await wrapper.findAll('.block-toolbar .icon-btn')[0].trigger('click');
+
+      expect(handles(wrapper)).toHaveLength(0);
+      await press(handle, 'ArrowUp');
+      await flushPromises();
+
+      // A reorder writes the whole array built from the *stored* blocks, so
+      // one sent now would publish the open editor's draft as unchanged.
+      expect(onReorderBlocks).not.toHaveBeenCalled();
+
+      await wrapper.get('.block-edit-actions .btn-sm:not(.primary)').trigger('click');
+      expect(handles(wrapper)).toHaveLength(3);
+    });
+
+    it('writes nothing for a viewer, including one whose role landed after the first paint', async () => {
+      const { wrapper, onReorderBlocks } = mountList();
+      const handle = handles(wrapper)[2];
+
+      await wrapper.setProps({ canEdit: false });
+
+      expect(handles(wrapper)).toHaveLength(0);
+      await press(handle, 'ArrowUp');
+      await flushPromises();
+
+      expect(onReorderBlocks).not.toHaveBeenCalled();
+      expect(onScreen(wrapper)).toEqual(['Text', 'Gauge', 'Quote']);
+    });
+
+    it('writes nothing for a press while a write is in flight', async () => {
+      const gate = gateway();
+      const { wrapper, onReorderBlocks } = mountList({ gate });
+
+      await press(handles(wrapper)[2], 'ArrowUp');
+      await flushPromises();
+      expect(onReorderBlocks).toHaveBeenCalledTimes(1);
+      expect(onScreen(wrapper)).toEqual(['Text', 'Quote', 'Gauge']);
+
+      // The quote is painted at slot 1 now; pressing again before the answer
+      // would be a second whole-array write racing the first.
+      await press(handles(wrapper)[1], 'ArrowUp');
+      await flushPromises();
+      expect(onReorderBlocks).toHaveBeenCalledTimes(1);
+
+      gate.open();
+      await flushPromises();
+      expect(onScreen(wrapper)).toEqual(['Text', 'Quote', 'Gauge']);
+    });
+
+    it('puts the order back on a refusal and shows the same notice a refused drag does', async () => {
+      const { wrapper, onReorderBlocks } = mountList({ landed: false });
+
+      await press(handles(wrapper)[2], 'ArrowUp');
+      await flushPromises();
+
+      expect(onReorderBlocks).toHaveBeenCalledTimes(1);
+      expect(onScreen(wrapper)).toEqual(['Text', 'Gauge', 'Quote']);
+      const said = wrapper.get('.reorder-error');
+      expect(said.attributes('role')).toBe('alert');
+      expect(said.text()).toContain('not saved');
+      expect(said.text()).toContain('order the server has');
+      // And the reader who heard the move announced is told it was taken back.
+      expect(liveRegion(wrapper).text()).toContain('Not saved');
+      expect(liveRegion(wrapper).text()).toContain('back at position 3 of 3');
+    });
+
+    it('announces the move in a live region, which is the only thing that reports it', async () => {
+      const { wrapper } = mountList();
+
+      const live = liveRegion(wrapper);
+      expect(live.attributes('role')).toBe('status');
+      expect(live.attributes('aria-live')).toBe('polite');
+      // Rendered empty from the first paint: a region that arrives with text
+      // already in it is not announced as a change.
+      expect(live.text()).toBe('');
+
+      await press(handles(wrapper)[2], 'ArrowUp');
+      await flushPromises();
+
+      expect(live.text()).toBe('Moved quote block to position 2 of 3.');
+    });
+
+    it('keeps the collapsed timeline one row, with its events in their relative order', async () => {
+      const folded = [
+        { _id: 'b1', type: 'text', order: 0, data: { markdown: 'The stored paragraph.' } },
+        { _id: 'b4', type: 'timeline_event', order: 1, data: { date: 'Year 42', sortKey: 42, era: 'Steam', description: 'The first run.', linkedEntryId: null } },
+        { _id: 'b7', type: 'timeline_event', order: 2, data: { date: 'Year 51', sortKey: 51, era: 'Steam', description: 'The second.', linkedEntryId: null } },
+        { _id: 'b2', type: 'attribute', order: 3, data: { label: 'Gauge', value: '1435 mm' } },
+      ];
+      const { wrapper, sent } = mountList({ list: folded });
+
+      // The fold takes no handle of its own, and neither event is addressable
+      // by a key press — exactly as neither is draggable.
+      expect(wrapper.findAll('.timeline-wrap .drag-handle')).toHaveLength(0);
+      expect(names(wrapper)).toEqual(['Move text block, 1 of 2', 'Move attribute block, 2 of 2']);
+
+      await press(handles(wrapper)[1], 'ArrowUp');
+      await flushPromises();
+
+      // The two events keep the slots they had, so their order relative to
+      // each other survives a move of the blocks around them untouched.
+      expect(sent[0].map((b) => [b._id, b.order])).toEqual([['b2', 0], ['b4', 1], ['b7', 2], ['b1', 3]]);
+      expect(normalizeBlockOrder(sent[0]).filter((b) => b.type === 'timeline_event').map((b) => b._id))
+        .toEqual(['b4', 'b7']);
+      expect(onScreen(wrapper)).toEqual(['Gauge', 'Text']);
+    });
+
+    describe('light-tier log', () => {
+      it('names the key as the source of the move, the way it names the drag', async () => {
+        localStorage.setItem('INLINE_EDIT_LOG_LEVEL', 'light');
+        const said = vi.spyOn(console, 'log').mockImplementation(() => {});
+        const { wrapper } = mountList();
+
+        await press(handles(wrapper)[2], 'ArrowUp');
+        await flushPromises();
+
+        const lines = reorderLines(said);
+        expect(lines).toHaveLength(2);
+        expect(lines[0]).toContain('quote block b3');
+        expect(lines[0]).toContain('from position 2 to 1');
+        expect(lines[0]).toContain("source: the Up arrow key on that block's move handle");
+        expect(lines[1]).toContain('saved');
+        said.mockRestore();
+      });
+
+      it('says why a press that did nothing did nothing', async () => {
+        localStorage.setItem('INLINE_EDIT_LOG_LEVEL', 'light');
+        const said = vi.spyOn(console, 'log').mockImplementation(() => {});
+        const gate = gateway();
+        const { wrapper } = mountList({ gate });
+
+        await press(handles(wrapper)[0], 'ArrowUp');
+        await flushPromises();
+        expect(reorderLines(said).at(-1)).toContain('already first in this list');
+        expect(reorderLines(said).at(-1)).toContain("source: the Up arrow key on that block's move handle");
+
+        await press(handles(wrapper)[2], 'ArrowUp');
+        await flushPromises();
+        await press(handles(wrapper)[1], 'ArrowUp');
+        await flushPromises();
+        // A press swallowed by the in-flight lock is otherwise invisible: the
+        // handle looks live and the list does not move.
+        expect(reorderLines(said).at(-1)).toContain('already in flight');
+        expect(reorderLines(said).at(-1)).toContain("source: the Up arrow key on that block's move handle");
+
+        gate.open();
+        await flushPromises();
+        said.mockRestore();
+      });
+
+      it('says nothing at the off tier', async () => {
+        localStorage.setItem('INLINE_EDIT_LOG_LEVEL', 'off');
+        const said = vi.spyOn(console, 'log').mockImplementation(() => {});
+        const { wrapper } = mountList();
+
+        await press(handles(wrapper)[2], 'ArrowUp');
+        await flushPromises();
+
+        expect(reorderLines(said)).toHaveLength(0);
+        said.mockRestore();
+      });
     });
   });
 });

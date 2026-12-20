@@ -298,3 +298,132 @@ describe('EntityEditor gallery rows', () => {
     expect(initial).toEqual(snapshot);
   });
 });
+
+/**
+ * Keyboard reordering of the editor's block list (KOL-187).
+ *
+ * The handle here was the same bare `<span class="drag-handle">⠿</span>` the
+ * detail panel's was: unfocusable, unnamed and bound to no key, so the order
+ * of a new entity's blocks could only be changed with a pointer and nothing
+ * announced that a row could be moved at all.
+ *
+ * This list is local state — the editor writes nothing until "Create entity" —
+ * so a move is a splice with no refusal to report, and what the save emits is
+ * what the list ended up as.
+ *
+ * Falsification: make the handle a span again and the name/focus cases fail;
+ * drop the focus restore and the run-of-presses case fails on the second
+ * press; splice without renumbering on save and the emitted `order` case fails.
+ */
+describe('EntityEditor keyboard block reordering', () => {
+  const threeBlocks = () => ({
+    title: 'Ravenhold',
+    category: 'Characters',
+    blocks: [
+      { type: 'text', order: 0, data: { markdown: 'First.' } },
+      { type: 'attribute', order: 1, data: { label: 'Gauge', value: '1435 mm' } },
+      { type: 'quote', order: 2, data: { text: 'All aboard.', attribution: 'The Conductor' } },
+    ],
+  });
+
+  const openWithBlocks = async (mountOptions = {}) => {
+    const wrapper = mount(EntityEditor, { props: { initial: threeBlocks() }, ...mountOptions });
+    await flushPromises();
+    return wrapper;
+  };
+
+  const handles = (w) => w.findAll('.drag-handle');
+  const names = (w) => handles(w).map((h) => h.attributes('aria-label'));
+  const onScreen = (w) => w.findAll('.block-type-label').map((l) => l.text());
+  const press = (handle, key) => handle.trigger('keydown', { key });
+  const liveRegion = (w) => w.get('.reorder-status');
+
+  it('gives every block a focusable handle named for the block and its position', async () => {
+    const wrapper = await openWithBlocks();
+
+    for (const handle of handles(wrapper)) {
+      expect(handle.element.tagName).toBe('BUTTON');
+      expect(handle.attributes('type')).toBe('button');
+      expect(handle.attributes('tabindex')).toBeUndefined();
+    }
+    expect(names(wrapper)).toEqual([
+      'Move text block, 1 of 3',
+      'Move attribute block, 2 of 3',
+      'Move quote block, 3 of 3',
+    ]);
+  });
+
+  it('moves a block one slot per press, and the save emits the order it ended up in', async () => {
+    const wrapper = await openWithBlocks();
+    expect(onScreen(wrapper)).toEqual(['Text', 'Attribute', 'Quote']);
+
+    await press(handles(wrapper)[2], 'ArrowUp');
+    expect(onScreen(wrapper)).toEqual(['Text', 'Quote', 'Attribute']);
+    expect(names(wrapper)).toEqual([
+      'Move text block, 1 of 3',
+      'Move quote block, 2 of 3',
+      'Move attribute block, 3 of 3',
+    ]);
+
+    await press(handles(wrapper)[1], 'ArrowUp');
+    expect(onScreen(wrapper)).toEqual(['Quote', 'Text', 'Attribute']);
+
+    await wrapper.get('.editor-footer .primary').trigger('click');
+
+    // `order` is renumbered from array position on save, as it is for a drag,
+    // and nothing but the order changed.
+    const saved = wrapper.emitted('saved')[0][0];
+    expect(saved.blocks.map((b) => [b.type, b.order])).toEqual([['quote', 0], ['text', 1], ['attribute', 2]]);
+    expect(saved.blocks[1].data).toEqual({ markdown: 'First.' });
+  });
+
+  it('leaves focus on the handle, so a run of presses walks the block through the list', async () => {
+    const wrapper = await openWithBlocks({ attachTo: document.body });
+    const quoteHandle = () => handles(wrapper).find((h) => h.attributes('aria-label').startsWith('Move quote block'));
+
+    quoteHandle().element.focus();
+    const pressFocused = async (key) => {
+      const pressed = document.activeElement;
+      pressed.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+      // Standing in for the browser: Vue moves a block by re-inserting the
+      // keyed element, and Chrome and Firefox drop focus to the body when a
+      // focused element is re-inserted. jsdom does not.
+      pressed.blur();
+      await flushPromises();
+    };
+
+    await pressFocused('ArrowUp');
+    expect(onScreen(wrapper)).toEqual(['Text', 'Quote', 'Attribute']);
+    expect(document.activeElement).toBe(quoteHandle().element);
+
+    await pressFocused('ArrowUp');
+    expect(onScreen(wrapper)).toEqual(['Quote', 'Text', 'Attribute']);
+    expect(document.activeElement).toBe(quoteHandle().element);
+
+    wrapper.unmount();
+  });
+
+  it('moves nothing for a press at either end of the list', async () => {
+    const wrapper = await openWithBlocks();
+
+    await press(handles(wrapper)[0], 'ArrowUp');
+    expect(liveRegion(wrapper).text()).toContain('already first');
+    await press(handles(wrapper)[2], 'ArrowDown');
+    expect(liveRegion(wrapper).text()).toContain('already last');
+
+    expect(onScreen(wrapper)).toEqual(['Text', 'Attribute', 'Quote']);
+  });
+
+  it('announces the move in a live region, which is the only thing that reports it', async () => {
+    const wrapper = await openWithBlocks();
+
+    const live = liveRegion(wrapper);
+    expect(live.attributes('role')).toBe('status');
+    expect(live.attributes('aria-live')).toBe('polite');
+    expect(live.text()).toBe('');
+
+    await press(handles(wrapper)[2], 'ArrowUp');
+
+    expect(live.text()).toBe('Moved quote block to position 2 of 3.');
+  });
+});
