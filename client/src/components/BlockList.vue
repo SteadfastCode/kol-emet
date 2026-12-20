@@ -31,6 +31,14 @@
          where the drag that fixes it is made. -->
     <p v-if="reorderError" class="reorder-error" role="alert">{{ reorderError }}</p>
 
+    <!-- A reorder moves a glyph and changes nothing else on screen, so a
+         screen-reader user is told in words what the sighted one just watched
+         (KOL-187). Kept outside `draggable` so Sortable never reparents it,
+         and rendered from the first paint so the first message is a *change*
+         to a live region rather than a region arriving with text already in
+         it — which is not announced. -->
+    <p class="reorder-status" role="status" aria-live="polite">{{ reorderStatus }}</p>
+
     <!-- The same affordance EntityEditor's block list uses — `vuedraggable`
          over a `.drag-handle` — so the two surfaces behave alike (KOL-178).
          A drop is handed up as one whole-`blocks` write; see `applyReorder`. -->
@@ -42,18 +50,29 @@
       animation="150"
       :disabled="reorderDisabled"
     >
-      <template #item="{ element: block }">
+      <template #item="{ element: block, index }">
         <div class="block-wrap" :class="{ 'other-editing': editingBlockId && editingBlockId !== block._id }">
-          <!-- Drag handle, gated exactly as the ✕ and "+ Add block" below are:
-               off for a viewer and for a deleted entity's snapshot, and off
-               while an inline editor holds the lock, because a reorder is a
-               write of the whole `blocks` array and would carry an open
-               draft's stored content over the top of it. -->
-          <span
+          <!-- The move handle, gated exactly as the ✕ and "+ Add block" below
+               are: off for a viewer and for a deleted entity's snapshot, and
+               off while an inline editor holds the lock, because a reorder is
+               a write of the whole `blocks` array and would carry an open
+               draft's stored content over the top of it.
+
+               A real button since KOL-187, not the bare span it was: that took
+               no focus and carried no name, so reordering was pointer-only and
+               nothing announced that the row could be moved at all. The arrow
+               keys move it one slot per press while it holds focus, through
+               the same `draggableBlocks` setter a drop goes through. -->
+          <button
             v-if="canReorder"
+            :ref="el => registerHandle(block._id, el)"
+            type="button"
             class="drag-handle"
-            title="Drag to reorder"
-          >⠿</span>
+            :title="HANDLE_TITLE"
+            :aria-label="handleName(block, index)"
+            @keydown.up.prevent="moveByKey(block, -1, 'Up arrow')"
+            @keydown.down.prevent="moveByKey(block, 1, 'Down arrow')"
+          >⠿</button>
 
           <!-- Delete button -->
           <button
@@ -126,7 +145,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue';
+import { ref, computed, watch, nextTick } from 'vue';
 import draggable from 'vuedraggable';
 import TextBlock from './blocks/TextBlock.vue';
 import TimelineEventBlock from './blocks/TimelineEventBlock.vue';
@@ -314,6 +333,13 @@ async function saveBlock(block, newData) {
 //   - a refused write puts the order on screen back to the server's, because
 //     KOL-156's rule for this panel is that the screen shows what landed.
 
+/** How a reorder names itself in the light-tier log, per input device. */
+const DRAG_SOURCE = "a drag in the detail panel's block list";
+const keySource = (key) => `the ${key} key on that block's move handle in the detail panel's block list`;
+
+/** The tooltip on the handle; the accessible name is `handleName` instead. */
+const HANDLE_TITLE = 'Drag to reorder, or move with the arrow keys';
+
 /**
  * The ids of the blocks in the order the user just dragged them into, or
  * `null` to follow the server's order from `props.blocks`.
@@ -407,15 +433,23 @@ const orderSummary = (blocks) => blocks.map(b => `${b._id}:${b.order}`).join(' '
  * A drop in the block list: paint the new order, write the whole array, and
  * keep whichever of the two the server agreed to.
  */
-async function applyReorder(sequence) {
-  if (savingOrder.value || !canReorder.value) return;
+async function applyReorder(sequence, source = DRAG_SOURCE) {
+  if (savingOrder.value || !canReorder.value) {
+    // Silent until KOL-187: a drop Sortable had already refused to start was
+    // the only way here. A key press is not refused before it arrives, so the
+    // press that did nothing now says why it did nothing.
+    inlineEditLog('light', `reorder: nothing written — ${savingOrder.value
+      ? 'a reorder write is already in flight, and two whole-array writes at once are two answers to the same question'
+      : 'this list cannot be reordered: the entity is read-only, an inline editor holds the edit lock, or there is only one block in it'} (source: ${source})`);
+    return false;
+  }
 
   const before = draggableBlocks.value;
   const moved = describeMove(before, sequence);
   const payload = blocksAfterReorder(sequence);
   if (!payload || !moved) {
-    inlineEditLog('light', `reorder: nothing written — ${moved ? "this entity's blocks changed under the drag, so the sequence no longer describes them" : 'the drop left the order exactly as it was'} (source: a drag in the detail panel's block list)`);
-    return;
+    inlineEditLog('light', `reorder: nothing written — ${moved ? "this entity's blocks changed under the move, so the sequence no longer describes them" : 'the move left the order exactly as it was'} (source: ${source})`);
+    return false;
   }
 
   // Paint it before the write: the panel shows what the user did, and a
@@ -424,7 +458,9 @@ async function applyReorder(sequence) {
   reorderError.value = '';
   savingOrder.value = true;
 
-  inlineEditLog('light', `reorder: ${moved.block.type} block ${moved.block._id} moved from position ${moved.from} to ${moved.to} — writing all ${payload.length} block(s) of this entity with order renumbered into the new sequence (source: a drag in the detail panel's block list)`);
+  announce(`Moved ${blockTypeName(moved.block.type)} block to position ${moved.to + 1} of ${before.length}.`);
+
+  inlineEditLog('light', `reorder: ${moved.block.type} block ${moved.block._id} moved from position ${moved.from} to ${moved.to} — writing all ${payload.length} block(s) of this entity with order renumbered into the new sequence (source: ${source})`);
   inlineEditLog('normal', `reorder: sending ${orderSummary(payload)}`);
   inlineEditLog('verbose', `reorder: payload as sent ${JSON.stringify(payload)}`);
 
@@ -448,12 +484,107 @@ async function applyReorder(sequence) {
 
   if (landed) {
     inlineEditLog('light', 'reorder: saved — the list shows the order that landed (source: the page reported the write landed)');
-    return;
+    return true;
   }
   reorderError.value = 'That new order was not saved, so these blocks are back in the order the server has. The “Not saved” notice says why.';
+  // The notice above is on screen for anyone reading it; the live region is
+  // the only thing that reaches a reader who heard the move announced and
+  // would otherwise be told nothing when it was taken back.
+  announce(`Not saved: ${blockTypeName(moved.block.type)} block is back at position ${moved.from + 1} of ${before.length}, the order the server has.`);
   inlineEditLog('light', `reorder: not saved — the list is back in the order the server has (source: ${threw
-    ? `the rejected promise from this drag; the page's save handler threw "${threw?.message ?? threw}"`
+    ? `the rejected promise from this move; the page's save handler threw "${threw?.message ?? threw}"`
     : 'the page reported the write did not land; see ENTITY_WRITE_LOG_LEVEL for which refusal it was'})`);
+  return false;
+}
+
+// ─── Keyboard reordering (KOL-187) ───────────────────────────────────────────
+// KOL-178 left the accessibility half open: the handle was a bare
+// `<span class="drag-handle">⠿</span>`, so it took no focus, carried no name
+// and answered no key. A keyboard or screen-reader user could write a block,
+// edit it and delete it and never move it, and nothing announced that the row
+// could be moved at all.
+//
+// The write is the one that already exists. An arrow press builds the sequence
+// a drop would have produced and hands it to `applyReorder` — so the
+// whole-`blocks` payload, the `canReorder` gate, the in-flight lock, the
+// refetch-landed-under-the-move check and KOL-156's put-it-back-on-a-refusal
+// all hold unchanged, and a keyboard move is indistinguishable from a drag to
+// the server. Nothing is registered in `useKeyboardShortcuts`: that map owns
+// the app's *global* keys, and a binding that only fires while one handle has
+// focus is not one — it would also appear in the `?` cheatsheet as a key that
+// does nothing from anywhere else on the page.
+
+/** What the handle's accessible name calls a block: 'quote', 'timeline event'. */
+const blockTypeName = (type) => (BLOCK_TYPE_LABELS[type] ?? type).toLowerCase();
+
+/**
+ * The handle's accessible name. It says both halves of what a move needs: which
+ * block this handle moves, and where that block currently is — "Move quote
+ * block, 2 of 5" — because the position is the only feedback a non-visual user
+ * has that the last press did anything.
+ */
+const handleName = (block, index) =>
+  `Move ${blockTypeName(block.type)} block, ${index + 1} of ${draggableBlocks.value.length}`;
+
+/** What the live region says; empty until the first move. */
+const reorderStatus = ref('');
+const announce = (message) => { reorderStatus.value = message; };
+
+/**
+ * The handle elements by block id, so a move can put focus back on the handle
+ * it moved. Not a ref: nothing renders this, and a reactive Map here would
+ * re-run the render that writes it.
+ */
+const handleEls = new Map();
+function registerHandle(id, el) {
+  if (el) handleEls.set(id, el);
+  else handleEls.delete(id);
+}
+function focusHandle(id) {
+  handleEls.get(id)?.focus?.();
+}
+
+/**
+ * An arrow key on a block's move handle: one slot per press, through the same
+ * setter a drop goes through.
+ *
+ * Focus is put back on the handle after each repaint. Vue reuses the keyed
+ * element and re-inserts it, and re-inserting a focused element drops focus to
+ * the body — so without this the *second* press of a run would have nothing
+ * focused to fire from, and walking a block down a list would take one press
+ * and a re-tab per slot.
+ */
+async function moveByKey(block, delta, keyName) {
+  const source = keySource(keyName);
+  const current = draggableBlocks.value;
+  const from = current.findIndex(b => b._id === block._id);
+  const to = from + delta;
+
+  if (from === -1 || to < 0 || to >= current.length) {
+    const why = from === -1
+      ? 'that block is no longer in this list'
+      : `that block is already ${delta < 0 ? 'first' : 'last'} in this list`;
+    if (from !== -1) {
+      announce(`${blockTypeName(block.type)} block is already ${delta < 0 ? 'first' : 'last'} of ${current.length}; nothing moved.`);
+    }
+    inlineEditLog('light', `reorder: nothing written — ${why} (source: ${source})`);
+    return;
+  }
+
+  const sequence = [...current];
+  const [moving] = sequence.splice(from, 1);
+  sequence.splice(to, 0, moving);
+
+  // `applyReorder` paints the new order synchronously and only then awaits the
+  // write, so focus is restored twice: once over the optimistic paint, and
+  // again over whatever the answer did to it — a landed write arrives as new
+  // props, a refused one puts the old order back.
+  const settled = applyReorder(sequence, source);
+  await nextTick();
+  focusHandle(block._id);
+  await settled;
+  await nextTick();
+  focusHandle(block._id);
 }
 
 /**
@@ -562,6 +693,12 @@ function addBlock(type) {
   position: absolute;
   top: 14px;
   left: -18px;
+  /* It is a <button> since KOL-187; these four keep it looking like the span
+     it replaced rather than a browser-chrome button. */
+  background: none;
+  border: none;
+  padding: 0;
+  font-family: inherit;
   color: #2d2d2d;
   cursor: grab;
   font-size: 14px;
@@ -573,6 +710,29 @@ function addBlock(type) {
 }
 .block-wrap:hover .drag-handle { color: #777; }
 .drag-handle:active { cursor: grabbing; }
+/* The handle is near-invisible until the row is hovered, which a keyboard user
+   never does: focus has to light it the way hover does, and show where it is. */
+.drag-handle:focus-visible {
+  color: #e0e0e0;
+  outline: 1px solid #777;
+  outline-offset: 3px;
+  border-radius: 3px;
+}
+
+/* The live region carries the move for a screen reader only; `display: none`
+   and `visibility: hidden` would take it out of the accessibility tree with
+   the layout, so it is clipped instead. */
+.reorder-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
 
 .drag-ghost { opacity: 0.4; }
 

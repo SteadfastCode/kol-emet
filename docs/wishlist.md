@@ -7,8 +7,13 @@ Unordered backlog of ideas and nice-to-haves. Not committed to, just captured.
 - ✅ `?` cheatsheet overlay for the shortcuts, derived from the binding map — shipped 2026-10-10 (KOL-072); user-configurable bindings are still open
 - Mobile-optimized layout
 - ✅ Drag-to-reorder blocks in the entity detail panel, over the same `vuedraggable` handle the
-  whole-entity editor uses, handed up as one whole-`blocks` write — shipped 2026-12-11 (KOL-178);
-  **keyboard reordering is still open** — the accessibility half, which wants the shortcut map (KOL-072)
+  whole-entity editor uses, handed up as one whole-`blocks` write — shipped 2026-12-11 (KOL-178).
+  The accessibility half shipped 2026-12-19 (KOL-187): the handle is a `<button>` named for the
+  block and its position ("Move quote block, 2 of 5") on both surfaces, the arrow keys move it one
+  slot per press with focus kept on the handle, and the move is announced in an `aria-live` region.
+  A handle-local binding is deliberately **not** in the `useKeyboardShortcuts` map — that map owns
+  the app's global keys and renders the `?` cheatsheet from them. **User-configurable bindings are
+  still open** (KOL-072)
 - Resize handle on the list/panel split boundary
 - Entry detail panel — full styling polish pass (in progress)
 
