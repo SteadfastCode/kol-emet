@@ -65,7 +65,7 @@
     "KOL-187": {
       "order": 4,
       "title": "Reordering a block needs a mouse: the drag handle is an unfocusable span",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-187",
