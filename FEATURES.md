@@ -65,7 +65,7 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [ ] **(KOL-187) Reordering a block needs a mouse: the drag handle is an unfocusable span**
+- [x] **(KOL-187) Reordering a block needs a mouse: the drag handle is an unfocusable span**
   KOL-178 put reordering in the detail panel over `vuedraggable`, and `docs/wishlist.md` records what it left: "**keyboard
   reordering is still open** — the accessibility half". The handle is a bare `<span class="drag-handle">⠿</span>`
   (`client/src/components/BlockList.vue:52-56`, and the same markup in
