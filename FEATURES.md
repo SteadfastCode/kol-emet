@@ -67,31 +67,6 @@ registration, or removes a feature.
   for `diff-policy`).
 
 
-- [x] **(KOL-190) The list/detail split is a fixed width, and nothing can move it**
-  `docs/wishlist.md` carries it under Frontend — UX: "Resize handle on the list/panel split boundary". Nothing in the
-  client resizes anything — `grep -rn resize client/src` finds only `resize: vertical` on textareas and the graph's
-  window handler — so the sidebar list and the sliding detail panel split at whatever the stylesheet says, on every
-  screen. A long title is truncated in a narrow list while a wide panel renders one column of text, and the reader has
-  no way to trade one for the other.
-  Build: a separator between the list and the panel, carrying `role="separator"`, `aria-orientation="vertical"` and
-  `aria-valuenow`/`aria-valuemin`/`aria-valuemax` in percent, with an accessible name that says what it moves. It is
-  focusable and the arrow keys move it one step per press with focus kept, `Home`/`End` jump to the bounds — the rule
-  KOL-187 set for the block handle: a control that only a pointer can reach is not shipped. The width is a CSS custom
-  property on the layout root, clamped to a minimum on both sides so neither pane can be dragged away, and persisted
-  per browser in `localStorage` (a window dimension is a property of the screen in front of the reader, not of the
-  account — the same reason the log levels live there). A stored value that is absent, unparseable or out of range
-  falls back to today's default rather than rendering a broken layout. The separator is not rendered at all in the
-  mobile single-column mode, where there is no split to move.
-  Files: `client/src/components/WikiLayout.vue` (the split, its CSS and the stored width — a small composable under
-  `client/src/composables/` if it does not fit), `client/src/components/WikiLayout.test.js`.
-  Verify: `cd client && yarn test --run` with cases for: a pointer drag changing the width and clamping at both ends;
-  an arrow press moving it one step with focus still on the separator; `Home`/`End` reaching each bound; the stored
-  width restored on mount; a corrupt or out-of-range stored value falling back to the default and writing nothing; the
-  separator absent in mobile portrait; and the move logged at `light` naming the key or the pointer as its source.
-  `cd client && yarn build`; `cd server && yarn test` unchanged — no server file is touched.
-  Out of scope: resizing the chat panel, the generator overlay or the graph; a per-account stored width (it would need
-  a user-preferences surface the product does not have — see the shortcuts half of KOL-072); the mobile layout itself;
-  and the right-edge minimized-panel taskbar.
 
 ## Proposed
 
@@ -233,6 +208,31 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-190) The list/detail split is a fixed width, and nothing can move it** (routine 2026-12-22, 4faba5c)
+  `docs/wishlist.md` carries it under Frontend — UX: "Resize handle on the list/panel split boundary". Nothing in the
+  client resizes anything — `grep -rn resize client/src` finds only `resize: vertical` on textareas and the graph's
+  window handler — so the sidebar list and the sliding detail panel split at whatever the stylesheet says, on every
+  screen. A long title is truncated in a narrow list while a wide panel renders one column of text, and the reader has
+  no way to trade one for the other.
+  Build: a separator between the list and the panel, carrying `role="separator"`, `aria-orientation="vertical"` and
+  `aria-valuenow`/`aria-valuemin`/`aria-valuemax` in percent, with an accessible name that says what it moves. It is
+  focusable and the arrow keys move it one step per press with focus kept, `Home`/`End` jump to the bounds — the rule
+  KOL-187 set for the block handle: a control that only a pointer can reach is not shipped. The width is a CSS custom
+  property on the layout root, clamped to a minimum on both sides so neither pane can be dragged away, and persisted
+  per browser in `localStorage` (a window dimension is a property of the screen in front of the reader, not of the
+  account — the same reason the log levels live there). A stored value that is absent, unparseable or out of range
+  falls back to today's default rather than rendering a broken layout. The separator is not rendered at all in the
+  mobile single-column mode, where there is no split to move.
+  Files: `client/src/components/WikiLayout.vue` (the split, its CSS and the stored width — a small composable under
+  `client/src/composables/` if it does not fit), `client/src/components/WikiLayout.test.js`.
+  Verify: `cd client && yarn test --run` with cases for: a pointer drag changing the width and clamping at both ends;
+  an arrow press moving it one step with focus still on the separator; `Home`/`End` reaching each bound; the stored
+  width restored on mount; a corrupt or out-of-range stored value falling back to the default and writing nothing; the
+  separator absent in mobile portrait; and the move logged at `light` naming the key or the pointer as its source.
+  `cd client && yarn build`; `cd server && yarn test` unchanged — no server file is touched.
+  Out of scope: resizing the chat panel, the generator overlay or the graph; a per-account stored width (it would need
+  a user-preferences surface the product does not have — see the shortcuts half of KOL-072); the mobile layout itself;
+  and the right-edge minimized-panel taskbar.
 - [x] **(KOL-189) The entity-type pair on a relationship type is decoration: nothing sets it and nothing reads it** (routine 2026-12-22, 6c12539)
   `RelationshipType` has carried `sourceCategory` and `targetCategory` since the registry shipped, and
   `server/src/routes/relationshipTypes.js` accepts both on POST and PUT and validates them against the workspace's
