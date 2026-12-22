@@ -67,7 +67,7 @@ registration, or removes a feature.
   for `diff-policy`).
 
 
-- [ ] **(KOL-190) The list/detail split is a fixed width, and nothing can move it**
+- [x] **(KOL-190) The list/detail split is a fixed width, and nothing can move it**
   `docs/wishlist.md` carries it under Frontend — UX: "Resize handle on the list/panel split boundary". Nothing in the
   client resizes anything — `grep -rn resize client/src` finds only `resize: vertical` on textareas and the graph's
   window handler — so the sidebar list and the sliding detail panel split at whatever the stylesheet says, on every

@@ -62,13 +62,13 @@
       "runId": null,
       "lastFail": null
     },
-    "KOL-189": {
+    "KOL-190": {
       "order": 4,
-      "title": "The entity-type pair on a relationship type is decoration: nothing sets it and nothing reads it",
-      "status": "done",
+      "title": "The list/detail split is a fixed width, and nothing can move it",
+      "status": "claimed",
       "attempts": 1,
       "cluster": null,
-      "branch": "routine/item/KOL-189",
+      "branch": "routine/item/KOL-190",
       "dependsOn": [],
       "needsHuman": false,
       "proposed": false,
@@ -76,30 +76,12 @@
       "distribute": null,
       "coldReview": false,
       "notBefore": null,
-      "claimedAtUtc": "2026-12-22T09:55:24.189Z",
+      "claimedAtUtc": "2026-12-22T10:21:58.418Z",
       "runId": "2026-12-22T09:53:37.403Z",
       "lastFail": null
     },
-    "KOL-190": {
-      "order": 5,
-      "title": "The list/detail split is a fixed width, and nothing can move it",
-      "status": "pending",
-      "attempts": 0,
-      "cluster": null,
-      "branch": null,
-      "dependsOn": [],
-      "needsHuman": false,
-      "proposed": false,
-      "priority": false,
-      "distribute": null,
-      "coldReview": false,
-      "notBefore": null,
-      "claimedAtUtc": null,
-      "runId": null,
-      "lastFail": null
-    },
     "KOL-014": {
-      "order": 6,
+      "order": 5,
       "title": "Per-user MCP identity instead of the global Settings.mcpUserId singleton",
       "status": "pending",
       "attempts": 0,
@@ -117,7 +99,7 @@
       "lastFail": null
     },
     "KOL-018": {
-      "order": 7,
+      "order": 6,
       "title": "Post-trial self-hosted fallback",
       "status": "pending",
       "attempts": 0,
@@ -135,7 +117,7 @@
       "lastFail": null
     },
     "KOL-019": {
-      "order": 8,
+      "order": 7,
       "title": "Lift the ChangeLog 30-day TTL for versioned workspaces",
       "status": "pending",
       "attempts": 0,
@@ -153,7 +135,7 @@
       "lastFail": null
     },
     "KOL-125": {
-      "order": 9,
+      "order": 8,
       "title": "A local model is configured by a URL, not an API key: Ollama as a first-class provider",
       "status": "pending",
       "attempts": 0,
@@ -171,7 +153,7 @@
       "lastFail": null
     },
     "KOL-191": {
-      "order": 10,
+      "order": 9,
       "title": "\"Delete it permanently\" is armed and dead while the workspace read is in flight or has failed",
       "status": "pending",
       "attempts": 0,
@@ -189,7 +171,7 @@
       "lastFail": null
     },
     "KOL-192": {
-      "order": 11,
+      "order": 10,
       "title": "Tagging several entities at once",
       "status": "pending",
       "attempts": 0,
@@ -207,7 +189,7 @@
       "lastFail": null
     },
     "KOL-193": {
-      "order": 12,
+      "order": 11,
       "title": "A write to a nested group never reaches the entities of a sibling subgroup",
       "status": "pending",
       "attempts": 0,
@@ -222,6 +204,24 @@
       "notBefore": null,
       "claimedAtUtc": null,
       "runId": null,
+      "lastFail": null
+    },
+    "KOL-189": {
+      "order": null,
+      "title": "The entity-type pair on a relationship type is decoration: nothing sets it and nothing reads it",
+      "status": "done",
+      "attempts": 1,
+      "cluster": null,
+      "branch": "routine/item/KOL-189",
+      "dependsOn": [],
+      "needsHuman": false,
+      "proposed": false,
+      "priority": false,
+      "distribute": null,
+      "coldReview": false,
+      "notBefore": null,
+      "claimedAtUtc": "2026-12-22T09:55:24.189Z",
+      "runId": "2026-12-22T09:53:37.403Z",
       "lastFail": null
     },
     "KOL-188": {
