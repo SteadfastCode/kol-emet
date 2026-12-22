@@ -75,19 +75,39 @@ import { computed, ref, useId } from 'vue';
  *   **The list is only ever open while the field has focus**, so no two of the
  *   seven can be open at once and a form with several of them is readable.
  *
+ * A fourth, added with the entity-type pair (KOL-189): **`preferred` is a band,
+ * not a filter.** A relationship type carries `sourceCategory` and
+ * `targetCategory`, and the parent knows the ordered pair of entities a given
+ * field is about, so it can say which of the words belong to that pair. Those
+ * come first and the rest still come — hiding a mismatched word would stop a
+ * legitimate link the vocabulary has no row for, which is the opposite of what
+ * a suggestion list is for. The band is applied **before** the
+ * prefix-then-substring order above, so a typed prefix still wins inside each
+ * band rather than across them, and a parent that cannot work out the pair
+ * passes nothing and gets exactly the ordering this field always had.
+ *
  * Tiered debug logging: set localStorage.RELATIONSHIP_TYPE_LOG_LEVEL to
  * off | light | normal | verbose (default light) — the same key the settings
  * group and the server route read.
  *   light   — every change the list makes to a field, naming the field, what
- *             made the change (click or keyboard) and the old value
+ *             made the change (click or keyboard), which band the word came
+ *             from and the old value
  *   normal  — light, plus the list opening and closing
- *   verbose — normal, plus the matches computed for each keystroke
+ *   verbose — normal, plus the matches computed for each keystroke, and the
+ *             preferred band they were ranked against
  */
 
 const props = defineProps({
   modelValue: { type: String, default: '' },
   /** The vocabulary to offer, already filtered to this field's `scope`. */
   options: { type: Array, default: () => [] },
+  /**
+   * The names of `options` that belong to this field's ordered entity-type pair
+   * (KOL-189) — offered first, never alone. Matched case-insensitively against
+   * `options`; names it does not hold are ignored. Empty means "the pair is not
+   * known here", which is this field's original flat ordering.
+   */
+  preferred: { type: Array, default: () => [] },
   placeholder: { type: String, default: '' },
   /** Names the field in the log lines and to a screen reader. */
   ariaLabel: { type: String, required: true },
@@ -118,24 +138,42 @@ const activeIndex = ref(-1);
 const listId = useId();
 const optionId = (i) => `${listId}-option-${i}`;
 
+/** The lower-cased `preferred` names, for a case-insensitive band test. */
+const preferredSet = computed(() => new Set(
+  props.preferred
+    .filter(name => typeof name === 'string' && name.trim())
+    .map(name => name.toLowerCase()),
+));
+
+/** Whether `name` is in this field's preferred band. */
+function isPreferred(name) {
+  return preferredSet.value.has(String(name).toLowerCase());
+}
+
 /**
  * Prefix matches first, then substring, case-insensitively — the tag field's
  * order, which puts what was most likely meant at the top. The name the field
  * already holds is dropped: offering the value back is a row that does nothing.
+ *
+ * Four buckets rather than two since KOL-189: `preferred` splits the matches
+ * into the words that belong to this field's entity-type pair and the rest, and
+ * that split is applied **before** the prefix-then-substring order — so a typed
+ * prefix still wins inside each band, and a word the pair does not name is
+ * ranked down rather than hidden. With no `preferred` the first two buckets are
+ * empty and this is exactly the two-bucket order it always was.
  */
 const suggestions = computed(() => {
   const query = props.modelValue.trim().toLowerCase();
-  const prefix = [];
-  const substring = [];
+  const buckets = [[], [], [], []];   // preferred prefix, preferred substring, then the rest
   for (const name of props.options) {
     if (typeof name !== 'string' || !name.trim()) continue;
     const lower = name.toLowerCase();
     if (lower === query) continue;
     const at = lower.indexOf(query);
     if (at < 0) continue;
-    (at === 0 ? prefix : substring).push(name);
+    buckets[(preferredSet.value.has(lower) ? 0 : 2) + (at === 0 ? 0 : 1)].push(name);
   }
-  return [...prefix, ...substring].slice(0, MAX_SUGGESTIONS);
+  return buckets.flat().slice(0, MAX_SUGGESTIONS);
 });
 
 const open = computed(() => focused.value && !dismissed.value && suggestions.value.length > 0);
@@ -147,7 +185,7 @@ function onInput(value) {
   dismissed.value = false;
   activeIndex.value = -1;
   emit('update:modelValue', value);
-  log('verbose', `"${props.ariaLabel}" typed "${value}" → ${suggestions.value.join(', ') || '(no match)'}`);
+  log('verbose', `"${props.ariaLabel}" typed "${value}" → ${suggestions.value.join(', ') || '(no match)'}${props.preferred.length ? ` (preferred band: ${props.preferred.join(', ')})` : ' (no preferred band: this field\'s entity-type pair is not known)'}`);
 }
 
 function onArrow(event, delta) {
@@ -189,7 +227,11 @@ function choose(name, source) {
   activeIndex.value = -1;
   dismissed.value = false;
   emit('update:modelValue', name);
-  log('light', `"${props.ariaLabel}" set by a ${source} suggestion "${name}": "${previous}" -> "${name}"`);
+  // The band is part of *where the change came from*: a word taken out of the
+  // preferred band is the entity-type pair doing its job, and one taken from
+  // below it is the pair being overruled, which is the case worth seeing.
+  const band = props.preferred.length ? `${isPreferred(name) ? 'preferred' : 'unranked'} ` : '';
+  log('light', `"${props.ariaLabel}" set by a ${band}${source} suggestion "${name}": "${previous}" -> "${name}"`);
 }
 </script>
 

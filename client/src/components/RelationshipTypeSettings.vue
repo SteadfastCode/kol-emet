@@ -7,6 +7,12 @@
       its edges from this list too. Renaming a type changes what is offered from now on; labels
       already stored on groups and members keep the words they were given.
     </p>
+    <p class="rtype-note">
+      A type can also name the two <strong>entity types</strong> it links — <em>Service → Team</em>.
+      Where a label field is about that pair, the types that match it are offered first; the rest
+      are still offered, because a label the vocabulary has no row for is how the next one gets in.
+      <em>any</em> on either side matches every entity type.
+    </p>
 
     <p v-if="loading" class="rtype-note">Loading…</p>
     <p v-else-if="loadError" class="rtype-error" role="alert">
@@ -40,6 +46,41 @@
             :disabled="!!busy"
           >
             <option v-for="s in SCOPES" :key="s" :value="s">{{ SCOPE_LABELS[s] }}</option>
+          </select>
+          <!-- The entity-type pair (KOL-189). `null` is "any", and it is a real null rather than
+               the empty string a bare `<option value="">` would bind: `''` is not a category this
+               or any workspace holds, so the server's registry check would refuse the write. A
+               stored name the registry no longer holds is offered as a *disabled* option, so the
+               select still shows what the row actually says instead of silently re-pointing it at
+               the first type in the list. -->
+          <select
+            v-model="draft.sourceCategory"
+            class="rtype-input rtype-select rtype-select-source"
+            :aria-label="`Entity type ${t.name} links from`"
+            :disabled="!!busy"
+          >
+            <option :value="null">any</option>
+            <option
+              v-for="c in categoryOptions(t.sourceCategory)"
+              :key="c.name"
+              :value="c.name"
+              :disabled="c.missing"
+            >{{ c.name }}</option>
+          </select>
+          <span class="rtype-arrow" aria-hidden="true">→</span>
+          <select
+            v-model="draft.targetCategory"
+            class="rtype-input rtype-select rtype-select-target"
+            :aria-label="`Entity type ${t.name} links to`"
+            :disabled="!!busy"
+          >
+            <option :value="null">any</option>
+            <option
+              v-for="c in categoryOptions(t.targetCategory)"
+              :key="c.name"
+              :value="c.name"
+              :disabled="c.missing"
+            >{{ c.name }}</option>
           </select>
           <button type="submit" class="mini" :disabled="!!busy || !draft.name.trim()">
             {{ busy === t._id ? 'Saving…' : 'Save' }}
@@ -104,6 +145,7 @@ import {
   createRelationshipType, deleteRelationshipType, getRelationshipTypes, updateRelationshipType,
   SCOPES, SCOPE_LABELS,
 } from '../api/relationshipTypes.js';
+import { useEntityTypes } from '../composables/useEntityTypes.js';
 
 /**
  * The Relationship types group in Settings (KOL-159) — the vocabulary's only screen.
@@ -117,7 +159,7 @@ import {
  * them, let alone add to them. This group and the suggestion lists in
  * `RelationshipsSection.vue` are the two halves of giving them back.
  *
- * Four decisions are in here:
+ * Five decisions are in here:
  *
  *   **`scope` is a field on the screen, not a detail.** A relationship carries
  *   labels in two places and they are different vocabularies — a group is a
@@ -158,20 +200,39 @@ import {
  *   of it here — "Owns" beside "owned by" is the drift this screen exists to
  *   stop — so rendering it as an error would claim nothing happened.
  *
+ *   **The entity-type pair is editable, over the shared registry** (KOL-189).
+ *   `sourceCategory` and `targetCategory` had been on the model since the
+ *   registry shipped and both writes accepted them, and this screen only
+ *   *rendered* the pair — so the only values any workspace had were the ones
+ *   its template seeded, and nobody could change one or set it on a type they
+ *   added. The two selects are over `useEntityTypes`, the same shared registry
+ *   the Entity types group above reads and patches, so there is no second fetch
+ *   and a type renamed there is named correctly here on the next open. Three
+ *   things fall out of it: **`any` binds a real `null`**, not the `''` a bare
+ *   `<option value="">` would give, because `''` is not an entity type in any
+ *   workspace and `runValidators` on the route would refuse the write; a
+ *   **stored name the registry no longer holds is a disabled option**, so a
+ *   pair that has drifted still renders as what the row says rather than
+ *   silently re-pointing at the first type in the list; and the patch carries
+ *   only the halves that changed, as the name and the scope do.
+ *
  * Gated on `canWrite`: a viewer gets the list and no control at all, because
  * `requireWriteRole` refuses all three writes with 403 (KOL-150).
  *
- * Out of scope, and deliberately: editing `sourceCategory`/`targetCategory`
- * (the row shows them; narrowing suggestions by them is its own item), a rename
- * cascading onto the labels already stored on groups and members, and inverse
- * pairs or directionality.
+ * Out of scope, and deliberately: the pair on the **add** form (a type is added
+ * with a name and a scope and given its pair through Save, which is the one
+ * write the route takes it on), refusing a *save* whose label contradicts the
+ * pair — the vocabulary is advice, not a constraint — a rename cascading onto
+ * the labels already stored on groups and members, and inverse pairs or
+ * directionality.
  *
  * Tiered debug logging: set localStorage.RELATIONSHIP_TYPE_LOG_LEVEL to
  * off | light | normal | verbose (default light) — the same key the suggestion
  * lists and the server route read, so one setting narrates a write end to end.
  *   light   — every write sent from here and how it ended, naming the control
- *             that started it and, for a refusal, the status, the server's own
- *             sentence and the row a 409 named as holding the name
+ *             that started it, the entity-type pair it moved and what it moved
+ *             off, and, for a refusal, the status, the server's own sentence
+ *             and the row a 409 named as holding the name
  *   normal  — light, plus the load and the patch a save actually sent (a save
  *             that posts nothing because nothing changed is the quiet failure)
  *   verbose — normal, plus each row the list was built from, with its scope
@@ -220,7 +281,7 @@ const loading      = ref(true);
 const loadError    = ref('');
 const editingId    = ref(null);   // the type whose rename form is open
 const confirmingId = ref(null);   // the type whose Remove is armed
-const draft        = ref({ name: '', scope: 'member' });
+const draft        = ref({ name: '', scope: 'member', sourceCategory: null, targetCategory: null });
 const newName      = ref('');
 const newScope     = ref('member');
 const busy         = ref(null);   // null, or the id a request is in flight for
@@ -229,6 +290,44 @@ const warning      = ref({ id: null, message: '' });
 const addError     = ref('');
 
 const SESSION_EXPIRED = 'Your session has expired. Sign in again to manage relationship types.';
+
+/**
+ * The workspace's entity types — the names a `sourceCategory` or a
+ * `targetCategory` may take (KOL-189).
+ *
+ * The *shared* registry, not a fetch of this screen's own: `useEntityTypes` is
+ * module-level, `WikiLayout` loads it on mount and the `entity-type:*` frames
+ * keep it honest, and the Entity types group directly above reads and patches
+ * that same list. A second request for it here would be a copy that goes stale
+ * the moment the group above renames something.
+ *
+ * An empty registry (a workspace that predates it, or a load that failed)
+ * leaves the two selects offering `any` and whatever each row already stores —
+ * the pair cannot be *set* then, but the screen still says what it is.
+ */
+const { names: entityTypeNames } = useEntityTypes();
+
+/**
+ * The options for one category select, beside the `any` the template renders
+ * first: every entity type the workspace has, plus `stored` itself as a
+ * **disabled** option when the registry no longer holds it.
+ *
+ * Without that last part a select bound to a name that is not among its options
+ * renders as blank and the first write from the row would quietly re-point the
+ * pair at whatever the user happened to leave selected. The row's own value is
+ * what the row says, so it is shown — and shown as unselectable, since the
+ * route would refuse it: `runValidators` holds a category to the registry.
+ */
+function categoryOptions(stored) {
+  const registered = entityTypeNames.value.filter(n => typeof n === 'string' && n.trim());
+  const held = typeof stored === 'string' && stored.trim() ? stored : null;
+  const options = registered.map(name => ({ name, missing: false }));
+  if (held && !registered.includes(held)) options.unshift({ name: held, missing: true });
+  return options;
+}
+
+/** A row's pair as the log writes it — `any` for each half it leaves open. */
+const pairOf = t => `${t?.sourceCategory ?? 'any'} → ${t?.targetCategory ?? 'any'}`;
 
 /** Group labels first, then member roles, each by name — the two vocabularies, kept apart. */
 const rows = computed(() => {
@@ -269,7 +368,21 @@ function startEdit(t) {
   reset();
   warning.value = { id: null, message: '' };
   editingId.value = t._id;
-  draft.value = { name: t.name, scope: t.scope === 'group' ? 'group' : 'member' };
+  draft.value = {
+    name: t.name,
+    scope: t.scope === 'group' ? 'group' : 'member',
+    // `?? null` rather than the stored value as it comes: an older row may carry
+    // `undefined`, and the selects bind `null` for "any".
+    sourceCategory: t.sourceCategory ?? null,
+    targetCategory: t.targetCategory ?? null,
+  };
+  // Said once, when the form opens, rather than from the render that offers the
+  // option: at `light` this is the drift worth knowing about, not a per-frame fact.
+  const drifted = [t.sourceCategory, t.targetCategory]
+    .filter(c => typeof c === 'string' && c.trim() && !entityTypeNames.value.includes(c));
+  if (drifted.length) {
+    log('light', `"${t.name}" names ${drifted.map(c => `"${c}"`).join(' and ')}, which this workspace has no entity type for: shown as a disabled option, unchanged until something else is chosen (source: Settings → Relationship types → Rename)`);
+  }
 }
 
 function startRemove(t) {
@@ -333,6 +446,12 @@ function patchFor(t) {
   if (name && name !== t.name) patch.name = name;
   const stored = t.scope === 'group' ? 'group' : 'member';
   if (draft.value.scope !== stored) patch.scope = draft.value.scope;
+  // Each half of the pair on its own, against the stored value normalised the
+  // way the selects bind it, so clearing one to "any" is `null` in the body and
+  // the other half is not sent at all (KOL-189).
+  for (const field of ['sourceCategory', 'targetCategory']) {
+    if (draft.value[field] !== (t[field] ?? null)) patch[field] = draft.value[field];
+  }
   return Object.keys(patch).length ? patch : null;
 }
 
@@ -357,7 +476,10 @@ async function save(t) {
     const updated = await updateRelationshipType(t._id, patch);
     const row = updated ?? { _id: t._id, ...t, ...patch };
     replaceRow(row);
-    log('light', `saved "${t.name}" → "${updated?.name ?? patch.name ?? t.name}" scope ${updated?.scope ?? patch.scope ?? t.scope} (source: Settings → Relationship types → Save)`);
+    const pairNote = ('sourceCategory' in patch || 'targetCategory' in patch)
+      ? ` pair "${pairOf(t)}" → "${pairOf(row)}"`
+      : '';
+    log('light', `saved "${t.name}" → "${updated?.name ?? patch.name ?? t.name}" scope ${updated?.scope ?? patch.scope ?? t.scope}${pairNote} (source: Settings → Relationship types → Save)`);
     // `from` is the name this tab's open panel still has in its suggestions.
     emit('changed', {
       kind: 'updated',
@@ -477,6 +599,8 @@ async function add() {
 }
 .rtype-input:focus { outline: none; border-color: #3a3a3a; }
 .rtype-select { flex: 0 0 auto; }
+.rtype-select option:disabled { color: #666; }
+.rtype-arrow { flex: 0 0 auto; font-size: 12px; color: #777; }
 
 .mini {
   flex-shrink: 0;
