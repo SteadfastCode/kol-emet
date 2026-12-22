@@ -14,7 +14,12 @@ Unordered backlog of ideas and nice-to-haves. Not committed to, just captured.
   A handle-local binding is deliberately **not** in the `useKeyboardShortcuts` map — that map owns
   the app's global keys and renders the `?` cheatsheet from them. **User-configurable bindings are
   still open** (KOL-072)
-- Resize handle on the list/panel split boundary
+- Resize handle on the list/panel split boundary — ✅ shipped 2026-12-22 (KOL-190): a focusable
+  `role="separator"` on the boundary, moved by a drag, by the arrow keys one step per press and by
+  `Home`/`End` to each bound, with the width a percentage on the layout root clamped to 15–75% and
+  kept per browser in `localStorage`. **Resizing the chat panel, the generator overlay and the
+  graph is still open**, as is a per-account width (that one needs the user-preferences surface the
+  shortcuts half of KOL-072 is still waiting on)
 - Entry detail panel — full styling polish pass (in progress)
 
 ## Frontend — Features
