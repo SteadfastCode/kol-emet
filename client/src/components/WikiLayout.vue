@@ -1,5 +1,9 @@
 <template>
-  <div :class="['wiki-root', { 'panel-open': !!activePanelId, 'chat-open': chatOpen, 'settings-open': settingsOpen }, `tab-${mobileTab}`]">
+  <div
+    ref="layoutEl"
+    :class="['wiki-root', { 'panel-open': !!activePanelId, 'chat-open': chatOpen, 'settings-open': settingsOpen, resizing: splitDragging }, `tab-${mobileTab}`]"
+    :style="{ '--list-width': `${splitWidth}%` }"
+  >
     <!-- Full-width list -->
     <div class="list-view">
       <EntitySidebar
@@ -33,6 +37,35 @@
         @shortcuts="showShortcuts"
       />
     </div>
+
+    <!-- The split boundary (KOL-190). It carries the whole control: a pointer drag, the arrow
+         keys one step per press, and `Home`/`End` to each bound — because a control only a
+         pointer can reach is not shipped (the rule KOL-187 set for the block's move handle).
+
+         `role="separator"` with a `tabindex` is the window-splitter pattern: the value it
+         reports is the *list* pane's share of the window, in percent, which is the same number
+         `--list-width` carries and the same one `localStorage` keeps. Rendered only while there
+         is a split to move — the panel is open, and this is not the mobile single-column mode,
+         where the tab bar shows one pane at a time and there is no boundary at all. -->
+    <div
+      v-if="activePanelId && !splitSingleColumn"
+      ref="separatorEl"
+      class="split-separator"
+      :class="{ dragging: splitDragging }"
+      role="separator"
+      tabindex="0"
+      aria-orientation="vertical"
+      :aria-label="SPLIT_LABEL"
+      :aria-valuenow="splitWidth"
+      :aria-valuemin="SPLIT_MIN_PCT"
+      :aria-valuemax="SPLIT_MAX_PCT"
+      :title="SPLIT_LABEL"
+      @pointerdown="onSeparatorPointerDown"
+      @keydown.left.prevent="nudgeSplit(-1, 'Left arrow')"
+      @keydown.right.prevent="nudgeSplit(1, 'Right arrow')"
+      @keydown.home.prevent="jumpSplit('min', 'Home')"
+      @keydown.end.prevent="jumpSplit('max', 'End')"
+    ></div>
 
     <!-- Detail panel -->
     <Transition name="panel">
@@ -681,6 +714,7 @@ import { useEvents } from '../composables/useEvents.js';
 import { useToasts } from '../composables/useToasts.js';
 import { useEntityTypes } from '../composables/useEntityTypes.js';
 import { useKeyboardShortcuts } from '../composables/useKeyboardShortcuts.js';
+import { SPLIT_MAX_PCT, SPLIT_MIN_PCT, useSplitWidth } from '../composables/useSplitWidth.js';
 
 const EDITOR_ID = '__new_entity__';
 
@@ -750,6 +784,41 @@ const questionsRef = ref(null);
 const generatorOpen = ref(false);
 const cheatsheetOpen = ref(false);
 const mobileTab = ref('list'); // 'list' | 'detail' | 'chat' | 'settings'
+
+// ─── The list/detail split (KOL-190) ─────────────────────────────────────────
+// The width itself, where it is stored and what may move it all live in the
+// composable; what lives here is the boundary the reader actually grabs.
+const layoutEl = ref(null);
+const separatorEl = ref(null);
+const {
+  width: splitWidth,
+  dragging: splitDragging,
+  singleColumn: splitSingleColumn,
+  startDrag,
+  nudge: nudgeSplit,
+  jumpTo: jumpSplit,
+} = useSplitWidth(layoutEl);
+
+/**
+ * The separator's accessible name. It says what moves rather than what the
+ * control is: "separator" is already the role, and a name of "Separator" would
+ * tell a screen-reader user nothing about which two things it sits between.
+ */
+const SPLIT_LABEL = 'Resize the entity list and the detail panel';
+
+/**
+ * Focus is taken explicitly, because the default action is refused. A pointer
+ * going down on a 6px gutter would otherwise start a text selection that runs
+ * across both panes for the length of the drag — and `preventDefault` on
+ * `pointerdown` is also what suppresses the focus the browser would have moved
+ * here on its own, so the two go together: a reader who grabs the separator
+ * with the mouse can carry on with the arrow keys.
+ */
+function onSeparatorPointerDown(event) {
+  event.preventDefault();
+  separatorEl.value?.focus?.();
+  startDrag(event);
+}
 
 // The settings overlay. On mobile portrait, settings is the 'settings' tab
 // instead, and this class has no effect there (see the styles).
@@ -2362,6 +2431,22 @@ provide('openSnapshot', openSnapshot);
   height: 100vh;
   overflow: hidden;
   position: relative;
+  /* The split, as the list pane's share of the window (KOL-190). Written over
+     inline from the stored width on every render; the value here is the
+     fallback for a root that somehow renders without one, and is the same
+     SPLIT_DEFAULT_PCT the composable falls back to. */
+  --list-width: 25%;
+}
+/* A drag is hundreds of width changes a second. The 0.3s ease below is for the
+   panel *opening*; left on during a drag it makes the separator lag the pointer
+   by a third of a second, which reads as the layout fighting back. */
+.wiki-root.resizing .list-view,
+.wiki-root.resizing .detail-panel {
+  transition: none;
+}
+.wiki-root.resizing {
+  cursor: col-resize;
+  user-select: none;
 }
 
 /* List view — full width by default, shrinks when panel is open */
@@ -2372,7 +2457,42 @@ provide('openSnapshot', openSnapshot);
   transition: flex 0.3s ease;
 }
 .wiki-root.panel-open .list-view {
-  flex: 0 0 320px;
+  flex: 0 0 var(--list-width);
+}
+
+/* ─── The split boundary (KOL-190) ────────────────────────────────────────── */
+.split-separator {
+  flex: 0 0 6px;
+  align-self: stretch;
+  position: relative;
+  cursor: col-resize;
+  background: none;
+  border: none;
+  padding: 0;
+  /* The drag is ours: without this a touch drag scrolls the pane instead. */
+  touch-action: none;
+  z-index: 1;
+}
+/* The line is drawn on a pseudo-element so the hit target can be wider than it:
+   6px of grab area, a 1px-ish line to look at. */
+.split-separator::before {
+  content: '';
+  position: absolute;
+  inset: 0 2px;
+  border-radius: 2px;
+  background: transparent;
+  transition: background 0.12s ease;
+}
+.split-separator:hover::before,
+.split-separator.dragging::before {
+  background: #2a2a2a;
+}
+.split-separator:focus-visible {
+  outline: 2px solid #7ab4f5;
+  outline-offset: -1px;
+}
+.split-separator:focus-visible::before {
+  background: #2a2a2a;
 }
 
 /* Detail panel */

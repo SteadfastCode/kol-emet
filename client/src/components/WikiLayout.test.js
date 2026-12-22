@@ -38,6 +38,13 @@ import OpenQuestionPanel from './OpenQuestionPanel.vue';
 import ShortcutCheatsheet from './ShortcutCheatsheet.vue';
 import { SEARCH_DEBOUNCE_MS } from '../composables/useFilters.js';
 import { useKeyboardShortcuts } from '../composables/useKeyboardShortcuts.js';
+// The split's own rules — the bounds, the step, the default and the key the width is stored
+// under (KOL-190). Imported rather than written out below: a second copy of a bound here is a
+// copy that can agree with the test while disagreeing with the layout.
+import {
+  SINGLE_COLUMN_QUERY, SPLIT_DEFAULT_PCT, SPLIT_MAX_PCT, SPLIT_MIN_PCT, SPLIT_STEP_PCT,
+  SPLIT_STORAGE_KEY,
+} from '../composables/useSplitWidth.js';
 
 // The layout now holds a window-level keydown listener (KOL-063), so a wrapper
 // left mounted keeps answering keys for the rest of the file. Unmount them all.
@@ -51,6 +58,11 @@ beforeEach(() => {
   // The tag-filter repair logs at light too (KOL-183). Off by default here, and turned back on by
   // the one case that reads the console.
   localStorage.setItem('TAG_LOG_LEVEL', 'off');
+  // The split separator logs its moves at light (KOL-190), on the same terms. The stored width
+  // goes with it: `localStorage` lives for the whole file, so a case that drags the separator
+  // would otherwise hand its width to every mount after it.
+  localStorage.setItem('SPLIT_LOG_LEVEL', 'off');
+  localStorage.removeItem('SPLIT_WIDTH_PCT');
 });
 
 const { entities, loadEntities, selectEntity, realEntities, stubbedEntities } = vi.hoisted(() => ({
@@ -3672,5 +3684,232 @@ describe('WikiLayout closing a panel', () => {
 
       expect(selectEntity).not.toHaveBeenCalled();
     });
+  });
+});
+
+/**
+ * The list/detail split (KOL-190).
+ *
+ * Until this, `.wiki-root.panel-open .list-view` was `flex: 0 0 320px` and nothing in the client
+ * could move it. What is pinned here is the control, not the stylesheet: a drag that moves the
+ * width and stops at both bounds, the keys that reach it without a pointer (the rule KOL-187 set
+ * for the block handle), the stored width restored on the next mount, a stored value this version
+ * will not trust, and the one mode where the separator must not exist at all.
+ *
+ * Two things the environment does not provide, and both matter to what is being asserted:
+ *   - jsdom measures every element as 0×0, so the *track* a pointer position is a percentage of
+ *     has to be stubbed. It is stubbed on `wrapper.element` — the layout root — which is the
+ *     element the composable measures, so the arithmetic under test is the real one.
+ *   - jsdom 26 has no `window.matchMedia` at all. Its absence reads as "not single-column", which
+ *     is what every case but the mobile one wants; the mobile case installs a stub and asserts
+ *     the layout asked for the same query the stylesheet switches on.
+ */
+const SEPARATOR = '.split-separator';
+
+/** The layout root measures 0×0 in jsdom; give it a window to be a percentage of. */
+const stubTrack = (wrapper, { left = 0, width = 1000 } = {}) => {
+  wrapper.element.getBoundingClientRect = () => ({
+    left, width, right: left + width, top: 0, bottom: 0, height: 0, x: left, y: 0, toJSON: () => ({}),
+  });
+};
+
+const openSplit = async ({ attach = false } = {}) => {
+  const wrapper = shallowMount(WikiLayout, attach ? { attachTo: document.body } : {});
+  wrapper.findComponent(EntitySidebar).vm.$emit('select', 'e1', 'Boiler Room');
+  await wrapper.vm.$nextTick();
+  stubTrack(wrapper);
+  return wrapper;
+};
+
+/** A whole drag: down on the separator, a move, and up. `toX` is in track pixels. */
+const dragTo = async (wrapper, toX) => {
+  await wrapper.get(SEPARATOR).trigger('pointerdown', { clientX: 250 });
+  window.dispatchEvent(new MouseEvent('pointermove', { clientX: toX }));
+  window.dispatchEvent(new MouseEvent('pointerup', { clientX: toX }));
+  await wrapper.vm.$nextTick();
+};
+
+const splitWidth = (wrapper) => wrapper.element.style.getPropertyValue('--list-width');
+const valueNow = (wrapper) => wrapper.get(SEPARATOR).attributes('aria-valuenow');
+
+describe('WikiLayout list/detail split', () => {
+  beforeEach(() => {
+    entities.length = 0;
+    entities.push(...BLOCKLESS.map((e) => ({ ...e })));
+  });
+
+  afterEach(() => {
+    delete window.matchMedia;
+  });
+
+  it('names what it moves and reports the list pane’s share in percent', async () => {
+    const wrapper = await openSplit();
+    const separator = wrapper.get(SEPARATOR);
+
+    expect(separator.attributes('role')).toBe('separator');
+    expect(separator.attributes('aria-orientation')).toBe('vertical');
+    // Not "Separator": the role already says that, and the name is the only place a
+    // screen-reader user is told which two things the control sits between.
+    expect(separator.attributes('aria-label')).toMatch(/list/i);
+    expect(separator.attributes('aria-label')).toMatch(/panel/i);
+    expect(separator.attributes('tabindex')).toBe('0');
+    expect(separator.attributes('aria-valuenow')).toBe(String(SPLIT_DEFAULT_PCT));
+    expect(separator.attributes('aria-valuemin')).toBe(String(SPLIT_MIN_PCT));
+    expect(separator.attributes('aria-valuemax')).toBe(String(SPLIT_MAX_PCT));
+    // The announced value and the rendered one are the same number, not two.
+    expect(splitWidth(wrapper)).toBe(`${SPLIT_DEFAULT_PCT}%`);
+  });
+
+  it('is absent until there is a split to move', async () => {
+    const wrapper = shallowMount(WikiLayout);
+    expect(wrapper.find(SEPARATOR).exists()).toBe(false);
+
+    wrapper.findComponent(EntitySidebar).vm.$emit('select', 'e1', 'Boiler Room');
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.find(SEPARATOR).exists()).toBe(true);
+  });
+
+  it('a pointer drag moves the width to where the pointer is', async () => {
+    const wrapper = await openSplit();
+
+    await dragTo(wrapper, 400);
+
+    expect(splitWidth(wrapper)).toBe('40%');
+    expect(valueNow(wrapper)).toBe('40');
+  });
+
+  it('clamps at both ends, so neither pane can be dragged away', async () => {
+    const wrapper = await openSplit();
+
+    await dragTo(wrapper, 4);
+    expect(splitWidth(wrapper)).toBe(`${SPLIT_MIN_PCT}%`);
+
+    await dragTo(wrapper, 996);
+    expect(splitWidth(wrapper)).toBe(`${SPLIT_MAX_PCT}%`);
+  });
+
+  it('moves one step per arrow press, with focus still on the separator', async () => {
+    const wrapper = await openSplit({ attach: true });
+    const separator = wrapper.get(SEPARATOR);
+    separator.element.focus();
+
+    await separator.trigger('keydown', { key: 'ArrowLeft' });
+    expect(valueNow(wrapper)).toBe(String(SPLIT_DEFAULT_PCT - SPLIT_STEP_PCT));
+    // Without this the second press of a run would have nothing focused to fire from.
+    expect(document.activeElement).toBe(separator.element);
+
+    await separator.trigger('keydown', { key: 'ArrowRight' });
+    await separator.trigger('keydown', { key: 'ArrowRight' });
+    expect(valueNow(wrapper)).toBe(String(SPLIT_DEFAULT_PCT + SPLIT_STEP_PCT));
+    expect(document.activeElement).toBe(separator.element);
+  });
+
+  it('Home and End reach each bound in one press', async () => {
+    const wrapper = await openSplit({ attach: true });
+    const separator = wrapper.get(SEPARATOR);
+    separator.element.focus();
+
+    await separator.trigger('keydown', { key: 'Home' });
+    expect(valueNow(wrapper)).toBe(String(SPLIT_MIN_PCT));
+
+    await separator.trigger('keydown', { key: 'End' });
+    expect(valueNow(wrapper)).toBe(String(SPLIT_MAX_PCT));
+    expect(document.activeElement).toBe(separator.element);
+  });
+
+  it('keeps a moved width for the next mount', async () => {
+    const first = await openSplit();
+    await dragTo(first, 500);
+    expect(localStorage.getItem(SPLIT_STORAGE_KEY)).toBe('50');
+    first.unmount();
+
+    const second = await openSplit();
+
+    expect(splitWidth(second)).toBe('50%');
+    expect(valueNow(second)).toBe('50');
+  });
+
+  it('falls back to the default for a stored value it cannot read, and leaves the key alone', async () => {
+    localStorage.setItem(SPLIT_STORAGE_KEY, 'two thirds');
+
+    const wrapper = await openSplit();
+
+    expect(splitWidth(wrapper)).toBe(`${SPLIT_DEFAULT_PCT}%`);
+    // Nothing is written back: a key this version does not understand is not evidence of what the
+    // reader wanted, and rewriting it would throw away whatever wrote it.
+    expect(localStorage.getItem(SPLIT_STORAGE_KEY)).toBe('two thirds');
+  });
+
+  it('falls back to the default for a stored value out of range, and leaves the key alone', async () => {
+    localStorage.setItem(SPLIT_STORAGE_KEY, String(SPLIT_MAX_PCT + 20));
+
+    const wrapper = await openSplit();
+
+    expect(splitWidth(wrapper)).toBe(`${SPLIT_DEFAULT_PCT}%`);
+    expect(localStorage.getItem(SPLIT_STORAGE_KEY)).toBe(String(SPLIT_MAX_PCT + 20));
+  });
+
+  it('is not rendered in the mobile single-column mode, where there is no split', async () => {
+    const asked = [];
+    window.matchMedia = vi.fn((query) => {
+      asked.push(query);
+      return {
+        media: query, matches: true, onchange: null,
+        addEventListener: vi.fn(), removeEventListener: vi.fn(),
+        addListener: vi.fn(), removeListener: vi.fn(), dispatchEvent: () => true,
+      };
+    });
+
+    const wrapper = shallowMount(WikiLayout);
+    wrapper.findComponent(EntitySidebar).vm.$emit('select', 'e1', 'Boiler Room');
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.find('.detail-panel').exists()).toBe(true);
+    expect(wrapper.find(SEPARATOR).exists()).toBe(false);
+    // The same query the stylesheet switches the tab layout on; two spellings of "mobile
+    // portrait" is how the separator comes back on a phone.
+    expect(asked).toContain(SINGLE_COLUMN_QUERY);
+  });
+
+  it('names the key as the source of a move at the light tier', async () => {
+    localStorage.setItem('SPLIT_LOG_LEVEL', 'light');
+    const wrapper = await openSplit({ attach: true });
+    const separator = wrapper.get(SEPARATOR);
+    separator.element.focus();
+    const said = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await separator.trigger('keydown', { key: 'ArrowLeft' });
+
+    const lines = said.mock.calls.map(([line]) => String(line)).filter((l) => l.startsWith('[split:'));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('[split:light]');
+    expect(lines[0]).toContain('23%');
+    expect(lines[0]).toContain('Left arrow');
+    said.mockRestore();
+  });
+
+  it('names the pointer as the source of a move at the light tier', async () => {
+    localStorage.setItem('SPLIT_LOG_LEVEL', 'light');
+    const wrapper = await openSplit();
+    const said = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await dragTo(wrapper, 300);
+
+    const lines = said.mock.calls.map(([line]) => String(line)).filter((l) => l.startsWith('[split:'));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('30%');
+    expect(lines[0]).toMatch(/pointer/i);
+    said.mockRestore();
+  });
+
+  it('stays quiet at the off tier', async () => {
+    const wrapper = await openSplit();
+    const said = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await dragTo(wrapper, 300);
+
+    expect(said.mock.calls.filter(([line]) => String(line).startsWith('[split:'))).toHaveLength(0);
+    said.mockRestore();
   });
 });
