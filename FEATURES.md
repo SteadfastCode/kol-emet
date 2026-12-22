@@ -66,42 +66,6 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [x] **(KOL-189) The entity-type pair on a relationship type is decoration: nothing sets it and nothing reads it**
-  `RelationshipType` has carried `sourceCategory` and `targetCategory` since the registry shipped, and
-  `server/src/routes/relationshipTypes.js` accepts both on POST and PUT and validates them against the workspace's
-  entity-type registry (`runValidators`, so a category no type holds is refused). The client does neither half.
-  `RelationshipTypeSettings.vue:52-53` *renders* the pair — `{{ t.sourceCategory ?? 'any' }} → {{ t.targetCategory ??
-  'any' }}` — and its own doc block says so: "Out of scope, and deliberately: editing `sourceCategory`/`targetCategory`"
-  (`:164`). So the only values any workspace has are the ones its template seeded, and nobody can change them or set
-  them on a type they added. The reading half is missing too: `RelationshipsSection.vue` fetches the whole vocabulary
-  (`:436`), filters it by `scope` alone and hands `LabelSuggestInput` a flat list of names, so linking a *Service* to a
-  *Team* offers `Wife` and `Marriage` with the same weight as `owned-by`. The KOL-159 Decision Log entry names this
-  exactly: "narrowing suggestions by the pair's `sourceCategory`/`targetCategory` (the fields exist and the row shows
-  them; the filter is its own item)".
-  Build, both halves. **Setting them:** two selects per row in `RelationshipTypeSettings.vue`, over the entity-type
-  registry the settings screen already loads, each offering "any" (`null`) beside the workspace's type names, saved
-  through the `updateRelationshipType` patch that already carries both fields, with the same refused-write handling the
-  rename has (`messageFor`, the typed value kept on a refusal — KOL-156) and the same `relationship-type:updated` frame
-  (KOL-184) repainting other tabs. A type whose pair names a category the workspace has since renamed still renders;
-  the select shows the stored value as a disabled option rather than silently re-pointing it. **Reading them:** rank,
-  never hide. `RelationshipsSection` knows the entity whose panel it is and, in the member rows, the entity being
-  linked, so it can mark the types whose pair matches that ordered pair (a `null` on either side matches anything) and
-  offer them first — a new optional `preferred` prop on `LabelSuggestInput`, applied *before* its existing
-  prefix-then-substring ordering so a typed prefix still wins inside each band. Hiding a mismatched word would stop a
-  legitimate link the vocabulary has no row for, which is the opposite of what a suggestion list is for.
-  Files: `client/src/components/RelationshipTypeSettings.vue`, `client/src/components/LabelSuggestInput.vue`,
-  `client/src/components/RelationshipsSection.vue`, their three test files, and the KOL-159 Decision Log entry in
-  `kol_emet_spec.md` (the "its own item" clause becomes a reference to this one). No server file changes.
-  Verify: `cd client && yarn test --run` with cases for: a select showing the stored category and "any"; saving a pair
-  sending exactly `{ sourceCategory, targetCategory }`; clearing one to "any" sending `null` and not `''`; a refused
-  save keeping the chosen value on screen with the server's sentence; a stored category the registry no longer holds
-  still rendering; a `Service → Team` field offering `owned-by` above `Wife`; a type with `null` on one side counting
-  as a match; a typed prefix still ranking inside the preferred band; and a section whose entity types failed to load
-  falling back to today's flat ordering rather than offering nothing. `cd client && yarn build`;
-  `cd server && yarn test` unchanged — no server file is touched.
-  Out of scope: refusing a *save* whose label contradicts the pair (the vocabulary is advice, not a constraint — that
-  is a product decision); a rename cascading onto stored labels; inverse names and directionality; the generator's
-  prompt, which reads this collection already; and the MCP relationship tools.
 
 - [ ] **(KOL-190) The list/detail split is a fixed width, and nothing can move it**
   `docs/wishlist.md` carries it under Frontend — UX: "Resize handle on the list/panel split boundary". Nothing in the
@@ -269,6 +233,42 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-189) The entity-type pair on a relationship type is decoration: nothing sets it and nothing reads it** (routine 2026-12-22, 6c12539)
+  `RelationshipType` has carried `sourceCategory` and `targetCategory` since the registry shipped, and
+  `server/src/routes/relationshipTypes.js` accepts both on POST and PUT and validates them against the workspace's
+  entity-type registry (`runValidators`, so a category no type holds is refused). The client does neither half.
+  `RelationshipTypeSettings.vue:52-53` *renders* the pair — `{{ t.sourceCategory ?? 'any' }} → {{ t.targetCategory ??
+  'any' }}` — and its own doc block says so: "Out of scope, and deliberately: editing `sourceCategory`/`targetCategory`"
+  (`:164`). So the only values any workspace has are the ones its template seeded, and nobody can change them or set
+  them on a type they added. The reading half is missing too: `RelationshipsSection.vue` fetches the whole vocabulary
+  (`:436`), filters it by `scope` alone and hands `LabelSuggestInput` a flat list of names, so linking a *Service* to a
+  *Team* offers `Wife` and `Marriage` with the same weight as `owned-by`. The KOL-159 Decision Log entry names this
+  exactly: "narrowing suggestions by the pair's `sourceCategory`/`targetCategory` (the fields exist and the row shows
+  them; the filter is its own item)".
+  Build, both halves. **Setting them:** two selects per row in `RelationshipTypeSettings.vue`, over the entity-type
+  registry the settings screen already loads, each offering "any" (`null`) beside the workspace's type names, saved
+  through the `updateRelationshipType` patch that already carries both fields, with the same refused-write handling the
+  rename has (`messageFor`, the typed value kept on a refusal — KOL-156) and the same `relationship-type:updated` frame
+  (KOL-184) repainting other tabs. A type whose pair names a category the workspace has since renamed still renders;
+  the select shows the stored value as a disabled option rather than silently re-pointing it. **Reading them:** rank,
+  never hide. `RelationshipsSection` knows the entity whose panel it is and, in the member rows, the entity being
+  linked, so it can mark the types whose pair matches that ordered pair (a `null` on either side matches anything) and
+  offer them first — a new optional `preferred` prop on `LabelSuggestInput`, applied *before* its existing
+  prefix-then-substring ordering so a typed prefix still wins inside each band. Hiding a mismatched word would stop a
+  legitimate link the vocabulary has no row for, which is the opposite of what a suggestion list is for.
+  Files: `client/src/components/RelationshipTypeSettings.vue`, `client/src/components/LabelSuggestInput.vue`,
+  `client/src/components/RelationshipsSection.vue`, their three test files, and the KOL-159 Decision Log entry in
+  `kol_emet_spec.md` (the "its own item" clause becomes a reference to this one). No server file changes.
+  Verify: `cd client && yarn test --run` with cases for: a select showing the stored category and "any"; saving a pair
+  sending exactly `{ sourceCategory, targetCategory }`; clearing one to "any" sending `null` and not `''`; a refused
+  save keeping the chosen value on screen with the server's sentence; a stored category the registry no longer holds
+  still rendering; a `Service → Team` field offering `owned-by` above `Wife`; a type with `null` on one side counting
+  as a match; a typed prefix still ranking inside the preferred band; and a section whose entity types failed to load
+  falling back to today's flat ordering rather than offering nothing. `cd client && yarn build`;
+  `cd server && yarn test` unchanged — no server file is touched.
+  Out of scope: refusing a *save* whose label contradicts the pair (the vocabulary is advice, not a constraint — that
+  is a product decision); a rename cascading onto stored labels; inverse names and directionality; the generator's
+  prompt, which reads this collection already; and the MCP relationship tools.
 - [x] **(KOL-188) Backlog audit: file new candidates under Proposed** (routine 2026-12-20, 691efc4)
   A standing upkeep item, last on purpose: it runs only when nothing above it is claimable. Candidate sources, in
   order: `docs/roadmap.md`, `docs/build-plan.md`, `docs/generator-v1-plan.md` "Remaining work", `docs/wishlist.md`,
