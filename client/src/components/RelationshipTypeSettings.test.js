@@ -34,6 +34,16 @@
  *   name exists, which is the drift this screen exists to stop ("Owns" beside "owned by"), so
  *   rendering it as an error would claim the opposite of what happened.
  *
+ *   **The entity-type pair is editable** (KOL-189). `sourceCategory` and `targetCategory` had been
+ *   on the model since the registry shipped and both writes accepted them; this screen only
+ *   *rendered* the pair, so the only values any workspace had were the ones its template seeded and
+ *   nobody could change one or set it on a type they added. Two selects per row now do, over the
+ *   shared entity-type registry (`useEntityTypes`, the list the Entity types group above reads and
+ *   patches — not a second fetch). `any` is a real `null`, because `''` is not an entity type in
+ *   any workspace and the route holds a category to the registry with `runValidators`; a stored
+ *   name the registry no longer holds is offered as a **disabled** option, so a pair that has
+ *   drifted renders as what the row actually says instead of being silently re-pointed.
+ *
  * The server's own rules — the 400 on a bad scope with nothing written, the cross-scope 409, the
  * cross-tenant 404s — are in server/tests/http/relationshipTypes.test.js. Where the group sits in
  * Settings is in WikiLayout.test.js. The suggestion lists it feeds are in
@@ -44,26 +54,46 @@
  * rename loses its input; render the `warning` in `.rtype-error` and that case fails; drop the
  * `canWrite` gate and the viewer case fails; render `err.message` alone for a 409 and both clash
  * cases fail, while reading `existing` without a guard turns the 409 that carries none into a
- * sentence about `undefined`, which the fallback case catches.
+ * sentence about `undefined`, which the fallback case catches. For the pair: bind `any` to `''`
+ * and the cleared-half case fails on the body it sends; compare the draft against the raw stored
+ * value instead of `?? null` and an untouched row patches both halves; leave a stored name out of
+ * the options and the drifted-pair case loses the value off the screen.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 
 import RelationshipTypeSettings from './RelationshipTypeSettings.vue';
+import { useEntityTypes } from '../composables/useEntityTypes.js';
 
 /** A seeded worldbuilding vocabulary: one group label, two member roles. */
 const MARRIAGE = { _id: 'r1', name: 'Marriage', scope: 'group', sourceCategory: null, targetCategory: null };
 const WIFE     = { _id: 'r2', name: 'Wife',     scope: 'member', sourceCategory: 'Characters', targetCategory: 'Characters' };
 /** No `scope` at all — the shape every pre-KOL-159 create left behind. */
 const CREW     = { _id: 'r3', name: 'Crew of' };
+/**
+ * A pair naming an entity type this workspace does not have. Only one way in today — the
+ * rename cascade in `routes/entityTypes.js` carries a renamed type onto both halves — but the
+ * screen cannot assume it: an import, a seed from an older template or a cascade that was
+ * refused part-way all leave a row saying something the registry cannot confirm.
+ */
+const SIGNALS  = { _id: 'r7', name: 'Signals to', scope: 'member', sourceCategory: 'Signal Boxes', targetCategory: 'Worlds' };
+
+/** The workspace's entity types, as the shared registry holds them. */
+const ENTITY_TYPES = [
+  { _id: 't1', name: 'Characters', icon: null, color: {}, order: 0 },
+  { _id: 't2', name: 'Worlds',     icon: null, color: {}, order: 1 },
+];
 
 /** `{ 'METHOD /path': (init) => [status, body] }`, answered by the stubbed fetch. */
 let routes;
 /** Every request made, as `{ key, body }` with key `'METHOD /path'`. */
 let calls;
 
-beforeEach(() => {
+const { loadEntityTypes } = useEntityTypes();
+
+beforeEach(async () => {
   localStorage.setItem('RELATIONSHIP_TYPE_LOG_LEVEL', 'off');
+  localStorage.setItem('ENTITY_TYPE_LOG_LEVEL', 'off');
   calls = [];
   routes = { 'GET /relationship-types': () => [200, [MARRIAGE, WIFE, CREW]] };
   vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
@@ -73,6 +103,14 @@ beforeEach(() => {
     const [status, body] = routes[key](init);
     return { ok: status >= 200 && status < 300, status, statusText: '', json: async () => body };
   }));
+
+  // The entity-type registry the category selects read is module-level and shared with the
+  // Entity types group above — `WikiLayout` loads it, this screen never fetches it. Each case
+  // starts from a known list, loaded the one way the product loads it.
+  routes['GET /entity-types'] = () => [200, ENTITY_TYPES];
+  await loadEntityTypes('a test');
+  delete routes['GET /entity-types'];
+  calls = [];
 });
 
 afterEach(() => {
@@ -103,6 +141,9 @@ const itemFor = (wrapper, name) => {
   if (editing) return editing;
   throw new Error(`no row for relationship type "${name}"`);
 };
+
+/** The words one of a row's selects is offering, in order. */
+const options = (within, selector) => within.findAll(`${selector} option`).map((o) => o.text());
 
 const names = (wrapper) => wrapper.findAll('.rtype-item .rtype-name').map((n) => n.text());
 const scopes = (wrapper) => wrapper.findAll('.rtype-item .rtype-scope').map((s) => s.text());
@@ -226,6 +267,125 @@ describe('RelationshipTypeSettings', () => {
     await flushPromises();
 
     expect(calls.length).toBe(before);
+  });
+
+  // ─── The entity-type pair (KOL-189) ────────────────────────────────────────────────────────────
+
+  it('offers each half of the pair as `any` and the workspace\'s entity types, showing the stored one', async () => {
+    const wrapper = await open();
+
+    await button(wrapper, 'Rename', itemFor(wrapper, 'Wife')).trigger('click');
+    const row = itemFor(wrapper, 'Wife');
+
+    // The shared registry, in its own order — and `any` first, which is the `null` the model
+    // stores for "this type links anything to anything".
+    expect(options(row, '.rtype-select-source')).toEqual(['any', 'Characters', 'Worlds']);
+    expect(options(row, '.rtype-select-target')).toEqual(['any', 'Characters', 'Worlds']);
+    expect(row.get('.rtype-select-source').element.value).toBe('Characters');
+    // Reading the registry is not a fetch: `useEntityTypes` is the list the Entity types group
+    // above already holds, so the vocabulary load on mount is still the only request this
+    // screen makes, rename form open or not.
+    expect(calls.map((c) => c.key)).toEqual(['GET /relationship-types']);
+  });
+
+  it('shows a row with no pair as `any` on both sides', async () => {
+    const wrapper = await open();
+
+    await button(wrapper, 'Rename', itemFor(wrapper, 'Marriage')).trigger('click');
+    const row = itemFor(wrapper, 'Marriage');
+
+    // `any` binds a real `null`, so Vue renders the option with no `value` attribute at all and
+    // the DOM reports its text. What the `null` has to be is in the body of the save below.
+    expect(row.get('.rtype-select-source').element.value).toBe('any');
+    expect(row.get('.rtype-select-target').element.value).toBe('any');
+  });
+
+  it('saves a pair with exactly the two fields it changed, and hands the row on', async () => {
+    routes['PUT /relationship-types/r1'] = (init) => [200, { ...MARRIAGE, ...JSON.parse(init.body) }];
+    const wrapper = await open();
+
+    await button(wrapper, 'Rename', itemFor(wrapper, 'Marriage')).trigger('click');
+    await itemFor(wrapper, 'Marriage').get('.rtype-select-source').setValue('Characters');
+    await itemFor(wrapper, 'Marriage').get('.rtype-select-target').setValue('Worlds');
+    await itemFor(wrapper, 'Marriage').get('.rtype-edit').trigger('submit');
+    await flushPromises();
+
+    // The name and the scope were not touched, so they are not in the patch: the route takes a
+    // partial body and a field it does not receive is a field it does not write.
+    expect(calls.at(-1)).toEqual({
+      key: 'PUT /relationship-types/r1',
+      body: JSON.stringify({ sourceCategory: 'Characters', targetCategory: 'Worlds' }),
+    });
+    expect(itemFor(wrapper, 'Marriage').get('.rtype-meta').text()).toBe('Characters → Worlds');
+    // The same shape `relationship-type:updated` carries, so the panel open behind this overlay
+    // repaints from it without a refetch (KOL-184) — the pair included.
+    expect(wrapper.emitted('changed').at(-1)[0].relationshipType)
+      .toMatchObject({ _id: 'r1', sourceCategory: 'Characters', targetCategory: 'Worlds' });
+  });
+
+  it('clears one half to `any` as null, never as an empty string', async () => {
+    routes['PUT /relationship-types/r2'] = (init) => [200, { ...WIFE, ...JSON.parse(init.body) }];
+    const wrapper = await open();
+
+    await button(wrapper, 'Rename', itemFor(wrapper, 'Wife')).trigger('click');
+    await itemFor(wrapper, 'Wife').get('.rtype-select-source').setValue('any');
+    await itemFor(wrapper, 'Wife').get('.rtype-edit').trigger('submit');
+    await flushPromises();
+
+    // `''` is not an entity type in any workspace, and the route holds a category to the
+    // registry with `runValidators` — so an empty-string "any" would be a refused write.
+    expect(calls.at(-1).body).toBe('{"sourceCategory":null}');
+    expect(JSON.parse(calls.at(-1).body)).toEqual({ sourceCategory: null });
+    expect(itemFor(wrapper, 'Wife').get('.rtype-meta').text()).toBe('any → Characters');
+  });
+
+  it('a refused pair keeps what was chosen on screen, in the server\'s own words', async () => {
+    routes['PUT /relationship-types/r2'] = () => [400, { error: '"Worlds" is not an entity type in this workspace' }];
+    const wrapper = await open();
+
+    await button(wrapper, 'Rename', itemFor(wrapper, 'Wife')).trigger('click');
+    await itemFor(wrapper, 'Wife').get('.rtype-select-target').setValue('Worlds');
+    await itemFor(wrapper, 'Wife').get('.rtype-edit').trigger('submit');
+    await flushPromises();
+
+    const row = itemFor(wrapper, 'Wife');
+    expect(row.get('.rtype-error').text()).toBe('"Worlds" is not an entity type in this workspace');
+    // The editor stays open with the choice that was refused, to be fixed rather than retyped
+    // (KOL-156) — the same handling the rename has.
+    expect(row.get('.rtype-select-target').element.value).toBe('Worlds');
+
+    // And nothing landed: the stored row still reads the pair it was loaded with.
+    await button(wrapper, 'Cancel', row).trigger('click');
+    expect(itemFor(wrapper, 'Wife').get('.rtype-meta').text()).toBe('Characters → Characters');
+  });
+
+  it('still renders a stored category the registry no longer holds, as one that cannot be chosen', async () => {
+    routes['GET /relationship-types'] = () => [200, [SIGNALS]];
+    routes['PUT /relationship-types/r7'] = (init) => [200, { ...SIGNALS, ...JSON.parse(init.body) }];
+    const wrapper = await open();
+
+    expect(itemFor(wrapper, 'Signals to').get('.rtype-meta').text()).toBe('Signal Boxes → Worlds');
+
+    await button(wrapper, 'Rename', itemFor(wrapper, 'Signals to')).trigger('click');
+    const source = itemFor(wrapper, 'Signals to').get('.rtype-select-source');
+
+    // The row's own value is what the row says, so it is shown — and shown as unselectable,
+    // because the route would refuse it: a select bound to a value not among its options
+    // renders blank, and the next save from the row would re-point the pair at whatever was
+    // left selected instead.
+    expect(options(itemFor(wrapper, 'Signals to'), '.rtype-select-source'))
+      .toEqual(['any', 'Signal Boxes', 'Characters', 'Worlds']);
+    expect(source.element.value).toBe('Signal Boxes');
+    expect(source.findAll('option').find((o) => o.text() === 'Signal Boxes').attributes('disabled'))
+      .toBeDefined();
+
+    // Changing the *other* half leaves the drifted one exactly where it was.
+    await itemFor(wrapper, 'Signals to').get('.rtype-select-target').setValue('Characters');
+    await itemFor(wrapper, 'Signals to').get('.rtype-edit').trigger('submit');
+    await flushPromises();
+
+    expect(JSON.parse(calls.at(-1).body)).toEqual({ targetCategory: 'Characters' });
+    expect(itemFor(wrapper, 'Signals to').get('.rtype-meta').text()).toBe('Signal Boxes → Characters');
   });
 
   it('a refused rename names the row holding the name, and its scope', async () => {

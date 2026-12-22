@@ -117,13 +117,20 @@ afterEach(() => {
  */
 let vocabularyChange;
 
-/** Mounts the section as `EntityDetail` does, and waits for the vocabulary load. */
-const open = async (entity = ENTITY()) => {
+/**
+ * Mounts the section as `EntityDetail` does, and waits for the vocabulary load.
+ *
+ * `list` is the workspace's entity list, injected the way `WikiLayout` provides it. It is where
+ * the ranking below reads a linked entity's **category** from: a member row carries only the
+ * title, because `relationshipResolver.js` populates each member's `ref` with `.select('title')`,
+ * and KOL-189 touches no server file.
+ */
+const open = async (entity = ENTITY(), list = [BOB, CARA]) => {
   const wrapper = mount(RelationshipsSection, {
     props: { entity, canEdit: true },
     global: {
       provide: {
-        entities: ref([BOB, CARA]),
+        entities: ref(list),
         followLink: () => {},
         relationshipTypeChange: vocabularyChange,
       },
@@ -509,5 +516,200 @@ describe('RelationshipsSection vocabulary changes', () => {
     expect(JSON.parse(calls.at(-1).body)).toEqual({
       members: [{ entityId: 'e3', label: 'co-pilot of', notes: null }],
     });
+  });
+});
+
+/**
+ * Ranking the suggestions by the entity-type pair (KOL-189).
+ *
+ * `RelationshipType` has carried `sourceCategory` and `targetCategory` since the registry shipped
+ * and **nothing read them**: every field here was handed the whole half of the vocabulary its
+ * `scope` selected, in the order the route answered in, so linking a *Service* to a *Team* offered
+ * `Wife` and `Marriage` with the same weight as `owned-by`. KOL-159's own Decision Log entry named
+ * this as its one deliberate omission.
+ *
+ * Three properties:
+ *
+ *   **Rank, never hide.** Every word the `scope` selected is still offered, below the band. The
+ *   word a workspace has no row for yet is how the next row gets written, and a list that hid a
+ *   mismatched one would stop a legitimate link — the same reasoning that keeps these fields text
+ *   inputs rather than selects. Every case below asserts the *whole* list, for that reason.
+ *
+ *   **One ordered pair per field: this entity → the entity being linked.** Directionality and
+ *   inverse names are their own problem, so "their label" is ranked against the same pair "your
+ *   label" is rather than its reverse. A `null` on either side of a type's pair matches anything.
+ *
+ *   **An unknown pair is the flat ordering, not an empty field.** A field with no second entity —
+ *   a group label on a group with several co-members, either form before a target is picked — and
+ *   an entity whose category this section cannot see both fall back to the order the route gave.
+ *
+ * Falsification: filter on the pair instead of ranking by it and every "still offered" assertion
+ * fails; rank a group label on a crowded group by one of its co-members and the flat half of that
+ * case fails; read the category off `item.coMember.ref` and the first case fails, because the
+ * server populates a member ref with the title alone; treat an unknown category as a wildcard and
+ * the two fallback cases order themselves by a pair they cannot know.
+ */
+describe('RelationshipsSection pair ranking', () => {
+  /**
+   * A software-architecture workspace's vocabulary, in the order `GET /relationship-types`
+   * answers in (by name, across both scopes) — so a case that expects another order is seeing
+   * the ranking and not the route.
+   */
+  const PAIRED = [
+    { _id: 'p1', name: 'depends-on', scope: 'member', sourceCategory: 'Services',   targetCategory: 'Services' },
+    { _id: 'p2', name: 'Marriage',   scope: 'group',  sourceCategory: 'Characters', targetCategory: 'Characters' },
+    { _id: 'p3', name: 'owned-by',   scope: 'member', sourceCategory: 'Services',   targetCategory: 'Teams' },
+    { _id: 'p4', name: 'Ownership',  scope: 'group',  sourceCategory: 'Services',   targetCategory: 'Teams' },
+    // `any` on the source side: a Team staffs anything.
+    { _id: 'p5', name: 'staffed-by', scope: 'member', sourceCategory: null,         targetCategory: 'Teams' },
+    { _id: 'p6', name: 'Wife',       scope: 'member', sourceCategory: 'Characters', targetCategory: 'Characters' },
+  ];
+
+  /** The order the route gave, which is what an unranked field offers. */
+  const ROUTE_ORDER = ['depends-on', 'owned-by', 'staffed-by', 'Wife'];
+
+  const PLATFORM = { _id: 's2', title: 'Platform Team', category: 'Teams' };
+  const LEDGER   = { _id: 's3', title: 'Ledger',        category: 'Services' };
+
+  /** A Service with one co-member, the Team that owns it. Its labels are blank, so nothing filters. */
+  const SERVICE = () => ({
+    _id: 's1',
+    title: 'Gateway',
+    category: 'Services',
+    relationships: [{
+      _id: 'g1',
+      label: null,
+      members: [
+        { refId: 's1', refModel: 'Entity', label: null, resolvedLabel: null, ref: { _id: 's1', title: 'Gateway' } },
+        // Title only, exactly as the server answers: the category comes from the entity list.
+        { refId: 's2', refModel: 'Entity', label: null, resolvedLabel: null, ref: { _id: 's2', title: 'Platform Team' } },
+      ],
+    }],
+  });
+
+  beforeEach(() => {
+    routes['GET /relationship-types'] = () => [200, PAIRED];
+  });
+
+  it('offers a Service → Team member field `owned-by` above `Wife`, and still offers `Wife`', async () => {
+    const wrapper = await open(SERVICE(), [PLATFORM, LEDGER]);
+
+    await iconButton(wrapper, 'Edit').trigger('click');
+    await focus(wrapper, 'member-label-input');
+
+    // `owned-by` is Services → Teams and `staffed-by` is any → Teams, so both name this pair;
+    // `depends-on` (Services → Services) and `Wife` (Characters → Characters) do not, and are
+    // ranked below rather than dropped. The route's own order was ROUTE_ORDER.
+    expect(offered(wrapper, 'member-label-input'))
+      .toEqual(['owned-by', 'staffed-by', 'depends-on', 'Wife']);
+  });
+
+  it('counts a `null` on one side of a pair as a match for anything there', async () => {
+    // A World linked to a Team. Nothing in this vocabulary pairs those two except `staffed-by`,
+    // whose source side is `any`.
+    const wrapper = await open({ ...SERVICE(), category: 'Worlds' }, [PLATFORM, LEDGER]);
+
+    await iconButton(wrapper, 'Edit').trigger('click');
+    await focus(wrapper, 'member-label-input');
+
+    expect(offered(wrapper, 'member-label-input'))
+      .toEqual(['staffed-by', 'depends-on', 'owned-by', 'Wife']);
+  });
+
+  it('ranks a group label by the pair when the group has one co-member, and flat when it has more', async () => {
+    const wrapper = await open(SERVICE(), [PLATFORM, LEDGER]);
+
+    await iconButton(wrapper, 'Edit group label').trigger('click');
+    await focus(wrapper, 'group-label-input');
+    // `Ownership` is this pair; `Marriage` is not, and the route named it first.
+    expect(offered(wrapper, 'group-label-input')).toEqual(['Ownership', 'Marriage']);
+
+    // With a second co-member the group is not about any one ordered pair, so it ranks flat
+    // rather than by whichever member happens to be first.
+    const crowded = SERVICE();
+    crowded.relationships[0].members.push({
+      refId: 's3', refModel: 'Entity', label: null, resolvedLabel: null, ref: { _id: 's3', title: 'Ledger' },
+    });
+    const wider = await open(crowded, [PLATFORM, LEDGER]);
+
+    await iconButton(wider, 'Edit group label').trigger('click');
+    await focus(wider, 'group-label-input');
+    expect(offered(wider, 'group-label-input')).toEqual(['Marriage', 'Ownership']);
+  });
+
+  it('ranks the new-relationship form once a target is picked, and not before', async () => {
+    const wrapper = await open(SERVICE(), [PLATFORM, LEDGER]);
+
+    await button(wrapper, '+ Add').trigger('click');
+    await focus(wrapper, 'new-their-label-input');
+    // No target yet, so there is no pair to rank against.
+    expect(offered(wrapper, 'new-their-label-input')).toEqual(ROUTE_ORDER);
+
+    const form = wrapper.get('.rel-add-form');
+    await form.get('input.input-sm').setValue('Platform');
+    await form.get('.target-option').trigger('click');
+
+    await focus(wrapper, 'new-their-label-input');
+    expect(offered(wrapper, 'new-their-label-input'))
+      .toEqual(['owned-by', 'staffed-by', 'depends-on', 'Wife']);
+    // "Your label" is ranked against the same pair, not its reverse: inverse names and
+    // directionality are deliberately not this item's.
+    await focus(wrapper, 'new-my-label-input');
+    expect(offered(wrapper, 'new-my-label-input'))
+      .toEqual(['owned-by', 'staffed-by', 'depends-on', 'Wife']);
+    // And the group label of the new relationship is that same pair, one field over.
+    await focus(wrapper, 'new-group-label-input');
+    expect(offered(wrapper, 'new-group-label-input')).toEqual(['Ownership', 'Marriage']);
+  });
+
+  it('still ranks the band above a prefix match outside it as the field is typed', async () => {
+    const wrapper = await open(SERVICE(), [PLATFORM, LEDGER]);
+
+    await iconButton(wrapper, 'Edit').trigger('click');
+    const input = await focus(wrapper, 'member-label-input');
+    await input.setValue('d');
+
+    // `depends-on` *starts* with the typed letter and the two banded words only contain it, and
+    // the band still leads: it is applied before the prefix-then-substring order rather than
+    // after it, which is what makes the pair mean anything once a field has been typed in.
+    // (That the prefix rule still holds *inside* each band is pinned in LabelSuggestInput.test.js.)
+    expect(offered(wrapper, 'member-label-input')).toEqual(['owned-by', 'staffed-by', 'depends-on']);
+  });
+
+  it('falls back to the route order for a linked entity whose category it cannot see', async () => {
+    // A page of entities that does not reach the co-member, or an entity list that failed to
+    // load. The field must offer the vocabulary it has, not nothing and not a guessed pair.
+    const wrapper = await open(SERVICE(), []);
+
+    await iconButton(wrapper, 'Edit').trigger('click');
+    await focus(wrapper, 'member-label-input');
+
+    expect(offered(wrapper, 'member-label-input')).toEqual(ROUTE_ORDER);
+  });
+
+  it('falls back to the route order for an entity with no category of its own', async () => {
+    const { category, ...uncategorised } = SERVICE();
+    const wrapper = await open(uncategorised, [PLATFORM, LEDGER]);
+
+    await iconButton(wrapper, 'Edit').trigger('click');
+    await focus(wrapper, 'member-label-input');
+
+    expect(offered(wrapper, 'member-label-input')).toEqual(ROUTE_ORDER);
+  });
+
+  it('still saves a label the pair does not name, verbatim', async () => {
+    routes['PATCH /relationship-groups/g1/members/s2'] = () => [200, {}];
+    const wrapper = await open(SERVICE(), [PLATFORM, LEDGER]);
+
+    await iconButton(wrapper, 'Edit').trigger('click');
+    const input = await focus(wrapper, 'member-label-input');
+    await input.setValue('Wife');
+
+    await button(wrapper, 'Save').trigger('click');
+    await flushPromises();
+
+    // The vocabulary is advice, not a constraint: a label that contradicts the pair is saved as
+    // typed, because refusing one would be a product decision this item did not make.
+    expect(JSON.parse(calls.at(-1).body)).toEqual({ label: 'Wife', notes: null });
   });
 });

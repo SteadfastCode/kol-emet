@@ -15,6 +15,7 @@
             v-model="groupLabelDraft"
             class="group-label-input"
             :options="groupLabels"
+            :preferred="preferredNames('group', soleCoMemberId(group))"
             placeholder="Group label (optional)"
             aria-label="Group label"
           />
@@ -45,6 +46,7 @@
             v-model="editDraft.label"
             class="member-label-input"
             :options="memberRoles"
+            :preferred="preferredNames('member', item.coMember.refId)"
             placeholder="Label (optional)"
             aria-label="Member label"
           />
@@ -246,6 +248,7 @@
             v-model="addToGroupForm.label"
             class="add-member-label-input"
             :options="memberRoles"
+            :preferred="preferredNames('member', addToGroupForm.targetId)"
             placeholder="e.g. sibling (optional)"
             aria-label="New member's label"
           />
@@ -306,6 +309,7 @@
             v-model="newForm.myLabel"
             class="new-my-label-input"
             :options="memberRoles"
+            :preferred="preferredNames('member', newForm.targetId)"
             placeholder="e.g. father"
             aria-label="Your label"
           />
@@ -316,6 +320,7 @@
             v-model="newForm.theirLabel"
             class="new-their-label-input"
             :options="memberRoles"
+            :preferred="preferredNames('member', newForm.targetId)"
             placeholder="e.g. son"
             aria-label="Their label"
           />
@@ -328,6 +333,7 @@
           v-model="newForm.groupLabel"
           class="new-group-label-input"
           :options="groupLabels"
+          :preferred="preferredNames('group', newForm.targetId)"
           placeholder="e.g. parentage (optional)"
           aria-label="Group label for the new relationship"
         />
@@ -497,10 +503,88 @@ const groupLabels = computed(() => namesWithScope('group'));
 const memberRoles = computed(() => namesWithScope('member'));
 
 function namesWithScope(scope) {
-  return relationshipTypes.value
-    .filter(t => (scope === 'group' ? t?.scope === 'group' : t?.scope !== 'group'))
+  return typesWithScope(scope)
     .map(t => t?.name)
     .filter(name => typeof name === 'string' && name.trim());
+}
+
+function typesWithScope(scope) {
+  return relationshipTypes.value
+    .filter(t => (scope === 'group' ? t?.scope === 'group' : t?.scope !== 'group'));
+}
+
+/* ── Ranking by the entity-type pair ──────────────────────────────────────────
+ * A relationship type has carried `sourceCategory` and `targetCategory` since
+ * the registry shipped, and until KOL-189 nothing read them: every label field
+ * here was handed the whole half of the vocabulary its `scope` selected, in the
+ * order the route answered in, so linking a *Service* to a *Team* offered
+ * `Wife` and `Marriage` with the same weight as `owned-by`.
+ *
+ * Two decisions:
+ *
+ *   **Rank, never hide.** The matching words go into `LabelSuggestInput`'s
+ *   `preferred` band and the rest are still offered below it. Hiding a
+ *   mismatched word would stop a legitimate link the vocabulary has no row for,
+ *   which is the opposite of what a suggestion list is for — the same reasoning
+ *   that keeps these fields text inputs rather than selects (KOL-159).
+ *
+ *   **One ordered pair per field: this entity → the entity being linked.**
+ *   Directionality and inverse names are their own problem, so "their label" is
+ *   ranked against the same pair "your label" is rather than its reverse: the
+ *   field that *is* about a second entity is ranked, and nothing invents which
+ *   end of a word belongs where. A field with no second entity — a sub-group
+ *   link, a group label on a group with several co-members, either form before
+ *   a target is picked — passes nothing and keeps the flat ordering it had.
+ *
+ * The category of the entity being linked comes from the injected entity list,
+ * not from the member row: `relationshipResolver.js` populates each member's
+ * `ref` with `.select('title')`, so a row knows the title and not the category,
+ * and no server file is touched for this. An entity the list does not hold is
+ * one more unknown pair — flat ordering, not an empty field.
+ */
+
+/** The category of an entity this section can see, or null when it cannot. */
+function categoryOf(entityId) {
+  const id = String(entityId ?? '');
+  if (!id) return null;
+  if (id === String(props.entity?._id)) return props.entity?.category ?? null;
+  const found = (entities.value ?? []).find(e => String(e?._id) === id);
+  return found?.category ?? null;
+}
+
+/** Whether a type's pair matches this ordered pair; `null` on a side is any. */
+function matchesPair(type, source, target) {
+  const from = type?.sourceCategory ?? null;
+  const to   = type?.targetCategory ?? null;
+  return (from === null || from === source) && (to === null || to === target);
+}
+
+/**
+ * The names of `scope` whose pair matches *this entity → the entity `otherId`
+ * names*, for `LabelSuggestInput`'s `preferred` band. Empty when either
+ * category is unknown: with no pair to rank against, today's flat ordering is
+ * the honest answer, and an empty band is exactly that.
+ */
+function preferredNames(scope, otherId) {
+  const source = props.entity?.category ?? null;
+  const target = categoryOf(otherId);
+  if (!source || !target) return [];
+  const names = typesWithScope(scope)
+    .filter(t => matchesPair(t, source, target))
+    .map(t => t?.name)
+    .filter(name => typeof name === 'string' && name.trim());
+  vocabLog('verbose', `${scope} labels preferred for ${source} → ${target}: ${names.join(', ') || '(none; the vocabulary names no type for this pair)'}`);
+  return names;
+}
+
+/**
+ * The one entity co-member of `group`, when it has exactly one — a group label
+ * on a two-member group is about an ordered pair, and on a larger one it is
+ * not about any single pair, so that one ranks flat.
+ */
+function soleCoMemberId(group) {
+  const others = coMembersOf(group);
+  return others.length === 1 ? others[0].refId : null;
 }
 
 // ─── Pluralization ────────────────────────────────────────────────────────────
