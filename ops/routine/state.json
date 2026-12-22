@@ -65,10 +65,10 @@
     "KOL-189": {
       "order": 4,
       "title": "The entity-type pair on a relationship type is decoration: nothing sets it and nothing reads it",
-      "status": "pending",
-      "attempts": 0,
+      "status": "claimed",
+      "attempts": 1,
       "cluster": null,
-      "branch": null,
+      "branch": "routine/item/KOL-189",
       "dependsOn": [],
       "needsHuman": false,
       "proposed": false,
@@ -76,8 +76,8 @@
       "distribute": null,
       "coldReview": false,
       "notBefore": null,
-      "claimedAtUtc": null,
-      "runId": null,
+      "claimedAtUtc": "2026-12-22T09:55:24.189Z",
+      "runId": "2026-12-22T09:53:37.403Z",
       "lastFail": null
     },
     "KOL-190": {

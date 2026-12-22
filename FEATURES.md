@@ -66,7 +66,7 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [ ] **(KOL-189) The entity-type pair on a relationship type is decoration: nothing sets it and nothing reads it**
+- [x] **(KOL-189) The entity-type pair on a relationship type is decoration: nothing sets it and nothing reads it**
   `RelationshipType` has carried `sourceCategory` and `targetCategory` since the registry shipped, and
   `server/src/routes/relationshipTypes.js` accepts both on POST and PUT and validates them against the workspace's
   entity-type registry (`runValidators`, so a category no type holds is refused). The client does neither half.
