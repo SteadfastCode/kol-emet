@@ -65,7 +65,7 @@
     "KOL-191": {
       "order": 4,
       "title": "\"Delete it permanently\" is armed and dead while the workspace read is in flight or has failed",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-191",

@@ -66,31 +66,6 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [x] **(KOL-191) "Delete it permanently" is armed and dead while the workspace read is in flight or has failed**
-  `isOwner` (`client/src/components/WikiLayout.vue:1091`) is deliberately permissive — `!isRole(role) || role ===
-  'owner'` — so the three owner groups in Settings render before `loadWorkspace` has answered and after it has failed,
-  and the server refuses either way. KOL-162 chose that, and patched the delete group's copy for the null case
-  (`Deleting {{ workspace?.name ?? 'this workspace' }}`, `:269`). The handler did not follow:
-  `confirmWorkspaceDelete` (`:1396`) opens `if (workspaceDeleting.value || !workspace.value) return;`, so in exactly
-  that window the second press — the one past the arming confirmation, on the one destructive control in Settings —
-  sends no request, starts no spinner, writes no `workspaceError` and leaves the button sitting there saying "Delete
-  it permanently". Nothing on screen distinguishes that from a delete that worked, and the next thing the reader does
-  is press it again. The rename form two groups up does not have this: `saveWorkspaceName` (`:1217`) reads
-  `workspace.value?.name` optionally and sends.
-  Build: make the unresolved read visible instead of silent. While `workspace` is null the group's arm button is
-  disabled with a `settings-note` saying the workspace is still loading (and, after a failed read, offering the retry
-  the group already has a path for), and `confirmWorkspaceDelete` reached with no workspace sets `workspaceError`
-  naming the unresolved read rather than returning. Both are one-line changes; the point of the item is that the
-  silent return is the bug, so the test is what pins it.
-  Files: `client/src/components/WikiLayout.vue`, `client/src/components/WikiLayout.test.js`.
-  Verify: `cd client && yarn test --run` with cases for: `getWorkspace` still pending — Settings renders the delete
-  group, the arm button is disabled and the note says why; `getWorkspace` rejected — the same, and the error is
-  readable; the control working unchanged once the read lands as `owner`; `confirmWorkspaceDelete` called with no
-  workspace setting a visible error and issuing no `DELETE`; and the existing owner-delete cases staying green.
-  `cd client && yarn build`; `cd server && yarn test` unchanged — no server file is touched.
-  Out of scope: `isOwner`'s permissive rule, which KOL-162 chose on purpose; the server's owner gate and the
-  `LAST_WORKSPACE` 409 (KOL-133); the rename form and the invite form, which both send; and any change to the two-press
-  arming flow itself.
 
 - [ ] **(KOL-192) Tagging several entities at once**
   `docs/wishlist.md`: "Bulk tag operations — workspace-wide tag rename, merge and delete, shipped 2026-10-06 (KOL-053);
@@ -206,6 +181,31 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-191) "Delete it permanently" is armed and dead while the workspace read is in flight or has failed** (routine 2026-12-23, 3489a0a)
+  `isOwner` (`client/src/components/WikiLayout.vue:1091`) is deliberately permissive — `!isRole(role) || role ===
+  'owner'` — so the three owner groups in Settings render before `loadWorkspace` has answered and after it has failed,
+  and the server refuses either way. KOL-162 chose that, and patched the delete group's copy for the null case
+  (`Deleting {{ workspace?.name ?? 'this workspace' }}`, `:269`). The handler did not follow:
+  `confirmWorkspaceDelete` (`:1396`) opens `if (workspaceDeleting.value || !workspace.value) return;`, so in exactly
+  that window the second press — the one past the arming confirmation, on the one destructive control in Settings —
+  sends no request, starts no spinner, writes no `workspaceError` and leaves the button sitting there saying "Delete
+  it permanently". Nothing on screen distinguishes that from a delete that worked, and the next thing the reader does
+  is press it again. The rename form two groups up does not have this: `saveWorkspaceName` (`:1217`) reads
+  `workspace.value?.name` optionally and sends.
+  Build: make the unresolved read visible instead of silent. While `workspace` is null the group's arm button is
+  disabled with a `settings-note` saying the workspace is still loading (and, after a failed read, offering the retry
+  the group already has a path for), and `confirmWorkspaceDelete` reached with no workspace sets `workspaceError`
+  naming the unresolved read rather than returning. Both are one-line changes; the point of the item is that the
+  silent return is the bug, so the test is what pins it.
+  Files: `client/src/components/WikiLayout.vue`, `client/src/components/WikiLayout.test.js`.
+  Verify: `cd client && yarn test --run` with cases for: `getWorkspace` still pending — Settings renders the delete
+  group, the arm button is disabled and the note says why; `getWorkspace` rejected — the same, and the error is
+  readable; the control working unchanged once the read lands as `owner`; `confirmWorkspaceDelete` called with no
+  workspace setting a visible error and issuing no `DELETE`; and the existing owner-delete cases staying green.
+  `cd client && yarn build`; `cd server && yarn test` unchanged — no server file is touched.
+  Out of scope: `isOwner`'s permissive rule, which KOL-162 chose on purpose; the server's owner gate and the
+  `LAST_WORKSPACE` 409 (KOL-133); the rename form and the invite form, which both send; and any change to the two-press
+  arming flow itself.
 - [x] **(KOL-190) The list/detail split is a fixed width, and nothing can move it** (routine 2026-12-22, 4faba5c)
   `docs/wishlist.md` carries it under Frontend — UX: "Resize handle on the list/panel split boundary". Nothing in the
   client resizes anything — `grep -rn resize client/src` finds only `resize: vertical` on textareas and the graph's
