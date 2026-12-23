@@ -62,13 +62,13 @@
       "runId": null,
       "lastFail": null
     },
-    "KOL-191": {
+    "KOL-192": {
       "order": 4,
-      "title": "\"Delete it permanently\" is armed and dead while the workspace read is in flight or has failed",
-      "status": "done",
+      "title": "Tagging several entities at once",
+      "status": "claimed",
       "attempts": 1,
       "cluster": null,
-      "branch": "routine/item/KOL-191",
+      "branch": "routine/item/KOL-192",
       "dependsOn": [],
       "needsHuman": false,
       "proposed": false,
@@ -76,30 +76,12 @@
       "distribute": null,
       "coldReview": false,
       "notBefore": null,
-      "claimedAtUtc": "2026-12-23T06:16:13.200Z",
+      "claimedAtUtc": "2026-12-23T06:27:55.123Z",
       "runId": "2026-12-23T06:15:06.622Z",
       "lastFail": null
     },
-    "KOL-192": {
-      "order": 5,
-      "title": "Tagging several entities at once",
-      "status": "pending",
-      "attempts": 0,
-      "cluster": null,
-      "branch": null,
-      "dependsOn": [],
-      "needsHuman": false,
-      "proposed": false,
-      "priority": false,
-      "distribute": null,
-      "coldReview": false,
-      "notBefore": null,
-      "claimedAtUtc": null,
-      "runId": null,
-      "lastFail": null
-    },
     "KOL-193": {
-      "order": 6,
+      "order": 5,
       "title": "A write to a nested group never reaches the entities of a sibling subgroup",
       "status": "pending",
       "attempts": 0,
@@ -117,7 +99,7 @@
       "lastFail": null
     },
     "KOL-014": {
-      "order": 7,
+      "order": 6,
       "title": "Per-user MCP identity instead of the global Settings.mcpUserId singleton",
       "status": "pending",
       "attempts": 0,
@@ -135,7 +117,7 @@
       "lastFail": null
     },
     "KOL-018": {
-      "order": 8,
+      "order": 7,
       "title": "Post-trial self-hosted fallback",
       "status": "pending",
       "attempts": 0,
@@ -153,7 +135,7 @@
       "lastFail": null
     },
     "KOL-019": {
-      "order": 9,
+      "order": 8,
       "title": "Lift the ChangeLog 30-day TTL for versioned workspaces",
       "status": "pending",
       "attempts": 0,
@@ -171,7 +153,7 @@
       "lastFail": null
     },
     "KOL-125": {
-      "order": 10,
+      "order": 9,
       "title": "A local model is configured by a URL, not an API key: Ollama as a first-class provider",
       "status": "pending",
       "attempts": 0,
@@ -186,6 +168,24 @@
       "notBefore": null,
       "claimedAtUtc": null,
       "runId": null,
+      "lastFail": null
+    },
+    "KOL-191": {
+      "order": null,
+      "title": "\"Delete it permanently\" is armed and dead while the workspace read is in flight or has failed",
+      "status": "done",
+      "attempts": 1,
+      "cluster": null,
+      "branch": "routine/item/KOL-191",
+      "dependsOn": [],
+      "needsHuman": false,
+      "proposed": false,
+      "priority": false,
+      "distribute": null,
+      "coldReview": false,
+      "notBefore": null,
+      "claimedAtUtc": "2026-12-23T06:16:13.200Z",
+      "runId": "2026-12-23T06:15:06.622Z",
       "lastFail": null
     },
     "KOL-190": {

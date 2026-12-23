@@ -67,7 +67,7 @@ registration, or removes a feature.
   for `diff-policy`).
 
 
-- [ ] **(KOL-192) Tagging several entities at once**
+- [x] **(KOL-192) Tagging several entities at once**
   `docs/wishlist.md`: "Bulk tag operations — workspace-wide tag rename, merge and delete, shipped 2026-10-06 (KOL-053);
   **tagging several entities at once in one action is still open**", and KOL-053's own out-of-scope line says the same.
   Both shipped routes are tag-first — `PUT /tags/:tag` renames a tag everywhere it already is, `DELETE /tags/:tag`
