@@ -68,7 +68,7 @@ registration, or removes a feature.
 
 
 
-- [ ] **(KOL-193) A write to a nested group never reaches the entities of a sibling subgroup**
+- [x] **(KOL-193) A write to a nested group never reaches the entities of a sibling subgroup**
   `entityIdsFor` in `server/src/lib/relationshipEvents.js` states the contract in its own doc block (`:131-139`):
   "every entity whose panel this group's row appears in" — the group's entity members, the entities of every group
   nested under it, **and** the entities of every group it is nested in. The upward walk does not deliver the third
