@@ -65,7 +65,7 @@
     "KOL-192": {
       "order": 4,
       "title": "Tagging several entities at once",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-192",

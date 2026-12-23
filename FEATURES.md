@@ -67,41 +67,6 @@ registration, or removes a feature.
   for `diff-policy`).
 
 
-- [x] **(KOL-192) Tagging several entities at once**
-  `docs/wishlist.md`: "Bulk tag operations — workspace-wide tag rename, merge and delete, shipped 2026-10-06 (KOL-053);
-  **tagging several entities at once in one action is still open**", and KOL-053's own out-of-scope line says the same.
-  Both shipped routes are tag-first — `PUT /tags/:tag` renames a tag everywhere it already is, `DELETE /tags/:tag`
-  removes it everywhere — so neither can *add* a tag to a chosen set, and `GET /tags` is the only other thing the
-  router answers. The client has no selection at all: `EntitySidebar.vue` passes `:selected="item._id === selectedId"`
-  and nothing else, so tagging twenty entities means opening twenty editors and typing the same word twenty times —
-  the exact "no way to fix it short of opening every entity" that KOL-053 was filed against, for the other half of the
-  problem.
-  Build, server first. `POST /tags/bulk` on the existing router (`requireActor`, so a viewer is 403 and the MCP bearer
-  is admitted like every other write) taking `{ entityIds, add, remove }`: `entityIds` capped and refused over the cap
-  with a 400 that names the cap, `add`/`remove` arrays of trimmed non-empty strings with the same normalization
-  `PUT /tags/:tag` uses, and an overlap between them a 400 rather than a coin toss. Every query filters on
-  `req.workspaceId`, so an id from another tenant matches nothing and comes back in the response's `notFound` rather
-  than touching anything. Per entity: `$addToSet`/`$pull`, one `ChangeLog` row *only* when the tags actually changed,
-  and the `entity:updated` frame the single-entity write already sends — an entity that already had every tag is
-  reported `unchanged` and writes nothing, so the action is idempotent and a re-press is free. Then the client: a
-  selection mode in the sidebar (a checkbox per card, a count and Clear in a bar above the list, selection surviving a
-  filter change but not a workspace switch) and an add/remove form over the tag vocabulary `GET /tags` already serves,
-  all behind `canWrite`. The sidebar list is virtualized (`VirtualList.vue`), so selection state lives in the
-  composable and not in the row component.
-  Files: `server/src/routes/tags.js`, `server/tests/http/tags.test.js`, `client/src/api/tags.js`,
-  `client/src/components/EntitySidebar.vue`, `client/src/components/WikiLayout.vue`, `client/src/composables/useEntities.js`
-  (or a small `useSelection.js` beside it), the matching client tests, the `## Tags` section of `docs/api.md`, and a
-  Decision Log line in `kol_emet_spec.md`.
-  Verify: `cd server && yarn test` with cases for: adding a tag to three entities writing three `ChangeLog` rows and
-  three frames; an entity that already carries it reported `unchanged` with no row and no frame; `remove` dropping the
-  tag from only the named ids; an id from another workspace landing in `notFound` and that entity untouched; a viewer
-  403; over the cap 400; a tag in both `add` and `remove` 400; and a non-array body 400 rather than a 500.
-  `cd client && yarn test --run` with cases for: selecting and clearing rows and the count; the form disabled with
-  nothing selected; a successful write repainting the selected cards from what came back; a refused write keeping the
-  selection and saying so; and a viewer seeing no checkboxes. `cd client && yarn build`.
-  Out of scope: bulk delete, bulk category change and bulk relationship writes; select-all-across-pages (the list is
-  paged — a selection is of rows the reader can see); tag colours; and rollback of a bulk write as one unit, since
-  each entity gets its own `ChangeLog` row and its own rollback exactly as a single edit does.
 
 - [ ] **(KOL-193) A write to a nested group never reaches the entities of a sibling subgroup**
   `entityIdsFor` in `server/src/lib/relationshipEvents.js` states the contract in its own doc block (`:131-139`):
@@ -181,6 +146,41 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-192) Tagging several entities at once** (routine 2026-12-23, 84e9352)
+  `docs/wishlist.md`: "Bulk tag operations — workspace-wide tag rename, merge and delete, shipped 2026-10-06 (KOL-053);
+  **tagging several entities at once in one action is still open**", and KOL-053's own out-of-scope line says the same.
+  Both shipped routes are tag-first — `PUT /tags/:tag` renames a tag everywhere it already is, `DELETE /tags/:tag`
+  removes it everywhere — so neither can *add* a tag to a chosen set, and `GET /tags` is the only other thing the
+  router answers. The client has no selection at all: `EntitySidebar.vue` passes `:selected="item._id === selectedId"`
+  and nothing else, so tagging twenty entities means opening twenty editors and typing the same word twenty times —
+  the exact "no way to fix it short of opening every entity" that KOL-053 was filed against, for the other half of the
+  problem.
+  Build, server first. `POST /tags/bulk` on the existing router (`requireActor`, so a viewer is 403 and the MCP bearer
+  is admitted like every other write) taking `{ entityIds, add, remove }`: `entityIds` capped and refused over the cap
+  with a 400 that names the cap, `add`/`remove` arrays of trimmed non-empty strings with the same normalization
+  `PUT /tags/:tag` uses, and an overlap between them a 400 rather than a coin toss. Every query filters on
+  `req.workspaceId`, so an id from another tenant matches nothing and comes back in the response's `notFound` rather
+  than touching anything. Per entity: `$addToSet`/`$pull`, one `ChangeLog` row *only* when the tags actually changed,
+  and the `entity:updated` frame the single-entity write already sends — an entity that already had every tag is
+  reported `unchanged` and writes nothing, so the action is idempotent and a re-press is free. Then the client: a
+  selection mode in the sidebar (a checkbox per card, a count and Clear in a bar above the list, selection surviving a
+  filter change but not a workspace switch) and an add/remove form over the tag vocabulary `GET /tags` already serves,
+  all behind `canWrite`. The sidebar list is virtualized (`VirtualList.vue`), so selection state lives in the
+  composable and not in the row component.
+  Files: `server/src/routes/tags.js`, `server/tests/http/tags.test.js`, `client/src/api/tags.js`,
+  `client/src/components/EntitySidebar.vue`, `client/src/components/WikiLayout.vue`, `client/src/composables/useEntities.js`
+  (or a small `useSelection.js` beside it), the matching client tests, the `## Tags` section of `docs/api.md`, and a
+  Decision Log line in `kol_emet_spec.md`.
+  Verify: `cd server && yarn test` with cases for: adding a tag to three entities writing three `ChangeLog` rows and
+  three frames; an entity that already carries it reported `unchanged` with no row and no frame; `remove` dropping the
+  tag from only the named ids; an id from another workspace landing in `notFound` and that entity untouched; a viewer
+  403; over the cap 400; a tag in both `add` and `remove` 400; and a non-array body 400 rather than a 500.
+  `cd client && yarn test --run` with cases for: selecting and clearing rows and the count; the form disabled with
+  nothing selected; a successful write repainting the selected cards from what came back; a refused write keeping the
+  selection and saying so; and a viewer seeing no checkboxes. `cd client && yarn build`.
+  Out of scope: bulk delete, bulk category change and bulk relationship writes; select-all-across-pages (the list is
+  paged — a selection is of rows the reader can see); tag colours; and rollback of a bulk write as one unit, since
+  each entity gets its own `ChangeLog` row and its own rollback exactly as a single edit does.
 - [x] **(KOL-191) "Delete it permanently" is armed and dead while the workspace read is in flight or has failed** (routine 2026-12-23, 3489a0a)
   `isOwner` (`client/src/components/WikiLayout.vue:1091`) is deliberately permissive — `!isRole(role) || role ===
   'owner'` — so the three owner groups in Settings render before `loadWorkspace` has answered and after it has failed,
