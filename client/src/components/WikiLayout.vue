@@ -288,14 +288,34 @@
                else (403 NOT_WORKSPACE_OWNER), and two presses rather than one: the delete is hard
                and there is no undo, so the first press is the only warning there is. -->
           <div v-if="isOwner" class="workspace-delete">
-            <button
-              v-if="!workspaceDeleteArmed"
-              class="btn-sm danger"
-              :disabled="workspaceDeleting"
-              @click="armWorkspaceDelete"
-            >
-              Delete this workspace
-            </button>
+            <!-- Held while `GET /workspace` is unresolved (KOL-191). `isOwner` is permissive on
+                 purpose, so this group renders before the read has answered and after it has
+                 failed — and the delete needs the id that read carries. Arming into that window
+                 used to end at a `confirmWorkspaceDelete` that returned without a word, which
+                 reads exactly like a delete that worked. -->
+            <template v-if="!workspaceDeleteArmed">
+              <button
+                class="btn-sm danger"
+                :disabled="workspaceDeleting || !workspace"
+                @click="armWorkspaceDelete"
+              >
+                Delete this workspace
+              </button>
+              <template v-if="!workspace">
+                <p class="settings-note">
+                  {{ workspaceError
+                    ? 'Which workspace this would delete did not load, so there is nothing to delete yet.'
+                    : 'Which workspace this would delete is still loading.' }}
+                </p>
+                <button
+                  v-if="workspaceError"
+                  class="btn-sm"
+                  @click="loadWorkspace('Settings → Workspace → retry after a failed read')"
+                >
+                  Try again
+                </button>
+              </template>
+            </template>
             <template v-else>
               <p class="settings-note">
                 Deleting {{ workspace?.name ?? 'this workspace' }} removes its entities, types,
@@ -1247,13 +1267,13 @@ function reportWriteRefused({ what, source }, err) {
   writeLog('verbose', `refusal body: ${JSON.stringify(err.body ?? null)}`);
 }
 
-async function loadWorkspace() {
+async function loadWorkspace(source = 'Settings → Workspace') {
   workspaceError.value = '';
   // A fresh open starts with nothing to explain: the invitations group is kept mounted by its own
   // message (KOL-137), and a refusal from a previous open must not resurrect an empty group.
   inviteError.value = '';
   try {
-    workspace.value = await getWorkspace({ source: 'Settings → Workspace' });
+    workspace.value = await getWorkspace({ source });
     workspaceDraft.value = workspace.value.name;
   } catch (err) {
     workspaceError.value = 'Could not load this workspace’s name.';
@@ -1453,6 +1473,12 @@ async function createNewWorkspace() {
  * session's selection alone and falls back to another membership on the next
  * request, so the reload lands in a workspace that is really there, and the
  * stream the server just closed reconnects into it.
+ *
+ * Both presses need the workspace the read carries, and `isOwner` is permissive
+ * (above), so this group is on screen before that read answers and after it
+ * fails. KOL-191: the arm button is disabled for as long as `workspace` is
+ * null, with a note saying which of the two it is and a retry after a failure —
+ * and the confirm says so rather than returning in silence.
  */
 const workspaceDeleteArmed = ref(false);
 const workspaceDeleting = ref(false);
@@ -1463,7 +1489,17 @@ function armWorkspaceDelete() {
 }
 
 async function confirmWorkspaceDelete() {
-  if (workspaceDeleting.value || !workspace.value) return;
+  if (workspaceDeleting.value) return;
+  // No workspace means `GET /workspace` has not answered, or failed: there is no id to send, and
+  // this press is the one past the arming confirmation on the only destructive control in
+  // Settings. Returning without a word (as this did until KOL-191) leaves the button saying
+  // "Delete it permanently" over a workspace that is still there — indistinguishable from a
+  // delete that worked, so the next press is a second one. The button above is disabled in that
+  // window; this says why for anything that gets here anyway.
+  if (!workspace.value) {
+    workspaceError.value = 'Nothing was deleted — which workspace this is has not loaded yet.';
+    return;
+  }
   const { _id: id, name } = workspace.value;
   workspaceDeleting.value = true;
   workspaceError.value = '';

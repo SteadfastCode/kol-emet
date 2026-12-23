@@ -1041,6 +1041,10 @@ describe('WikiLayout workspace group', () => {
    *
    * Goes red if one press can delete, if the control appears for a role that may not use it, or
    * if the server's three refusals stop being told apart on screen.
+   *
+   * The last four cases are KOL-191: both presses need the id `GET /workspace` carries, and
+   * `isOwner` is permissive (KOL-162), so the group is on screen while that read is in flight and
+   * after it has failed.
    */
   describe('the Delete workspace control', () => {
     const deleteSection = (wrapper) => group(wrapper).get('.workspace-delete');
@@ -1128,6 +1132,95 @@ describe('WikiLayout workspace group', () => {
       await byText(wrapper, 'Delete it permanently').trigger('click');
       await flushPromises();
       expect(group(wrapper).get('.settings-error').text()).toContain('already gone');
+    });
+
+    /**
+     * The unresolved read (KOL-191). `confirmWorkspaceDelete` used to open
+     * `if (workspaceDeleting.value || !workspace.value) return;`, so in exactly the window
+     * `isOwner` renders this group into, the second press — the one past the arming warning, on
+     * the one destructive control in Settings — sent no request, started no spinner, wrote no
+     * error and left the button still reading "Delete it permanently". Nothing on screen told
+     * that apart from a delete that worked, so the next press was a second one.
+     *
+     * Falsification: drop `|| !workspace` from the arm button and the first two cases arm into
+     * nothing; put the silent return back and the last case fails on the error it never wrote;
+     * drop the note and the first two fail on the sentence that says which window this is.
+     */
+    const armButton = (wrapper) => byText(wrapper, 'Delete this workspace');
+
+    /** Settings opened over a `GET /workspace` that does not answer — no assertion that it did. */
+    async function openSettingsOverUnresolvedRead() {
+      const wrapper = shallowMount(WikiLayout);
+      await flushPromises();
+      await settingsTab(wrapper).trigger('click');
+      await flushPromises();
+      return wrapper;
+    }
+
+    it('holds the arm button while the read is still in flight, and says that is what it is', async () => {
+      // Not an edge: it is every user's first paint, and Settings can be opened inside it.
+      getWorkspace.mockReturnValue(new Promise(() => {}));
+      const wrapper = await openSettingsOverUnresolvedRead();
+
+      // The group renders — `isOwner` is permissive on purpose — and the control is visibly held.
+      expect(group(wrapper).find('.workspace-delete').exists()).toBe(true);
+      expect(armButton(wrapper).attributes('disabled')).toBeDefined();
+      expect(deleteSection(wrapper).text()).toContain('still loading');
+      // Nothing has failed yet, so there is nothing to retry.
+      expect(byText(wrapper, 'Try again')).toBeUndefined();
+      expect(deleteWorkspace).not.toHaveBeenCalled();
+    });
+
+    it('a failed read is held too, said readably, and retried from here', async () => {
+      getWorkspace.mockRejectedValue(Object.assign(new Error('500'), { status: 500 }));
+      const wrapper = await openSettingsOverUnresolvedRead();
+
+      expect(armButton(wrapper).attributes('disabled')).toBeDefined();
+      expect(deleteSection(wrapper).text()).toContain('did not load');
+      // The group's own message, in words, next to the control that is held by it.
+      expect(group(wrapper).get('.settings-error').text()).toContain('Could not load');
+
+      getWorkspace.mockReset();
+      getWorkspace.mockResolvedValue({ ...OWNED });
+      await byText(wrapper, 'Try again').trigger('click');
+      await flushPromises();
+
+      // The retry is the read the group already had, named as the retry it is.
+      expect(getWorkspace).toHaveBeenCalledTimes(1);
+      expect(getWorkspace.mock.calls[0][0]).toMatchObject({ source: expect.stringContaining('retry') });
+      expect(group(wrapper).find('.settings-error').exists()).toBe(false);
+      expect(deleteSection(wrapper).text()).not.toContain('did not load');
+      expect(armButton(wrapper).attributes('disabled')).toBeUndefined();
+    });
+
+    it('is neither held nor explained once the read lands as owner: the two presses still delete', async () => {
+      const wrapper = await openSettings();
+
+      expect(armButton(wrapper).attributes('disabled')).toBeUndefined();
+      expect(deleteSection(wrapper).text()).not.toContain('still loading');
+      expect(byText(wrapper, 'Try again')).toBeUndefined();
+
+      await arm(wrapper);
+      await byText(wrapper, 'Delete it permanently').trigger('click');
+      await flushPromises();
+
+      expect(deleteWorkspace).toHaveBeenCalledTimes(1);
+      expect(deleteWorkspace.mock.calls[0][0]).toBe(OWNED._id);
+      expect(group(wrapper).find('.settings-error').exists()).toBe(false);
+    });
+
+    it('confirming with no workspace says nothing was deleted, and sends no DELETE', async () => {
+      getWorkspace.mockReturnValue(new Promise(() => {}));
+      const wrapper = await openSettingsOverUnresolvedRead();
+
+      // Past the disabled button on purpose: this is the silent return the item is about.
+      await wrapper.vm.confirmWorkspaceDelete();
+      await flushPromises();
+
+      expect(deleteWorkspace).not.toHaveBeenCalled();
+      const said = group(wrapper).get('.settings-error').text();
+      expect(said).toContain('Nothing was deleted');
+      expect(said).toContain('has not loaded');
     });
   });
 
