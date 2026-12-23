@@ -41,3 +41,16 @@ export const renameTag = (tag, to) =>
 /** Removes `tag` from every entity in the workspace → `{ removed }`. */
 export const removeTag = (tag) =>
   req(tagPath(tag), { method: 'DELETE' });
+
+/**
+ * Adds and/or removes tags on a named set of entities in one request
+ * (KOL-192) → `{ add, remove, updated, unchanged, notFound }`.
+ *
+ * The counterpart of the two routes above: those address a tag and rewrite it
+ * wherever it already is, this one addresses the entities. `updated` carries
+ * each changed entity as it now is, which is what the caller repaints from —
+ * it is excluded from its own `entity:updated` frames, so the response is the
+ * only account of the write it will get.
+ */
+export const bulkTagEntities = (entityIds, { add = [], remove = [] } = {}) =>
+  req('/tags/bulk', { method: 'POST', body: JSON.stringify({ entityIds, add, remove }) });

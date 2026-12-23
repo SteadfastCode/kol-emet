@@ -18,6 +18,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import EntitySidebar from './EntitySidebar.vue';
 import { useEntityTypes } from '../composables/useEntityTypes.js';
+import { useSelection } from '../composables/useSelection.js';
 
 // Server order (`order`, then name) — deliberately not alphabetical, so a client that sorted would fail.
 const TYPES = [
@@ -305,5 +306,256 @@ describe('EntitySidebar write controls', () => {
     await flushPromises();
     expect(writable.findAll('.empty-actions button').map((b) => b.text()))
       .toEqual(['Create your first entity', 'Or paste in some notes']);
+  });
+});
+
+/**
+ * Tagging several entities at once (KOL-192).
+ *
+ * The sidebar list is virtualized, so the ticks cannot live in the row component — a card
+ * scrolled out of view and back would come back unticked. They live in `useSelection`, which is
+ * module-level state shared with the layout, which is why every test here resets it first.
+ *
+ * What is pinned: the ticks, the count and Clear; the form held out of reach until there is both a
+ * selection and a tag to write; the request the Apply actually sends; the `tags-applied` emit the
+ * layout repaints its list from (the writing tab is excluded from its own `entity:updated` frames,
+ * so the response is the only account of the write it gets); a refusal keeping both the ticks and
+ * what was typed, and saying what went wrong in the server's own words; and no checkbox at all for
+ * a viewer, for whom `POST /tags/bulk` is a 403 at the mount.
+ *
+ * Falsification: hold the ticks in `SidebarCard` and the shared-count assertions fail; clear the
+ * selection on a refusal and that case fails; drop the `@click.stop` on the checkbox and ticking a
+ * row would also open it.
+ */
+const SELECTABLE = [
+  { _id: 'e1', title: 'Earth',   category: 'Worlds',     summary: 'A world.',   tags: ['train'] },
+  { _id: 'e2', title: 'Caboose', category: 'Worlds',     summary: 'The rear.',  tags: [] },
+  { _id: 'e3', title: 'Driver',  category: 'Characters',  summary: 'Drives it.', tags: ['crew'] },
+];
+
+const VOCABULARY = ['crew', 'steam', 'train'];
+
+describe('EntitySidebar bulk tagging', () => {
+  let posted;
+
+  beforeEach(async () => {
+    localStorage.setItem('SELECTION_LOG_LEVEL', 'off');
+    useSelection().resetSelection('a test');
+    posted = [];
+    vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+      const { pathname } = new URL(url, 'http://localhost');
+      const method = init.method ?? 'GET';
+      if (pathname === '/entity-types') {
+        return new Response(JSON.stringify(TYPES), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (pathname === '/tags' && method === 'GET') {
+        return new Response(JSON.stringify(VOCABULARY), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (pathname === '/tags/bulk') {
+        posted.push(JSON.parse(init.body));
+        return bulkResponse();
+      }
+      throw new Error(`unexpected request: ${method} ${pathname}`);
+    }));
+  });
+
+  afterEach(() => {
+    useSelection().resetSelection('a test');
+  });
+
+  // Overridden per test, so each one decides what the route answers.
+  let bulkResponse = () => new Response(JSON.stringify({ add: [], remove: [], updated: [], unchanged: [], notFound: [] }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+  const mountSelectable = (props = {}) => mountSidebar({ entities: SELECTABLE, ...props });
+  const selectButton = (wrapper) => wrapper.findAll('.header-actions button').find((b) => ['Select', 'Done'].includes(b.text()));
+  const checkboxes = (wrapper) => wrapper.findAll('.row-check');
+  const applyButton = (wrapper) => wrapper.findAll('.selection-form button').find((b) => ['Apply', 'Saving…'].includes(b.text()));
+
+  /** Mounts, turns selection mode on, and ticks the rows named by title. */
+  async function selected(titles, props = {}) {
+    const wrapper = mountSelectable(props);
+    await flushPromises();
+    await selectButton(wrapper).trigger('click');
+    await flushPromises();
+    for (const title of titles) {
+      const index = SELECTABLE.findIndex((e) => e.title === title);
+      await checkboxes(wrapper)[index].setValue(true);
+    }
+    await flushPromises();
+    return wrapper;
+  }
+
+  it('ticks rows, counts them, and Clear drops every tick while staying in selection mode', async () => {
+    const wrapper = await selected(['Earth', 'Driver']);
+
+    expect(wrapper.get('.selection-count').text()).toContain('2 selected');
+    expect(checkboxes(wrapper).map((c) => c.element.checked)).toEqual([true, false, true]);
+
+    // Unticking is the same control.
+    await checkboxes(wrapper)[0].setValue(false);
+    await flushPromises();
+    expect(wrapper.get('.selection-count').text()).toContain('1 selected');
+
+    const clear = wrapper.findAll('.selection-top button').find((b) => b.text() === 'Clear');
+    await clear.trigger('click');
+    await flushPromises();
+
+    expect(wrapper.get('.selection-count').text()).toContain('0 selected');
+    expect(checkboxes(wrapper).map((c) => c.element.checked)).toEqual([false, false, false]);
+    expect(wrapper.find('.selection-bar').exists()).toBe(true);
+  });
+
+  it('holds the form out of reach until something is selected and a tag is typed', async () => {
+    const wrapper = mountSelectable();
+    await flushPromises();
+    await selectButton(wrapper).trigger('click');
+    await flushPromises();
+
+    const [addField, removeField] = wrapper.findAll('.selection-input');
+    expect(addField.element.disabled).toBe(true);
+    expect(removeField.element.disabled).toBe(true);
+    expect(applyButton(wrapper).element.disabled).toBe(true);
+    expect(wrapper.get('.selection-note').text()).toContain('Tick the entities');
+
+    await checkboxes(wrapper)[1].setValue(true);
+    await flushPromises();
+    expect(addField.element.disabled).toBe(false);
+    // A selection alone is still not a write: there is nothing to add or remove yet.
+    expect(applyButton(wrapper).element.disabled).toBe(true);
+
+    await addField.setValue('rail');
+    expect(applyButton(wrapper).element.disabled).toBe(false);
+  });
+
+  it('offers the workspace vocabulary GET /tags serves, not the tags on the loaded rows', async () => {
+    const wrapper = mountSelectable();
+    await flushPromises();
+    await selectButton(wrapper).trigger('click');
+    await flushPromises();
+
+    expect(wrapper.findAll('#bulk-tag-vocabulary option').map((o) => o.attributes('value'))).toEqual(VOCABULARY);
+  });
+
+  it('sends the ticked ids with the parsed tags, and emits what came back for the layout to repaint from', async () => {
+    const updated = [
+      { _id: 'e1', title: 'Earth',  category: 'Worlds',     summary: 'A world.',   tags: ['rail'] },
+      { _id: 'e3', title: 'Driver', category: 'Characters', summary: 'Drives it.', tags: ['crew', 'rail'] },
+    ];
+    bulkResponse = () => new Response(
+      JSON.stringify({ add: ['rail'], remove: ['train'], updated, unchanged: [], notFound: [] }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+
+    const wrapper = await selected(['Earth', 'Driver']);
+    await wrapper.findAll('.selection-input')[0].setValue(' rail , rail ');
+    await wrapper.findAll('.selection-input')[1].setValue('train');
+    await applyButton(wrapper).trigger('submit');
+    await flushPromises();
+
+    // Trimmed and de-duplicated here as the route trims, so a doubled word is one tag.
+    expect(posted).toEqual([{ entityIds: ['e1', 'e3'], add: ['rail'], remove: ['train'] }]);
+    expect(wrapper.emitted('tags-applied')).toHaveLength(1);
+    expect(wrapper.emitted('tags-applied')[0][0]).toEqual(updated);
+
+    // The fields are emptied, the ticks are kept — the same set is what the report is about.
+    expect(wrapper.findAll('.selection-input').map((i) => i.element.value)).toEqual(['', '']);
+    expect(wrapper.get('.selection-count').text()).toContain('2 selected');
+  });
+
+  it('reports what the write actually did rather than a bare "saved"', async () => {
+    bulkResponse = () => new Response(
+      JSON.stringify({ add: ['rail'], remove: [], updated: [{ _id: 'e2', title: 'Caboose', tags: ['rail'] }], unchanged: ['e1'], notFound: ['e3'] }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+
+    const wrapper = await selected(['Earth', 'Caboose', 'Driver']);
+    await wrapper.findAll('.selection-input')[0].setValue('rail');
+    await applyButton(wrapper).trigger('submit');
+    await flushPromises();
+
+    const note = wrapper.get('.selection-note[role="status"]').text();
+    expect(note).toContain('+rail');
+    expect(note).toContain('1 entity updated');
+    expect(note).toContain('1 already as asked');
+    expect(note).toContain('1 no longer in this workspace');
+  });
+
+  it("keeps the selection and what was typed when the write is refused, and says so in the server's words", async () => {
+    bulkResponse = () => new Response(
+      JSON.stringify({ error: '201 entities named; one bulk tag write may change at most 200.' }),
+      { status: 400, headers: { 'Content-Type': 'application/json' } },
+    );
+
+    const wrapper = await selected(['Earth', 'Caboose']);
+    await wrapper.findAll('.selection-input')[0].setValue('rail');
+    await applyButton(wrapper).trigger('submit');
+    await flushPromises();
+
+    expect(wrapper.get('.selection-error').text()).toBe('201 entities named; one bulk tag write may change at most 200.');
+    expect(wrapper.emitted('tags-applied')).toBeUndefined();
+    expect(wrapper.get('.selection-count').text()).toContain('2 selected');
+    expect(wrapper.findAll('.selection-input')[0].element.value).toBe('rail');
+  });
+
+  it('says a 403 in its own words rather than passing the status code on', async () => {
+    bulkResponse = () => new Response(JSON.stringify({ error: 'NOT_WORKSPACE_EDITOR' }),
+      { status: 403, headers: { 'Content-Type': 'application/json' } });
+
+    const wrapper = await selected(['Earth']);
+    await wrapper.findAll('.selection-input')[0].setValue('rail');
+    await applyButton(wrapper).trigger('submit');
+    await flushPromises();
+
+    expect(wrapper.get('.selection-error').text()).toContain('read-only');
+    expect(wrapper.get('.selection-count').text()).toContain('1 selected');
+  });
+
+  it('keeps a tick whose row a filter change took off screen, and says how many are not in view', async () => {
+    const wrapper = await selected(['Earth', 'Driver']);
+
+    // The pills narrow what the layout hands down; the ticks are of entities, not of rows.
+    await wrapper.setProps({ entities: [SELECTABLE[0]], activeCat: 'Worlds' });
+    await flushPromises();
+
+    expect(wrapper.get('.selection-count').text()).toContain('2 selected');
+    expect(wrapper.get('.selection-count').text()).toContain('1 not in this view');
+    expect(checkboxes(wrapper)).toHaveLength(1);
+    expect(checkboxes(wrapper)[0].element.checked).toBe(true);
+  });
+
+  it('leaving selection mode drops the bar, the ticks and the fields', async () => {
+    const wrapper = await selected(['Earth']);
+    await wrapper.findAll('.selection-input')[0].setValue('rail');
+
+    await selectButton(wrapper).trigger('click');
+    await flushPromises();
+
+    expect(wrapper.find('.selection-bar').exists()).toBe(false);
+    expect(checkboxes(wrapper)).toHaveLength(0);
+    expect(useSelection().selectedCount.value).toBe(0);
+
+    // And re-opening it starts from nothing rather than from the last set.
+    await selectButton(wrapper).trigger('click');
+    await flushPromises();
+    expect(wrapper.get('.selection-count').text()).toContain('0 selected');
+    expect(wrapper.findAll('.selection-input').map((i) => i.element.value)).toEqual(['', '']);
+  });
+
+  it('offers a viewer no Select, no checkbox and no bar', async () => {
+    const wrapper = mountSelectable({ canWrite: false });
+    await flushPromises();
+
+    expect(selectButton(wrapper)).toBeUndefined();
+    expect(checkboxes(wrapper)).toHaveLength(0);
+    expect(wrapper.find('.selection-bar').exists()).toBe(false);
+  });
+
+  it('ticking a row does not also open it', async () => {
+    const wrapper = await selected([]);
+    await checkboxes(wrapper)[0].trigger('click');
+    await flushPromises();
+
+    expect(wrapper.emitted('select')).toBeUndefined();
   });
 });

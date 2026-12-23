@@ -15,8 +15,10 @@ import { getEntityPage, getEntity, createEntity, updateEntity, deleteEntity, ENT
  *             every clear of the panel, naming what closed it
  *   normal  — light, plus each load and page that landed (with its source) and
  *             each page discarded because a newer load took the list; plus each
- *             entity selected or discarded as stale, with its source
- *   verbose — normal, plus the titles each page brought, in order
+ *             entity selected or discarded as stale, with its source; plus each
+ *             `patchEntities` call and how many rows it replaced
+ *   verbose — normal, plus the titles each page brought, in order, and the id,
+ *             title and tags of every row a patch replaced
  */
 const LEVELS = { off: 0, light: 1, normal: 2, verbose: 3 };
 
@@ -239,6 +241,44 @@ export function useEntities() {
     }
   }
 
+  /**
+   * Replaces rows in the loaded list with the versions `updated` carries, by id
+   * (KOL-192). What a write that touched several entities at once repaints
+   * from: `POST /tags/bulk` answers with each changed entity as it now is, and
+   * the tab that asked is excluded from its own `entity:updated` frames — so
+   * this response is the only account of the write it gets, and a refetch would
+   * cost a walk of the whole workspace to learn what is already in hand.
+   *
+   * An id the list does not hold is skipped rather than appended: the list is
+   * paged and a search result set is capped, so "not in the list" means "not
+   * loaded here", not "new". The open detail panel is repainted too when it is
+   * showing one of them, the way `editEntity` does for a single edit.
+   *
+   * @param {object[]} updated entities as the server now has them
+   * @param {string} source names the caller, for the log
+   * @returns {number} how many rows were actually replaced
+   */
+  function patchEntities(updated, source = 'unknown') {
+    const rows = Array.isArray(updated) ? updated : [];
+    if (!rows.length) return 0;
+
+    const byId = new Map(rows.map((e) => [String(e._id), e]));
+    let patched = 0;
+    entities.value = entities.value.map((row) => {
+      const next = byId.get(String(row._id));
+      if (!next) return row;
+      patched += 1;
+      return next;
+    });
+
+    const open = selectedEntity.value && byId.get(String(selectedEntity.value._id));
+    if (open) selectedEntity.value = open;
+
+    log('normal', `patched ${patched} of ${rows.length} row(s) from a write that answered with them (source: ${source}${open ? '; the open panel was one of them' : ''})`);
+    log('verbose', `patched rows: ${rows.map((e) => `${e._id} "${e.title}" [${e.tags ?? []}]`).join(', ')}`);
+    return patched;
+  }
+
   async function addEntity(data) {
     const entity = await createEntity(data);
     await loadEntities('a new entity was created');
@@ -268,6 +308,7 @@ export function useEntities() {
     detailError,
     loadEntities,
     selectEntity,
+    patchEntities,
     addEntity,
     editEntity,
     removeEntity,

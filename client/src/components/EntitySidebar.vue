@@ -9,6 +9,17 @@
                403 NOT_WORKSPACE_EDITOR, so this used to open an editor whose
                Save could not land. -->
           <button v-if="canWrite" class="btn-sm primary" @click="$emit('new-entry')">+ New</button>
+          <!-- Selection mode (KOL-192): the one way to act on several entities at once. Behind
+               `canWrite` like `+ New` two lines up and for the same reason — `POST /tags/bulk` is
+               mounted behind `requireWriteRole`, so every write it leads to is a 403 for a viewer,
+               and a checkbox that cannot be acted on is a control that lies. -->
+          <button
+            v-if="canWrite"
+            class="btn-sm"
+            :class="{ active: selecting }"
+            :title="selecting ? 'Leave selection mode' : 'Select several entities to tag at once'"
+            @click="toggleSelecting"
+          >{{ selecting ? 'Done' : 'Select' }}</button>
           <button
             class="btn-sm btn-icon"
             :class="{ active: graphOpen }"
@@ -110,6 +121,57 @@
       </div>
     </div>
 
+    <!-- The selection bar (KOL-192): what is ticked, a way to untick it all, and the one write
+         that acts on the set. Above the list rather than inside it, because the list is
+         virtualized — a bar in the scroll area would scroll away from the rows it describes —
+         and because the count is of *ticked* rows, which is not the same as the rows on screen:
+         a filter change keeps the selection (see useSelection.js), so some of what is counted
+         here may be filtered out of the list below. -->
+    <div v-if="selecting" class="selection-bar">
+      <div class="selection-top">
+        <span class="selection-count">
+          {{ selectedCount }} selected<span v-if="selectedCount && hiddenSelectedCount"> · {{ hiddenSelectedCount }} not in this view</span>
+        </span>
+        <button class="btn-sm" :disabled="!selectedCount || applying" @click="clearSelection('the sidebar\'s Clear')">Clear</button>
+      </div>
+
+      <form class="selection-form" @submit.prevent="submitTags">
+        <input
+          v-model="addInput"
+          class="selection-input"
+          type="text"
+          list="bulk-tag-vocabulary"
+          placeholder="Add tags (comma separated)"
+          aria-label="Tags to add to the selected entities"
+          :disabled="!selectedCount || applying"
+        />
+        <input
+          v-model="removeInput"
+          class="selection-input"
+          type="text"
+          list="bulk-tag-vocabulary"
+          placeholder="Remove tags"
+          aria-label="Tags to remove from the selected entities"
+          :disabled="!selectedCount || applying"
+        />
+        <!-- The workspace's whole vocabulary, not the tags on the loaded rows: the list is paged
+             and the search is capped, so the rows in the browser are not all the rows. -->
+        <datalist id="bulk-tag-vocabulary">
+          <option v-for="tag in vocabulary" :key="tag" :value="tag" />
+        </datalist>
+        <button type="submit" class="btn-sm primary" :disabled="!canApply">
+          {{ applying ? 'Saving…' : 'Apply' }}
+        </button>
+      </form>
+
+      <p v-if="!selectedCount" class="selection-note">Tick the entities you want to tag.</p>
+      <p v-else-if="applyError" class="selection-error" role="alert">{{ applyError }}</p>
+      <!-- An entity that already carried every tag asked for is reported `unchanged` by the
+           route and written nothing for, which makes a re-press free — and makes a bare "saved"
+           a lie about what happened. So the bar says which of the three it was. -->
+      <p v-else-if="lastResult" class="selection-note" role="status">{{ resultMessage }}</p>
+    </div>
+
     <!-- Entity list -->
     <div v-if="loading" class="list-empty">Loading…</div>
     <VirtualList v-else-if="entities.length" :items="entities">
@@ -121,7 +183,21 @@
              one. Overlaid rather than stacked: the row is a fixed height the
              virtual list measures with, and a third line would push the
              summary out of it. -->
-        <div class="result-row">
+        <div class="result-row" :class="{ selectable: selecting }">
+          <!-- The tick is in the row and not in `SidebarCard`, and the state it reads is in
+               `useSelection` and not in either: the list is virtualized, so a card is created and
+               destroyed as the list scrolls and state held in one would be lost on the way past.
+               `.stop` because the row around it opens the entity. -->
+          <input
+            v-if="selecting"
+            class="row-check"
+            type="checkbox"
+            :checked="selectedSet.has(String(item._id))"
+            :aria-label="`Select ${item.title}`"
+            :disabled="applying"
+            @click.stop
+            @change="toggleSelected(item._id, 'a checkbox in the sidebar')"
+          />
           <SidebarCard
             :entity="item"
             :selected="item._id === selectedId"
@@ -174,6 +250,7 @@ import { computed, ref } from 'vue';
 import VirtualList from './VirtualList.vue';
 import SidebarCard from './SidebarCard.vue';
 import { useEntityTypes } from '../composables/useEntityTypes.js';
+import { useSelection } from '../composables/useSelection.js';
 
 const props = defineProps({
   entities: Array,
@@ -224,7 +301,95 @@ const isFiltered = computed(() =>
   (props.activeCat && props.activeCat !== 'All')
 );
 
-defineEmits(['search', 'set-cat', 'set-tag', 'clear-tag', 'select', 'new-entry', 'logout', 'settings', 'chat', 'graph', 'questions', 'reset-filters', 'generate', 'shortcuts', 'retry-load']);
+/**
+ * `tags-applied` carries the `updated` array `POST /tags/bulk` answered with —
+ * each changed entity as it now is. The layout patches its list from it rather
+ * than refetching: the writing tab is left out of its own `entity:updated`
+ * frames, so this response is the only account of the write it will get, and a
+ * refetch would cost a walk of the workspace to learn what is already in hand.
+ */
+const emit = defineEmits(['search', 'set-cat', 'set-tag', 'clear-tag', 'select', 'new-entry', 'logout', 'settings', 'chat', 'graph', 'questions', 'reset-filters', 'generate', 'shortcuts', 'retry-load', 'tags-applied']);
+
+// ─── Tagging several entities at once (KOL-192) ──────────────────────────────
+// The ticks, the tag vocabulary and the write all live in `useSelection`; see
+// that file for why the state is not in the row. What is here is the form over
+// it — two comma-separated fields against the workspace's vocabulary, which is
+// deliberately simpler than the editor's own suggestion list (EntityEditor.vue
+// ranks prefix before substring against the token after the last comma): that
+// list is not an extracted component, and extracting it is not this item.
+const {
+  selecting, selectedSet, selectedCount, vocabulary, applying, applyError, lastResult,
+  openSelection, closeSelection, toggleSelected, clearSelection, applyTags,
+} = useSelection();
+
+const addInput = ref('');
+const removeInput = ref('');
+
+/** `"a, b , ,c"` → `['a', 'b', 'c']`, trimmed and de-duplicated as the route trims. */
+function parseTags(raw) {
+  const out = [];
+  for (const part of String(raw ?? '').split(',')) {
+    const tag = part.trim();
+    if (tag && !out.includes(tag)) out.push(tag);
+  }
+  return out;
+}
+
+const addTags = computed(() => parseTags(addInput.value));
+const removeTags = computed(() => parseTags(removeInput.value));
+
+const canApply = computed(() =>
+  Boolean(selectedCount.value) && !applying.value && (addTags.value.length > 0 || removeTags.value.length > 0)
+);
+
+/**
+ * How many ticked rows are not in the list below. The selection survives a
+ * filter change on purpose, so the count in the bar is of ticked entities and
+ * not of ticked *rows on screen* — a bar that said "12 selected" over a list
+ * holding three of them, with nothing to explain the gap, would read as a bug.
+ */
+const hiddenSelectedCount = computed(() => {
+  const visible = new Set((props.entities ?? []).map((e) => String(e._id)));
+  let hidden = 0;
+  for (const id of selectedSet.value) if (!visible.has(id)) hidden += 1;
+  return hidden;
+});
+
+/** What the bar says after a write that landed — never a bare "saved". */
+const resultMessage = computed(() => {
+  const r = lastResult.value;
+  if (!r) return '';
+  const what = [...r.add.map((t) => `+${t}`), ...r.remove.map((t) => `-${t}`)].join(' ');
+  const parts = [`${r.changed} ${r.changed === 1 ? 'entity' : 'entities'} updated`];
+  if (r.unchanged) parts.push(`${r.unchanged} already as asked`);
+  if (r.notFound) parts.push(`${r.notFound} no longer in this workspace`);
+  return `${what} — ${parts.join(', ')}.`;
+});
+
+function toggleSelecting() {
+  if (selecting.value) {
+    closeSelection("the sidebar's Done");
+    addInput.value = '';
+    removeInput.value = '';
+  } else {
+    openSelection("the sidebar's Select");
+  }
+}
+
+async function submitTags() {
+  if (!canApply.value) return;
+  const res = await applyTags(
+    { add: addTags.value, remove: removeTags.value },
+    "the sidebar's bulk tag form",
+  );
+  // A refusal keeps both the ticks and what was typed: the next move is either
+  // to change the tags or to deselect a few, and both need what is already
+  // there. `applyError` is on screen under the form, from the composable.
+  if (!res) return;
+  addInput.value = '';
+  removeInput.value = '';
+  emit('tags-applied', res.updated ?? []);
+}
 
 // The `/` shortcut lives in the layout (one global key listener for the app),
 // so it needs a way in here. Exposing the move rather than the element keeps
@@ -343,7 +508,65 @@ defineExpose({ focusSearch });
 }
 .load-failed button { flex: 0 0 auto; }
 
+/* ─── The selection bar and its ticks (KOL-192) ───────────────────────────── */
+
+.selection-bar {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 20px;
+  border-bottom: 1px solid #1e1e1e;
+  background: #121212;
+}
+
+.selection-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.selection-count { font-size: 12px; color: #aaa; }
+
+/* Wraps, because the list pane can be a quarter of a narrow window (KOL-190). */
+.selection-form { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.selection-input {
+  flex: 1 1 110px;
+  min-width: 0;
+  padding: 6px 10px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px solid #2a2a2a;
+  background: #0b0b0b;
+  color: #ccc;
+  font-family: inherit;
+  box-sizing: border-box;
+}
+.selection-input:focus { outline: none; border-color: #444; }
+.selection-input::placeholder { color: #4a4a4a; }
+.selection-input:disabled { opacity: 0.4; }
+
+.selection-note  { margin: 0; font-size: 11px; line-height: 1.4; color: #777; }
+.selection-error { margin: 0; font-size: 11px; line-height: 1.4; color: #e07070; }
+
 .result-row { position: relative; }
+
+/* Only in selection mode: the card keeps the whole row otherwise, and the
+   absolutely positioned "matched in text" line is measured against it. */
+.result-row.selectable { display: flex; align-items: center; }
+.result-row.selectable .sidebar-card { flex: 1; min-width: 0; padding-left: 10px; }
+
+.row-check {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  margin: 0 0 0 18px;
+  accent-color: #e0e0e0;
+  cursor: pointer;
+}
+.row-check:disabled { cursor: default; opacity: 0.4; }
 
 /* Sits over the end of the summary line, which is already ellipsized, so the
    row keeps the height the virtual list estimates. Not clickable: the card

@@ -387,3 +387,107 @@ describe('useEntities selectEntity', () => {
     spy.mockRestore();
   });
 });
+
+/**
+ * `patchEntities` (KOL-192) — what a write that changed several entities at once repaints from.
+ *
+ * `POST /tags/bulk` answers with each changed entity as it now is, and the tab that asked is
+ * excluded from its own `entity:updated` frames, so that response is the only account of the write
+ * it gets. Patching by id is therefore not an optimization over a refetch: a refetch would walk the
+ * whole workspace to learn what is already in hand, and in the window before it lands the sidebar
+ * shows rows the write has already changed.
+ *
+ * Falsification: mutate `entities.value` in place instead of replacing it and the array-identity
+ * case fails (the virtual list and `useFilters` both recompute off the ref); append an unknown id
+ * instead of skipping it and the paged-list case fails; leave `selectedEntity` alone and the open
+ * panel keeps rendering tags the write replaced.
+ */
+describe('useEntities patchEntities', () => {
+  beforeEach(() => {
+    getEntityPage.mockReset();
+    getEntity.mockReset();
+    localStorage.setItem('ENTITY_LOAD_LOG_LEVEL', 'off');
+  });
+
+  afterEach(() => localStorage.clear());
+
+  /** A loaded list of the three rows above. */
+  async function loaded() {
+    const api = useEntities();
+    getEntityPage.mockResolvedValueOnce({ items: [...PAGE_1, ...PAGE_2], total: 3, nextAfter: null });
+    await api.loadEntities('a test');
+    return api;
+  }
+
+  it('replaces the rows the response names, by id, and leaves the rest untouched', async () => {
+    const api = await loaded();
+    const before = api.entities.value;
+
+    const patched = api.patchEntities([{ ...row('p2', 'Brakeman'), tags: ['rail'] }], 'a test');
+
+    expect(patched).toBe(1);
+    expect(api.entities.value.map((e) => e._id)).toEqual(['p1', 'p2', 'p3']);
+    expect(api.entities.value[1].tags).toEqual(['rail']);
+    expect(api.entities.value[0]).toBe(before[0]);
+    expect(api.entities.value[2]).toBe(before[2]);
+    // A new array, not a mutated one: useFilters and the virtual list recompute off the ref.
+    expect(api.entities.value).not.toBe(before);
+  });
+
+  it('patches several rows in one call and keeps the list in its loaded order', async () => {
+    const api = await loaded();
+
+    const patched = api.patchEntities([
+      { ...row('p3', 'Coupling'), tags: ['rail'] },
+      { ...row('p1', 'Aqueduct'), tags: ['rail'] },
+    ], 'a test');
+
+    expect(patched).toBe(2);
+    expect(api.entities.value.map((e) => [e._id, e.tags])).toEqual([
+      ['p1', ['rail']], ['p2', []], ['p3', ['rail']],
+    ]);
+  });
+
+  it('skips an id the loaded list does not hold rather than appending it', async () => {
+    const api = await loaded();
+
+    // The list is paged and a search result set is capped, so "not in the list" means
+    // "not loaded here" — never "new".
+    const patched = api.patchEntities([{ ...row('p9', 'Unloaded'), tags: ['rail'] }], 'a test');
+
+    expect(patched).toBe(0);
+    expect(api.entities.value.map((e) => e._id)).toEqual(['p1', 'p2', 'p3']);
+  });
+
+  it('repaints the open detail panel when the write changed the entity it is showing', async () => {
+    const api = await loaded();
+    getEntity.mockResolvedValueOnce(row('p2', 'Brakeman'));
+    await api.selectEntity('p2', 'a test');
+
+    const next = { ...row('p2', 'Brakeman'), tags: ['rail'] };
+    api.patchEntities([next], 'a test');
+
+    expect(api.selectedEntity.value.tags).toEqual(['rail']);
+  });
+
+  it('leaves the open panel alone when the write did not touch it', async () => {
+    const api = await loaded();
+    getEntity.mockResolvedValueOnce(row('p1', 'Aqueduct'));
+    await api.selectEntity('p1', 'a test');
+    const showing = api.selectedEntity.value;
+
+    api.patchEntities([{ ...row('p2', 'Brakeman'), tags: ['rail'] }], 'a test');
+
+    expect(api.selectedEntity.value).toBe(showing);
+  });
+
+  it('does nothing at all for an empty or non-array payload', async () => {
+    const api = await loaded();
+    const before = api.entities.value;
+
+    for (const payload of [[], null, undefined, 'rail', { _id: 'p1' }]) {
+      expect(api.patchEntities(payload, 'a test')).toBe(0);
+      expect(api.entities.value).toBe(before);
+    }
+  });
+});

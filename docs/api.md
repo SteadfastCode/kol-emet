@@ -436,16 +436,68 @@ that string across the whole workspace.
 | GET | `/tags` | All unique tags across entities |
 | PUT | `/tags/:tag` | Rename `:tag` to `to` on every entity in the workspace → `{ renamed, from, to }`. `to` is trimmed; a blank or non-string one is 400. Merges: an entity already carrying `to` keeps exactly one copy (`$addToSet` then `$pull`). A rename to itself is a 200 no-op (`renamed: 0`). 404 when no entity carries `:tag`. |
 | DELETE | `/tags/:tag` | Remove `:tag` from every entity in the workspace → `{ removed, tag }`. 404 when no entity carries it. |
+| POST | `/tags/bulk` | Add and/or remove tags on a **named set of entities** → `{ add, remove, updated, unchanged, notFound }`. Body `{ entityIds, add?, remove? }`. See below. |
 
-Both writes take `requireActor` and record **one `ChangeLog` entry per changed entity**, written
-before the response — so each entity rolls back individually through `/entities/:id/rollback/:logId`
-— and each entry broadcasts `entity:updated` on `/events`. That cost is bounded: an operation
-affecting more than **200** entities is refused with **413** and
+All three writes take `requireActor` and record **one `ChangeLog` entry per changed entity**,
+written before the response — so each entity rolls back individually through
+`/entities/:id/rollback/:logId` — and each entry broadcasts `entity:updated` on `/events`. That cost
+is bounded: a rename or a removal affecting more than **200** entities is refused with **413** and
 `{ error, affected, limit }`, naming the count, and writes nothing at all.
 
-Both are scoped to the caller's workspace, so an identically-named tag in another workspace is a
-different tag and is never touched. `:tag` is a URL path segment — percent-encode a tag containing
+All three are scoped to the caller's workspace, so an identically-named tag in another workspace is
+a different tag and is never touched. `:tag` is a URL path segment — percent-encode a tag containing
 `/`, `#` or `?`.
+
+### `POST /tags/bulk` — tagging several entities at once
+
+`PUT` and `DELETE` above are *tag-first*: they address a tag by name and rewrite it wherever it
+already is, so neither can **add** a tag to a set the caller chooses. This route is the entity-first
+complement (KOL-192).
+
+```jsonc
+// → POST /tags/bulk
+{ "entityIds": ["6711…a1", "6711…a2", "6711…a3"], "add": ["rolling-stock"], "remove": ["draft"] }
+
+// ← 200
+{
+  "add": ["rolling-stock"], "remove": ["draft"],
+  "updated":   [ /* each changed entity, as it now is */ ],
+  "unchanged": ["6711…a2"],   // already carried every `add` and none of the `remove`
+  "notFound":  ["6711…a3"]    // not in this workspace
+}
+```
+
+- **`entityIds`** is required, non-empty, and capped at **200** — past it the refusal is **400**
+  `{ error, named, limit }` naming both the count and the cap. (400 rather than the 413 the two
+  routes above answer with: those are refused by what the *workspace* holds, which the caller could
+  not have known; this one is refused by the size of the list the caller itself sent.) Ids are
+  de-duplicated, so an id sent twice is one entity, one `ChangeLog` entry and one frame. A
+  malformed id is **400** `{ error: "INVALID_ID", param: "entityIds" }`, on the same rule
+  [`middleware/objectId.js`](../server/src/middleware/objectId.js) applies to a `:id` param.
+- **`add` / `remove`** are optional arrays of tag names, trimmed and de-duplicated as `to` is on
+  `PUT /tags/:tag` — no case folding, since `Train` and `train` are two tags in this product. A
+  non-array, an entry that is not a string, and an entry blank once trimmed are each **400**; so is
+  a body naming neither.
+- **A tag in both `add` and `remove` is 400** `{ error, conflicting }`. "Add X and remove X" has no
+  correct answer — whichever of the two writes ran last would decide it — so it is refused rather
+  than silently resolved.
+- **An entity that is already as asked writes nothing**: no `updatedAt` bump, no `ChangeLog` row and
+  no `entity:updated` frame. It is reported in `unchanged`, which is what makes the action idempotent
+  and a re-press free.
+- **`notFound`** holds every named id that is not an entity in the caller's workspace — another
+  tenant's row included, which is never touched and never confirmed to exist. The rest of the batch
+  still lands.
+- **`updated`** carries each changed entity as it now is. The writing client is excluded from its own
+  frames (`X-SSE-Client-Id`), so this response is its only account of the write — the browser patches
+  its loaded rows from it rather than refetching
+  (`patchEntities` in [`useEntities.js`](../client/src/composables/useEntities.js)).
+- Two writes in total, not two per entity: Mongo refuses `$addToSet` and `$pull` on one field in one
+  update, so the entities that gain tags are updated together and the entities that lose them are
+  updated together.
+- The browser's client is [`client/src/api/tags.js`](../client/src/api/tags.js) (`bulkTagEntities`);
+  the selection it writes over lives in
+  [`useSelection.js`](../client/src/composables/useSelection.js), because the sidebar list is
+  virtualized and a tick held in the row component would be lost on the way past.
 
 ## Open questions
 
