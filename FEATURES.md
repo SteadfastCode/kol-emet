@@ -66,7 +66,7 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [ ] **(KOL-191) "Delete it permanently" is armed and dead while the workspace read is in flight or has failed**
+- [x] **(KOL-191) "Delete it permanently" is armed and dead while the workspace read is in flight or has failed**
   `isOwner` (`client/src/components/WikiLayout.vue:1091`) is deliberately permissive — `!isRole(role) || role ===
   'owner'` — so the three owner groups in Settings render before `loadWorkspace` has answered and after it has failed,
   and the server refuses either way. KOL-162 chose that, and patched the delete group's copy for the null case
