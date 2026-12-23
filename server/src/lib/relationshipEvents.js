@@ -33,12 +33,13 @@ import { broadcast } from './broadcaster.js';
  * `group` is the row as a panel renders it (`_id`, `label`, and `members` with
  * each member's populated `ref`), and `entityIds` is **always plain string
  * ids** — every entity whose panel this write changes: the group's own entity
- * members, those of the groups nested under it, and those of the groups it is
- * nested *in* (KOL-161). Those ids are the whole point of the payload: they
- * are what lets a listening tab decide whether the entity it is showing is
- * affected without a refetch, and they are flat strings for the reason KOL-116
- * gives for `entry_ids` — a listener that had to branch on which of the nine
- * writes a frame came from would be reading the server's internals.
+ * members, those of the groups nested under it, those of the groups it is
+ * nested *in* (KOL-161), and those of everything nested under those (KOL-193).
+ * Those ids are the whole point of the payload: they are what lets a listening
+ * tab decide whether the entity it is showing is affected without a refetch,
+ * and they are flat strings for the reason KOL-116 gives for `entry_ids` — a
+ * listener that had to branch on which of the nine writes a frame came from
+ * would be reading the server's internals.
  *
  * **One `group:updated` for every write that changes a group's own row** —
  * membership, order, a member's label, the group's label, a subgroup link — so
@@ -61,9 +62,10 @@ import { broadcast } from './broadcaster.js';
  *   off     — nothing
  *   light   — every frame: its name, the group id, the workspace, the client id
  *             excluded from it, and the write that asked for it; plus every
- *             frame that could not be built, and every walk — downward into
- *             subgroups or upward into parents — that stopped at the depth
- *             bound, naming the group it started from
+ *             frame that could not be built, and every pass of the walk —
+ *             downward into subgroups, upward into parents, downward again
+ *             into their other subgroups — that stopped at the depth bound,
+ *             naming which pass it was and the write it was for
  *   normal  — light, plus the `entityIds` the frame carried, which is what
  *             decides whether a listening tab refreshes
  *   verbose — normal, plus the row as it goes on the wire
@@ -129,69 +131,26 @@ export function groupRow(group) {
 }
 
 /**
- * Every entity whose panel this group's row appears in, as plain string ids:
- * the group's own entity members, the entity members of every group nested
- * under it, **and** the entity members of every group it is nested in.
+ * One walk downward, from the groups whose ids are in `frontier` into the
+ * groups nested under them, adding every entity member it passes to `reached`.
  *
- * A subgroup is a *reference* — the parent's `members` holds its id and nothing
- * else — so neither direction's entities are in the document the route has in
- * hand, and both are exactly the entities whose panels and edges this write
- * changes. Hence two walks:
+ * Shared by both descents `flattenEntityIds` makes — the one from the group
+ * that was written and the one from each of its ancestors (KOL-193) — so the
+ * two cannot drift apart: same workspace filter, same `visited` set, same
+ * bound, same line when the bound stops it. `what` and `origin` are that
+ * line's only way to say which descent went short and which write it was for.
  *
- * **Downward**, into the groups nested under this one. Their entities are the
- * ones a write to this group's row moves edges between, and a listener cannot
- * find them from the row it was handed.
- *
- * **Upward**, into the groups holding this one as a member, transitively
- * (KOL-161). This direction is not symmetry for its own sake: `resolveGroupLabels`
- * traverses upward too (`lib/relationshipResolver.js`), and `processGroup`
- * shows an entity that is a direct member of a parent group P the labeled
- * subgroup S *expanded inline*, members and all. So a member added to, removed
- * from or relabelled in S changes what P's members see — and a downward-only
- * flatten names S's members and never theirs, while the client matches the
- * frame's group id against the top-level groups the panel holds, which are P
- * and not S (`groupTouchesPanel` in `client/src/components/WikiLayout.vue`).
- * The panel then went on rendering S's old member list under P with nothing on
- * screen to say it was stale — precisely the case the frame exists for.
- * Each parent contributes **its own** entity members: those are the panels that
- * render this group, and stepping back down into a parent's *other* subgroups
- * would flatten whole components of the graph into every frame.
- *
- * Both walks run on the same three rules:
- *
- *   **workspace-scoped**, so neither a subgroup pointing outside the workspace
- *   nor a parent in another tenant contributes anything, rather than leaking
- *   another tenant's entity ids into a frame (the same rule `populateMembers`
- *   follows for titles);
- *
- *   **breadth-first in one query per level**, so a nested group costs its depth
- *   rather than its size: downward, a group with no subgroups at all costs no
- *   query, since the ids are in the row; upward, parenthood is not in the row,
- *   so a group with no parents costs the one query that says so and stops;
- *
- *   **cycle-guarded** by one shared set of groups already visited, because the
- *   model permits A → B → A (the route refuses only a group as its own direct
- *   subgroup) and so each group's members are counted exactly once in whichever
- *   direction reaches it first; and bounded by `MAX_SUBGROUP_DEPTH` besides,
- *   which reports a short `entityIds` at the light tier rather than running the
- *   shared event loop up or down a deep tree.
- *
- * The downward walk runs to completion first so that it, not the upward one,
- * claims the groups it has to descend into: the upward walk never descends, so
- * a group it marked visited first would be a branch of the tree nobody walks.
+ * Breadth-first, one query per level, so a nested group costs its depth rather
+ * than its size — and a frontier whose groups have all been visited already
+ * costs no query at all, which is what a tree with one path through it leaves
+ * the second descent.
  */
-export async function flattenEntityIds(group, workspaceId) {
-  const reached = new Set(memberIds(group, 'Entity'));
-  const visited = new Set([String(group._id)]);
-
-  // ── Down: the groups nested under this one ──────────────────────────────────
-  let frontier = memberIds(group, 'RelationshipGroup');
-
+async function descend(frontier, { reached, visited, workspaceId, origin, what = 'subgroup walk' }) {
   for (let depth = 1; frontier.length; depth += 1) {
     const next = frontier.filter((id) => !visited.has(id));
     if (!next.length) break;
     if (depth > MAX_SUBGROUP_DEPTH) {
-      log('light', `subgroup walk stopped at depth ${MAX_SUBGROUP_DEPTH} with ${next.length} group(s) unvisited (source: group ${group._id}); entityIds is short`);
+      log('light', `${what} stopped at depth ${MAX_SUBGROUP_DEPTH} with ${next.length} group(s) unvisited (source: group ${origin}); entityIds is short`);
       break;
     }
     for (const id of next) visited.add(id);
@@ -207,6 +166,82 @@ export async function flattenEntityIds(group, workspaceId) {
       frontier.push(...memberIds(row, 'RelationshipGroup'));
     }
   }
+}
+
+/**
+ * Every entity whose panel this group's row appears in, as plain string ids:
+ * the group's own entity members, the entity members of every group nested
+ * under it, the entity members of every group it is nested in, **and** those of
+ * everything nested under *those* (KOL-193).
+ *
+ * A subgroup is a *reference* — the parent's `members` holds its id and nothing
+ * else — so none of that is in the document the route has in hand, and all of
+ * it is exactly the entities whose panels and edges this write changes. Hence a
+ * walk, in both directions:
+ *
+ * **Downward**, into the groups nested under this one. Their entities are the
+ * ones a write to this group's row moves edges between, and a listener cannot
+ * find them from the row it was handed.
+ *
+ * **Upward**, into the groups holding this one as a member, transitively
+ * (KOL-161) — **and back down from each of them** (KOL-193). The upward
+ * direction is not symmetry for its own sake: `resolveGroupLabels` traverses
+ * upward too (`lib/relationshipResolver.js`), and `processGroup` shows an
+ * entity that is a direct member of a parent group P the labeled subgroup S
+ * *expanded inline*, members and all. So a member added to, removed from or
+ * relabelled in S changes what P's members see — and a downward-only flatten
+ * names S's members and never theirs, while the client matches the frame's
+ * group id against the top-level groups the panel holds, which are P and not S
+ * (`groupTouchesPanel` in `client/src/components/WikiLayout.vue`).
+ *
+ * P's *own* entity members are not the only panels that render S, though, and
+ * taking only them (KOL-161 took only them) left the same hole one hop over: P
+ * expands **every** labeled subgroup it holds, so an entity that is a member of
+ * a *sibling* subgroup G reaches P by exactly the same parent lookup and is
+ * shown S expanded under it just the same. A write to S fanned out to S's
+ * members and P's, and that entity was in neither — its panel kept rendering
+ * S's old member list with nothing on screen to say so, which is precisely the
+ * case the frame exists for. So each ancestor is descended from as well, by the
+ * walk above: the set the frame carries is the entities of every group nested
+ * under any group this one is nested in — the component `resolveGroupLabels`
+ * traverses, rather than one path through it.
+ *
+ * Every pass runs on the same three rules:
+ *
+ *   **workspace-scoped**, so neither a subgroup pointing outside the workspace
+ *   nor a parent in another tenant contributes anything, rather than leaking
+ *   another tenant's entity ids into a frame (the same rule `populateMembers`
+ *   follows for titles);
+ *
+ *   **breadth-first in one query per level**, so a nested group costs its depth
+ *   rather than its size: downward, a group with no subgroups at all costs no
+ *   query, since the ids are in the row; upward, parenthood is not in the row,
+ *   so a group with no parents costs the one query that says so and stops;
+ *
+ *   **cycle-guarded** by one shared set of groups already visited, because the
+ *   model permits A → B → A (the route refuses only a group as its own direct
+ *   subgroup) and so each group is read once and its members counted once, in
+ *   whichever pass reaches it first; and bounded by `MAX_SUBGROUP_DEPTH`
+ *   besides, which reports a short `entityIds` at the light tier rather than
+ *   running the shared event loop up or down a deep tree.
+ *
+ * The order of the three passes is the one order that reaches everything. The
+ * walk downward from the group itself runs first, so that it — not the walk
+ * upward — claims the groups it has to descend into: a group the upward walk
+ * marked visited first would be a branch of the tree nobody walks. The descent
+ * from the ancestors runs **last**, after the upward walk has finished rather
+ * than level by level inside it, for the mirror-image reason: the upward walk
+ * stops when a level holds no unvisited group, so a descent that claimed a
+ * group that walk had not reached yet could end it a level short of an ancestor
+ * it would otherwise have found.
+ */
+export async function flattenEntityIds(group, workspaceId) {
+  const reached = new Set(memberIds(group, 'Entity'));
+  const visited = new Set([String(group._id)]);
+  const walk = { reached, visited, workspaceId, origin: String(group._id) };
+
+  // ── Down: the groups nested under this one ──────────────────────────────────
+  await descend(memberIds(group, 'RelationshipGroup'), walk);
 
   // ── Up: the groups this one is nested in ────────────────────────────────────
   // Asked for, never read off the row: a child holds no pointer to its parents,
@@ -214,6 +249,9 @@ export async function flattenEntityIds(group, workspaceId) {
   // the entities to add and the next level's input. The query is indexed
   // (`members.refId` on the model).
   let level = [String(group._id)];
+  // Every subgroup those ancestors hold besides the one the walk came up
+  // through — the siblings, descended into below.
+  const nested = [];
 
   for (let depth = 1; level.length; depth += 1) {
     const parents = await RelationshipGroup
@@ -236,8 +274,14 @@ export async function flattenEntityIds(group, workspaceId) {
       visited.add(String(row._id));
       for (const id of memberIds(row, 'Entity')) reached.add(id);
       level.push(String(row._id));
+      nested.push(...memberIds(row, 'RelationshipGroup'));
     }
   }
+
+  // ── Down again: everything nested under those ancestors (KOL-193) ───────────
+  // The sibling subgroups and their trees — the panels that render this group's
+  // row through a parent without being a member of either.
+  await descend(nested, { ...walk, what: 'sibling subgroup walk' });
 
   return [...reached];
 }

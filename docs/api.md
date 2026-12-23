@@ -1673,19 +1673,24 @@ at all reaching another client — while the browser had echoed `x-sse-client-id
 those writes since KOL-104. `group` is the row as a panel renders it (`_id`, `label`, and `members`
 with each member's populated `ref`) and `entityIds` is **always bare string ids**: every entity
 whose panel this write changes — the group's own entity members, those of the groups *nested under*
-it, and those of the groups it is *nested in*. That flattening is the part a listener cannot do for
-itself: a subgroup is a reference, so neither direction's entities are in the row the frame carries.
+it, those of the groups it is *nested in*, and those of everything nested under **those**
+(KOL-193). That flattening is the part a listener cannot do for
+itself: a subgroup is a reference, so none of those entities are in the row the frame carries.
 Downward is the entities whose edges the write moved. Upward is there because the entity panel
 resolves relationships upward too (`lib/relationshipResolver.js`) — a direct member of a parent
 group P is shown P's labeled subgroup S *expanded inline, members and all*, so a member added to,
 removed from or relabelled in S changes their panel, and a downward-only frame named S's members
 and never theirs while the client was matching the frame's group id against the panel's top-level
-groups, which are P and not S. Each parent contributes its **own** entity members: stepping back
-down into a parent's other subgroups would flatten whole components of the graph into every frame.
-Both walks are workspace-scoped (a subgroup or parent in another tenant contributes nothing),
-breadth-first in one query per level, cycle-guarded by one shared visited set, and bounded by
-`MAX_SUBGROUP_DEPTH` — past which `entityIds` is short and the light tier says so, rather than one
-write running the shared event loop up or down an unbounded tree. Two
+groups, which are P and not S. And P expands *every* labeled subgroup it holds, not only the one
+the walk came up through: a member of a **sibling** subgroup G reaches P by the same parent lookup
+and is shown S expanded under it just the same, while being a member of neither — so a frame
+carrying only each ancestor's own members left that panel rendering S's old member list, the same
+hole one hop over. Hence each ancestor is descended from as well, and the reach is the entities of
+every group nested under any group the written one is nested in.
+Every pass is workspace-scoped (a subgroup, parent or sibling in another tenant contributes
+nothing), breadth-first in one query per level, cycle-guarded by one shared visited set, and
+bounded by `MAX_SUBGROUP_DEPTH` — past which `entityIds` is short and the light tier says which
+pass went short, rather than one write running the shared event loop up or down an unbounded tree. Two
 writes name an entity the row no longer holds: both member removals carry the member that left,
 whose panel is as affected as the ones that stayed. **One `group:updated` for all eight writes that
 change a group's own row**, rather than eight names: an edge is a pair drawn from the whole member
