@@ -42,7 +42,9 @@ export const ADMIN_SESSION = 'admin-routine';
 const ITEM_ID_RE = /^[A-Z]{2,4}-\d+$/;
 // The queue edits, and since 2026-12-18 the tailnet dashboard's other buttons: Fire now, Retry,
 // Run check and Run audit (resupply). Each is one typed box command; nothing here takes free text.
-const ACTIONS = new Set(['promote', 'demote', 'prioritize', 'ack', 'fire', 'retry', 'check', 'resupply']);
+const ACTIONS = new Set(['promote', 'demote', 'prioritize', 'ack', 'fire', 'cancel', 'retry', 'check', 'resupply']);
+// A Fire-now press's id, as the box's live view lists it under waiting; never a timer fire's.
+const PRESS_ID_RE = /^(?!timer-)[A-Za-z0-9-]{1,80}$/;
 const CHECK_ID_RE = /^[a-z0-9-]{1,64}$/;
 const ACK_ITEMS_MAX = 100;
 const FIRES_SHOWN = 20;
@@ -113,7 +115,7 @@ router.get(VIEW_PATH, async (req, res, next) => {
         ...freshness(live, now),
         hosts: live?.hosts ?? [],
         running: (live?.running ?? []).map((r) => runningView(r, now)),
-        waiting: (live?.waiting ?? []).map((w) => ({ id: w.id, since: iso(w.since), reason: w.reason ?? null })),
+        waiting: (live?.waiting ?? []).map((w) => ({ id: w.id, since: iso(w.since), reason: w.reason ?? null, repo: w.repo ?? null, item: w.item ?? null })),
         next_fire_at: iso(live?.nextFireAt),
         fire_every_min: live?.fireEveryMin ?? null,
         fires: [...(live?.fires ?? [])].reverse().slice(0, FIRES_SHOWN).map(fireView),
@@ -160,6 +162,12 @@ export function queueCommand(body) {
     if (item && !ITEM_ID_RE.test(item)) return { error: 'fire needs an item id like PLB-221' };
     const args = { ...(repo ? { repo } : {}), ...(item ? { item } : {}) };
     return { repo, name: 'fire.now', args, text: `fire.now ${repo ?? ''} ${item ?? ''}`.trim() };
+  }
+  if (action === 'cancel') {
+    // Stops a Fire-now press that hasn't claimed yet; the box refuses one that has.
+    const id = String(body.id ?? '');
+    if (!PRESS_ID_RE.test(id)) return { error: 'cancel needs a press id from the waiting list' };
+    return { repo: null, name: 'fire.cancel', args: { id }, text: `fire.cancel ${id}` };
   }
   if (action === 'check') {
     const id = String(body.id ?? '');
