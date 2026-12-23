@@ -68,33 +68,6 @@ registration, or removes a feature.
 
 
 
-- [x] **(KOL-193) A write to a nested group never reaches the entities of a sibling subgroup**
-  `entityIdsFor` in `server/src/lib/relationshipEvents.js` states the contract in its own doc block (`:131-139`):
-  "every entity whose panel this group's row appears in" — the group's entity members, the entities of every group
-  nested under it, **and** the entities of every group it is nested in. The upward walk does not deliver the third
-  clause. It finds each ancestor correctly (`:216-240`) but takes only that ancestor's *own* entity members from the
-  row it read (`memberIds(row, 'Entity')`, `:236`); it never descends into the ancestor's **other** subgroups. So for
-  a parent P holding two labelled subgroups G and S, with entity *e* a member of G: `resolveGroupLabels` pulls P in as
-  a parent candidate for *e* and `processGroup` expands S inline, members and all, which is what
-  `RelationshipsSection.vue:133` renders on *e*'s panel. A write to S fans out to S's own members plus P's direct
-  entity members — *e* is in neither — so *e*'s panel keeps rendering S's old member list with nothing on screen to
-  say it is stale. The grader on KOL-161 found it; the client needs no change, because `groupTouchesPanel`
-  (`client/src/components/WikiLayout.vue:2097`) already accepts any frame whose `entityIds` holds the open entity.
-  Build: descend from every ancestor the upward walk finds, reusing the downward walk already in the function and the
-  `visited` set it already keeps, so the reached set is the entities of the whole connected component — which is what
-  the contract claims and what `resolveGroupLabels` traverses. `MAX_SUBGROUP_DEPTH` still bounds both directions and
-  still logs when it stops short; `visited` still makes a cycle or a diamond terminate with each group read once.
-  Files: `server/src/lib/relationshipEvents.js`, `server/tests/http/relationshipEvents.test.js`, and the contract
-  sentence in `docs/api.md` if it restates the three clauses. No client file changes.
-  Verify: `cd server && yarn test` with cases for: P ⊃ {G, S} with *e* in G — a write to S lists *e* in `entityIds`;
-  a cousin two levels over reached through a three-level nest; a diamond (two parents holding the same subgroup)
-  listing each entity once; a cycle terminating; the depth cap still stopping and still logging that `entityIds` is
-  short; the existing down-only and up-only cases unchanged; and the frame staying workspace-scoped — a same-shaped
-  nest in another workspace contributing nothing. `cd client && yarn test --run` and `cd client && yarn build`
-  unchanged — no client file is touched.
-  Out of scope: what the client does with the frame; the value of `MAX_SUBGROUP_DEPTH`; `resolveGroupLabels` and
-  `processGroup` themselves; a `ChangeLog` trail for relationship writes (still deliberately absent, KOL-116); and the
-  MCP relationship tools, which write the collection directly rather than through the route.
 
 ## Proposed
 
@@ -146,6 +119,33 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-193) A write to a nested group never reaches the entities of a sibling subgroup** (routine 2026-12-23, a5fd940)
+  `entityIdsFor` in `server/src/lib/relationshipEvents.js` states the contract in its own doc block (`:131-139`):
+  "every entity whose panel this group's row appears in" — the group's entity members, the entities of every group
+  nested under it, **and** the entities of every group it is nested in. The upward walk does not deliver the third
+  clause. It finds each ancestor correctly (`:216-240`) but takes only that ancestor's *own* entity members from the
+  row it read (`memberIds(row, 'Entity')`, `:236`); it never descends into the ancestor's **other** subgroups. So for
+  a parent P holding two labelled subgroups G and S, with entity *e* a member of G: `resolveGroupLabels` pulls P in as
+  a parent candidate for *e* and `processGroup` expands S inline, members and all, which is what
+  `RelationshipsSection.vue:133` renders on *e*'s panel. A write to S fans out to S's own members plus P's direct
+  entity members — *e* is in neither — so *e*'s panel keeps rendering S's old member list with nothing on screen to
+  say it is stale. The grader on KOL-161 found it; the client needs no change, because `groupTouchesPanel`
+  (`client/src/components/WikiLayout.vue:2097`) already accepts any frame whose `entityIds` holds the open entity.
+  Build: descend from every ancestor the upward walk finds, reusing the downward walk already in the function and the
+  `visited` set it already keeps, so the reached set is the entities of the whole connected component — which is what
+  the contract claims and what `resolveGroupLabels` traverses. `MAX_SUBGROUP_DEPTH` still bounds both directions and
+  still logs when it stops short; `visited` still makes a cycle or a diamond terminate with each group read once.
+  Files: `server/src/lib/relationshipEvents.js`, `server/tests/http/relationshipEvents.test.js`, and the contract
+  sentence in `docs/api.md` if it restates the three clauses. No client file changes.
+  Verify: `cd server && yarn test` with cases for: P ⊃ {G, S} with *e* in G — a write to S lists *e* in `entityIds`;
+  a cousin two levels over reached through a three-level nest; a diamond (two parents holding the same subgroup)
+  listing each entity once; a cycle terminating; the depth cap still stopping and still logging that `entityIds` is
+  short; the existing down-only and up-only cases unchanged; and the frame staying workspace-scoped — a same-shaped
+  nest in another workspace contributing nothing. `cd client && yarn test --run` and `cd client && yarn build`
+  unchanged — no client file is touched.
+  Out of scope: what the client does with the frame; the value of `MAX_SUBGROUP_DEPTH`; `resolveGroupLabels` and
+  `processGroup` themselves; a `ChangeLog` trail for relationship writes (still deliberately absent, KOL-116); and the
+  MCP relationship tools, which write the collection directly rather than through the route.
 - [x] **(KOL-192) Tagging several entities at once** (routine 2026-12-23, 84e9352)
   `docs/wishlist.md`: "Bulk tag operations — workspace-wide tag rename, merge and delete, shipped 2026-10-06 (KOL-053);
   **tagging several entities at once in one action is still open**", and KOL-053's own out-of-scope line says the same.

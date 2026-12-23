@@ -65,7 +65,7 @@
     "KOL-193": {
       "order": 4,
       "title": "A write to a nested group never reaches the entities of a sibling subgroup",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-193",
