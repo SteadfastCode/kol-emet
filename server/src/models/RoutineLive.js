@@ -64,7 +64,7 @@ const routineLiveSchema = new mongoose.Schema(
     syncedAt: { type: Date, required: true },
     running: { type: [runningSchema], default: [] },
     // Fire-now presses waiting at the concurrency cap for a slot.
-    waiting: [{ _id: false, id: String, since: Date, reason: String }],
+    waiting: [{ _id: false, id: String, since: Date, reason: String, repo: String, item: String }],
     nextFireAt: { type: Date, default: null },
     fireEveryMin: { type: Number, default: null },
     // Queue edits (add, promote, prioritize...) that arrived while a fire held their repo's lock;

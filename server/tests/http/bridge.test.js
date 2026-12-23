@@ -918,6 +918,16 @@ describe('the admin Routine view (routes/routineView.js)', () => {
     assert.deepEqual(await cmd({ action: 'retry', repo: 'steadfast-ai', id: 'SAI-303' }), { name: 'queue.retry', args: { repo: 'steadfast-ai', id: 'SAI-303', confirm: 'SAI-303' } });
     assert.deepEqual(await cmd({ action: 'check', id: 'disk-free' }), { name: 'checks.run', args: { id: 'disk-free' } });
     assert.deepEqual(await cmd({ action: 'resupply', repo: 'steadfast-ai' }), { name: 'queue.resupply', args: { repo: 'steadfast-ai' } });
+    assert.deepEqual(await cmd({ action: 'cancel', id: '20261223T042500Z-ab12' }), { name: 'fire.cancel', args: { id: '20261223T042500Z-ab12' } });
+  });
+
+  test('a press waiting for a slot says what it is aimed at, for its Cancel button (2026-12-23)', async () => {
+    parsed('bridge_sync_live', await callTool('bridge_sync_live', {
+      host: 'steadfast-ai', synced_at: ago(0), running: [], fires: [],
+      waiting: [{ id: '20261223T042500Z-ab12', since: ago(2), reason: 'concurrency cap 4/4', repo: 'steadfast-ai', item: 'SAI-303' }],
+    }));
+    const w = (await view()).body.live.waiting[0];
+    assert.deepEqual({ id: w.id, repo: w.repo, item: w.item }, { id: '20261223T042500Z-ab12', repo: 'steadfast-ai', item: 'SAI-303' });
   });
 
   test('the repo carries its backlog audit for Run audit', async () => {
@@ -942,6 +952,9 @@ describe('the admin Routine view (routes/routineView.js)', () => {
       { action: 'check', id: 'Disk; rm' },
       { action: 'check' },
       { action: 'resupply' },
+      { action: 'cancel' },
+      { action: 'cancel', id: 'timer-20261223' },
+      { action: 'cancel', id: '../x' },
       { action: 'retry', repo: 'steadfast-ai' },
       { action: 'ops.restart', unit: 'orchestrator-bridge' },
     ]) {

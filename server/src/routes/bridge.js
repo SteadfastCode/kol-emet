@@ -633,7 +633,7 @@ export function createBridgeServer(req = null) {
     {
       host: z.string().max(100), synced_at: z.string().describe('ISO time the box built this view'),
       running: z.array(RunningInput).max(20),
-      waiting: z.array(z.object({ id: z.string().max(100), since: z.string().nullable().optional(), reason: z.string().max(500).nullable().optional() })).max(20).optional(),
+      waiting: z.array(z.object({ id: z.string().max(100), since: z.string().nullable().optional(), reason: z.string().max(500).nullable().optional(), repo: z.string().max(100).nullable().optional(), item: z.string().max(20).nullable().optional() })).max(20).optional(),
       next_fire_at: z.string().nullable().optional(), fire_every_min: z.number().nullable().optional(),
       fires: z.array(FireInput).max(50).optional().describe('Recent fires, oldest first'),
       checked: z.record(z.string()).optional().describe('repo -> ISO time the box last read its queue'),
@@ -650,7 +650,7 @@ export function createBridgeServer(req = null) {
       const fields = {
         syncedAt,
         running: a.running.map((r) => ({ ...r, startedAt: date(r.startedAt), heartbeatAt: date(r.heartbeatAt), lastTool: r.lastTool ? { ...r.lastTool, at: date(r.lastTool.at) } : null })),
-        waiting: (a.waiting ?? []).map((w) => ({ id: w.id, since: date(w.since), reason: w.reason ?? null })),
+        waiting: (a.waiting ?? []).map((w) => ({ id: w.id, since: date(w.since), reason: w.reason ?? null, repo: w.repo ?? null, item: w.item ?? null })),
         nextFireAt: date(a.next_fire_at), fireEveryMin: a.fire_every_min ?? null,
         fires: (a.fires ?? []).map((f) => ({ ...f, at: date(f.at), reasons: f.reasons ?? [], items: f.items ?? [] })),
         pendingEdits: (a.pending_edits ?? []).map((e) => ({ repo: e.repo, action: e.action, id: e.id ?? null, title: e.title ?? null, at: date(e.at) })),

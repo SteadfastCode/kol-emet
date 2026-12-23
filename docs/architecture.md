@@ -204,7 +204,7 @@ cached tools first, write through the typed queue tools, check what you filed wi
 `/admin/routine` page reads the same cache over REST, `GET /bridge/routine` (the live view, usage,
 the gate, the checks, and each repo's open items with proposal bodies and its backlog audit), and
 sends the tailnet dashboard's buttons, `POST /bridge/routine/queue` (promote, demote, prioritize,
-ack, fire, retry, check, resupply), reading the box's answer at `GET /bridge/routine/reply/:id`. It
+ack, fire, cancel, retry, check, resupply), reading the box's answer at `GET /bridge/routine/reply/:id`. It
 has its own token, `ROUTINE_VIEW_TOKEN`, because `BRIDGE_TOKEN` is a remote-execution credential and
 the site's Pages project holds public functions too: this one can send only those typed commands and
 read only replies to its own messages (session label `admin-routine`). No free text, no sessions,
