@@ -35,6 +35,7 @@
         @questions="toggleQuestions"
         @generate="generatorOpen = true"
         @shortcuts="showShortcuts"
+        @tags-applied="onBulkTagsApplied"
       />
     </div>
 
@@ -728,6 +729,7 @@ import {
   selectWorkspace, setMemberRole, withdrawInvite, WORKSPACE_NAME_MAX,
 } from '../api/workspace.js';
 import { useEntities } from '../composables/useEntities.js';
+import { useSelection } from '../composables/useSelection.js';
 import { useFilters } from '../composables/useFilters.js';
 import { useNavigation } from '../composables/useNavigation.js';
 import { useEvents } from '../composables/useEvents.js';
@@ -742,8 +744,25 @@ const emit = defineEmits(['logout', 'account-deleted']);
 
 const {
   entities, selectedEntity, sidebarLoading, detailLoading, loadError, detailError,
-  loadEntities, selectEntity, addEntity, editEntity, removeEntity,
+  loadEntities, selectEntity, addEntity, editEntity, removeEntity, patchEntities,
 } = useEntities();
+
+// ─── Tagging several entities at once (KOL-192) ──────────────────────────────
+// The sidebar owns the ticks and the form; the layout owns the list they were
+// ticked from, so it is the half that repaints. Only `resetSelection` is needed
+// here — a workspace switch drops a selection of ids that mean nothing in the
+// workspace being switched to (see useSelection.js and `reloadAfterSwitch`).
+const { resetSelection } = useSelection();
+
+/**
+ * `POST /tags/bulk` answered: patch the rows it changed, straight from the
+ * response. No refetch — the tab that asked is excluded from its own
+ * `entity:updated` frames, so this *is* the account of the write, and a
+ * refetch would walk the whole workspace to learn what is already in hand.
+ */
+function onBulkTagsApplied(updated) {
+  patchEntities(updated, 'a bulk tag write from the sidebar');
+}
 
 // The search box asks the server, because block markdown — the one field a
 // wiki keeps its content in — is not in the list the browser holds (KOL-068).
@@ -1717,6 +1736,12 @@ async function declineMyInvite(invite) {
 
 /** Wrapped so a test environment without navigation cannot fail the switch. */
 function reloadAfterSwitch() {
+  // The sidebar's selection is entity ids, which mean nothing in another
+  // workspace — the bulk route would answer `notFound` for every one of them.
+  // The reload below clears it anyway; this keeps the rule true if the switch
+  // ever stops reloading, and is what makes it true in a test environment that
+  // has no navigation at all (KOL-192).
+  resetSelection('a workspace switch');
   try {
     window.location.reload();
   } catch (err) {

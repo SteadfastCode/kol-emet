@@ -38,6 +38,7 @@ import OpenQuestionPanel from './OpenQuestionPanel.vue';
 import ShortcutCheatsheet from './ShortcutCheatsheet.vue';
 import { SEARCH_DEBOUNCE_MS } from '../composables/useFilters.js';
 import { useKeyboardShortcuts } from '../composables/useKeyboardShortcuts.js';
+import { useSelection } from '../composables/useSelection.js';
 // The split's own rules — the bounds, the step, the default and the key the width is stored
 // under (KOL-190). Imported rather than written out below: a second copy of a bound here is a
 // copy that can agree with the test while disagreeing with the layout.
@@ -4004,5 +4005,80 @@ describe('WikiLayout list/detail split', () => {
 
     expect(said.mock.calls.filter(([line]) => String(line).startsWith('[split:'))).toHaveLength(0);
     said.mockRestore();
+  });
+});
+
+/**
+ * The layout's half of tagging several entities at once (KOL-192).
+ *
+ * The sidebar owns the ticks and the form (components/EntitySidebar.test.js); the layout owns the
+ * list they were ticked from, so it is the half that repaints — and the half that drops a
+ * selection of ids that mean nothing in the workspace being switched to.
+ *
+ * Over the real `useEntities`, because the thing under test is that the response reaches the
+ * loaded rows: the tab that wrote is excluded from its own `entity:updated` frames, so nothing
+ * else is coming and a sidebar left un-repainted would show the pre-write rows until the next
+ * refetch.
+ *
+ * Falsification: drop the `@tags-applied` wiring and the first case shows the old tags; refetch
+ * instead of patching and `getEntityPage` is called again; drop `resetSelection` from
+ * `reloadAfterSwitch` and the selection survives into another workspace.
+ */
+describe('WikiLayout bulk tagging', () => {
+  beforeEach(() => {
+    realEntities.value = true;
+    getEntityPage.mockReset();
+    localStorage.setItem('SELECTION_LOG_LEVEL', 'off');
+    useSelection().resetSelection('a test');
+  });
+
+  afterEach(() => {
+    realEntities.value = false;
+    useSelection().resetSelection('a test');
+    localStorage.clear();
+  });
+
+  /** A loaded two-row workspace, and the sidebar that lists it. */
+  async function loaded() {
+    getEntityPage.mockResolvedValueOnce({ items: PAGE_1, nextAfter: null, total: 2 });
+    const wrapper = mountList();
+    await flushPromises();
+    return wrapper;
+  }
+
+  it('patches the listed rows from what the write answered with, without refetching', async () => {
+    const wrapper = await loaded();
+    const sidebar = wrapper.findComponent(EntitySidebar);
+
+    sidebar.vm.$emit('tags-applied', [{ ...PAGE_1[1], tags: ['rail'] }]);
+    await flushPromises();
+
+    expect(sidebar.props('entities').map((e) => [e._id, e.tags])).toEqual([
+      ['p1', []], ['p2', ['rail']],
+    ]);
+    expect(getEntityPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops the selection when the session switches workspace', async () => {
+    listWorkspaces.mockResolvedValue([
+      { _id: 'w1', name: 'Alice’s Bible', role: 'owner', createdAt: '2026-10-10T00:00:00.000Z' },
+      { _id: 'w2', name: 'The Shared Compendium', role: 'editor', createdAt: '2026-10-09T00:00:00.000Z' },
+    ]);
+    const wrapper = await loaded();
+
+    const selection = useSelection();
+    selection.toggleSelected('p1', 'a test');
+    selection.toggleSelected('p2', 'a test');
+    expect(selection.selectedCount.value).toBe(2);
+
+    await wrapper.findAll('.header-actions button').find((b) => b.text() === 'Settings').trigger('click');
+    await flushPromises();
+    await wrapper.get('.workspace-switcher select').setValue('w2');
+    await flushPromises();
+
+    // An entity id means nothing in another workspace — the route would answer `notFound` for
+    // every one of them — so the ticks go with the switch rather than across it.
+    expect(selection.selectedCount.value).toBe(0);
+    expect(selection.selecting.value).toBe(false);
   });
 });

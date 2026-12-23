@@ -29,7 +29,10 @@ Unordered backlog of ideas and nice-to-haves. Not committed to, just captured.
 - Entry linking from sidebar — clicking a [[link]] from search results
 - ✅ Tag autocomplete on entry editor — shipped 2026-09-18 (KOL-041)
 - ✅ Bulk tag operations — workspace-wide tag rename, merge and delete, shipped 2026-10-06 (KOL-053);
-  tagging several entities at once in one action is still open
+  tagging several entities at once shipped 2026-12-23 (KOL-192): `POST /tags/bulk { entityIds, add,
+  remove }` and a selection mode in the sidebar (a tick per card, a count and Clear above the list,
+  an add/remove form over the `GET /tags` vocabulary). Still open on the same theme: bulk delete,
+  bulk category change and bulk relationship writes
 - ✅ Workspace-wide open questions — the panel behind the sidebar's *Questions* button and the `q`
   key, shipped 2026-11-25 (KOL-152): paged from `GET /open-questions`, filtered by status on the
   server, resolve/reopen in place, live on the `question:*` frames. Asking a question from it, and
