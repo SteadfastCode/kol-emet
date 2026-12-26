@@ -616,10 +616,11 @@ a time and guessing which ones.
 | `changeType` | One of `created`, `updated`, `deleted`, on the same terms. Both filters together intersect |
 
 The response is always the envelope `{ items, nextAfter, horizonDays }` — this route has no unpaged
-bare-array shape to preserve, and a 30-day trail of a busy workspace is not something to serve
-unbounded. `horizonDays` is the `ChangeLog` TTL (30), so a client can *state* how far back the trail
-reaches instead of leaving an empty feed to be read as a quiet workspace; lifting the TTL is its own
-decision (KOL-019).
+bare-array shape to preserve, and the trail of a busy workspace is not something to serve unbounded.
+`horizonDays` is **this workspace's** `historyRetentionDays` (KOL-019): a number of days, or `null`
+when the workspace keeps its whole history. A client can then *state* how far back the trail reaches
+instead of leaving an empty feed to be read as a quiet workspace — and a workspace that lifted the
+limit is told its history is permanent rather than told it reaches back 30 days.
 
 Each row is `{ _id, entityId, entityTitle, changeType, actorId, actorType, actorLabel, origin,
 changes, createdAt }` — **no `snapshot`**, because a snapshot is a whole entity and a page of 50
@@ -1310,8 +1311,8 @@ record is worse than a failure. The bulk equivalent is
 
 | Method | Route | Description |
 |--------|-------|-------------|
-| GET | `/workspace` | The caller's workspace: `{ _id, name, role, createdAt }`. `role` is the caller's own membership role (`owner` \| `editor` \| `viewer`), read from the `members` array by `resolveWorkspace` and never from a request, so a client can hide what an editor or a viewer may not do |
-| PATCH | `/workspace` | Rename it. Body `{ name }`, trimmed, 1–80 characters. **Owners only**: 403 `{ error: 'NOT_WORKSPACE_OWNER' }` for any other role. 400 `{ error: 'INVALID_WORKSPACE_NAME' }` for an empty, whitespace-only, over-long or non-string name, changing nothing. Answers the same shape as `GET` |
+| GET | `/workspace` | The caller's workspace: `{ _id, name, role, createdAt, historyRetentionDays }`. `role` is the caller's own membership role (`owner` \| `editor` \| `viewer`), read from the `members` array by `resolveWorkspace` and never from a request, so a client can hide what an editor or a viewer may not do. `historyRetentionDays` is how long the change log is kept — a whole number of days, or `null` for "forever" — and is **normalized**, so a workspace created before KOL-019 (no stored value) answers the default `30` rather than an absence the client has to interpret |
+| PATCH | `/workspace` | Rename it, and set how long its change log is kept. **Owners only**: 403 `{ error: 'NOT_WORKSPACE_OWNER' }` for any other role. Body `{ name?, historyRetentionDays? }`; a field that is absent is not touched, so a rename cannot reset retention and a retention change needs no name. `name` is trimmed, 1–80 characters; empty, whitespace-only, over-long or non-string is 400 `{ error: 'INVALID_WORKSPACE_NAME' }`, changing nothing — **including a body naming neither field**, which is the refusal it has always been. `historyRetentionDays` (KOL-019) is `null` (keep history forever) or a whole number of days in 1–3650; anything else — `0`, a fraction, `"30"`, an operator object — is 400 `{ error: 'INVALID_HISTORY_RETENTION', detail }`, changing nothing. A change **re-stamps the `expiresAt` of the rows already written** in that workspace and no other, so lifting the limit keeps the history it was lifted for, and the 200 means that is done. Answers the same shape as `GET` |
 | GET | `/workspace/members` | Who is in it: `[{ userId, email, role, isOwner }]` in `members` order. **Any member** — see [Collaborators](#collaborators). `email` is `null` for a member whose account is gone; `isOwner` marks the one `Workspace.ownerId` names |
 | POST | `/workspace/invites` | Invite an address (KOL-124). Body `{ email, role? }`; `role` defaults to `editor`. **Owners only.** 201 with `{ _id, email, role, invitedBy, createdAt }`; **200** with the same row when that address was already invited (the role is updated rather than a second invite written). 400 `INVALID_EMAIL` / `INVALID_ROLE`, 409 `ALREADY_A_MEMBER`. **No mail is sent and no link is minted**, and the answer says nothing about whether the address has an account |
 | GET | `/workspace/invites` | The addresses waiting on this workspace, oldest first, each `{ _id, email, role, invitedBy, createdAt }`. **Any member** |
@@ -1609,7 +1610,9 @@ multipart upload — and the answer is **201** with what it wrote:
   names the document's version, the per-collection counts, the **source**, the frame it broadcast
   and the reason behind every refusal.
 
-Not imported: `ChangeLog` and `Draft` (history waits on KOL-019 settling whether it is permanent),
+Not imported: `ChangeLog` and `Draft` (KOL-019 settled that history is permanent for a workspace
+that keeps it, which makes importing someone else's trail a provenance question of its own rather
+than a thing to do by default),
 and nothing about the account or the workspace itself — an import never renames a workspace. There
 is no transaction (the deployment is a single mongod), so every question that can be settled from the
 document is settled before the first insert; a write failing midway leaves a partial graph whose

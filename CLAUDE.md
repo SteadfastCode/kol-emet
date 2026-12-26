@@ -78,7 +78,8 @@ and open questions / relationships are their own collections, not inline fields.
 ```
 
 Other collections: `RelationshipGroup` (unified member array with `refModel` discriminator, supports
-subgroup nesting), `RelationshipType`, `OpenQuestion`, `ChangeLog` (30-day TTL audit trail),
+subgroup nesting), `RelationshipType`, `OpenQuestion`, `ChangeLog` (audit trail; each row expires on
+its own `expiresAt`, from the workspace's `historyRetentionDays` — 30 days by default, or never),
 `Conversation` (saved AI chats), `User`, `Settings` (singleton). See
 [docs/data-model.md](docs/data-model.md).
 

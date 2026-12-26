@@ -25,9 +25,10 @@
  *   `Load older changes` sends the previous page's `nextAfter` verbatim and appends, so nothing is
  *   served twice across the boundary and the cursor cannot be re-sent once it is spent.
  *
- *   The 30-day horizon is stated, both before the first page lands and from whatever the server
- *   says on it — an empty feed in a quiet workspace and an empty feed in an old one are otherwise
- *   the same screen.
+ *   The horizon is stated, both before the first page lands and from whatever the server says on
+ *   it — an empty feed in a quiet workspace and an empty feed in an old one are otherwise the same
+ *   screen. Since KOL-019 the server's answer is the workspace's own retention and may be `null`,
+ *   which is a different sentence rather than a missing number.
  *
  *   The light-tier line about unopenable rows counts the page it names and no more (KOL-179), while
  *   still *deciding* on the whole feed — the delete that kills a row is above it, so it can sit on
@@ -140,7 +141,11 @@ function lightLogSpy() {
 const goneLines = (spy) =>
   spy.mock.calls.map((c) => c.join(' ')).filter((l) => l.includes('are not openable'));
 
-/** The first page, with `nextAfter` and `horizonDays` as the server sends them. */
+/**
+ * The first page, with `nextAfter` and `horizonDays` as the server sends them.
+ * `horizonDays: null` is a real answer since KOL-019 — the workspace keeps its
+ * whole history — so it is passed through rather than defaulted away.
+ */
 async function mountFeed(items, { nextAfter = null, horizonDays = 30 } = {}) {
   routes['GET /activity?limit=50'] = () => [200, { items, nextAfter, horizonDays }];
   const wrapper = mount(ActivityFeed);
@@ -379,6 +384,24 @@ describe('ActivityFeed', () => {
     expect(wrapper.text()).toContain('The trail reaches back 7 days');
     // And the module's constant is what it says before any page has landed.
     expect(ACTIVITY_HORIZON_DAYS).toBe(30);
+  });
+
+  // KOL-019: retention is per workspace and `null` means it keeps everything.
+  // null is an answer, not a missing field, so a workspace that lifted the
+  // limit must not be told its trail reaches back 30 days — the opposite of
+  // what it set.
+  it('says nothing expires when the workspace keeps its whole history', async () => {
+    const wrapper = await mountFeed([], { horizonDays: null });
+
+    expect(wrapper.text()).toContain('keeps its whole history');
+    expect(wrapper.text()).not.toContain('reaches back');
+  });
+
+  it('says nothing expires on an empty feed too, rather than naming a window', async () => {
+    const wrapper = await mountFeed([], { horizonDays: null });
+
+    expect(wrapper.text()).toContain('Nothing has changed here yet');
+    expect(wrapper.text()).not.toContain('in the last');
   });
 
   it('a failed load says so instead of looking like an empty workspace', async () => {

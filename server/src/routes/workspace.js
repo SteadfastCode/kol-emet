@@ -11,6 +11,12 @@ import { MOVE_OWNER_ID_TO_AN_OWNER, notTheLastOwner } from '../lib/ownerFloor.js
 import { deleteScopedContent } from '../lib/accountDeleter.js';
 import { closeStreamsForWorkspace } from '../lib/broadcaster.js';
 import {
+  MAX_HISTORY_RETENTION_DAYS,
+  normalizeRetentionDays,
+  readRetentionDays,
+  restampWorkspaceHistory,
+} from '../lib/historyRetention.js';
+import {
   WORKSPACE_NAME_MAX,
   defaultWorkspace,
   isRole,
@@ -36,20 +42,24 @@ import {
  *     caller's own workspace. `role` is the caller's own membership role, read
  *     by `resolveWorkspace` from the `members` array and never from a request,
  *     so the client can hide what an editor or a viewer may not do.
- *   - **`PATCH /workspace`** sets `name` — trimmed, 1–80 characters — and only
- *     for an owner. The role check is `requireWorkspaceRole('owner')` from
- *     middleware/workspace.js rather than an `if` in here, because invites,
- *     member removal and billing will each need exactly it.
+ *   - **`PATCH /workspace`** sets `name` — trimmed, 1–80 characters — and
+ *     `historyRetentionDays` (KOL-019: how long the change log is kept, or
+ *     null to keep it forever), and only for an owner. The role check is
+ *     `requireWorkspaceRole('owner')` from middleware/workspace.js rather than
+ *     an `if` in here, because invites, member removal and billing will each
+ *     need exactly it.
  *
  * Scope comes from the mount, as everywhere else: `requireAuth` +
  * `resolveWorkspace` in app.js, so the workspace read or renamed is the
  * caller's own and there is no parameter with which to name another. Only
- * `name` is ever read from a body, so a forged `_id`, `members`, `ownerId` or
- * `aiBudget` there is ignored.
+ * `name` and `historyRetentionDays` are ever read from a body, so a forged
+ * `_id`, `members`, `ownerId` or `aiBudget` there is ignored.
  *
- * Logging is `WORKSPACE_LOG_LEVEL` — see middleware/workspace.js. A rename is
- * the one write here, and afterwards the old name is gone, so the light tier
- * records both names and who asked.
+ * Logging is `WORKSPACE_LOG_LEVEL` — see middleware/workspace.js. A rename and
+ * a retention change are the two writes here, and each destroys what it
+ * replaced (the old name is gone; the old expiry dates are overwritten on
+ * every row), so the light tier records the old value, the new one, who asked
+ * and — for retention — how many rows moved.
  *
  * ─── Which workspace, as a resource (KOL-090) ────────────────────────────────
  * `workspacesRouter` below is the second half, mounted at `/workspaces` rather
@@ -78,12 +88,20 @@ import {
 
 const router = Router();
 
-/** The response shape, from a workspace document plus the caller's own role. */
+/**
+ * The response shape, from a workspace document plus the caller's own role.
+ *
+ * `historyRetentionDays` is normalized rather than echoed: the stored field is
+ * absent on every workspace created before KOL-019 and the client must not
+ * have to know that absence means 30 (lib/historyRetention.js). A number is
+ * days; null is "kept forever".
+ */
 const workspaceBody = (doc, role) => ({
   _id: doc._id,
   name: doc.name,
   role,
   createdAt: doc.createdAt,
+  historyRetentionDays: readRetentionDays(doc),
 });
 
 /** How a refused name is described in a log line, without printing a whole object. */
@@ -94,7 +112,7 @@ const describeName = (value) =>
 router.get('/', async (req, res, next) => {
   try {
     const workspace = await Workspace.findById(req.workspaceId)
-      .select('_id name createdAt')
+      .select('_id name createdAt historyRetentionDays')
       .lean();
 
     // resolveWorkspace found it a moment ago, so this is a workspace deleted
@@ -109,30 +127,91 @@ router.get('/', async (req, res, next) => {
   }
 });
 
-// PATCH /workspace — rename it. Owners only.
+/*
+ * PATCH /workspace — rename it, and set how long its history is kept. Owners
+ * only, both of them.
+ *
+ * **`historyRetentionDays` is the per-workspace lift of the `ChangeLog` TTL
+ * (KOL-019).** A whole number of days, or `null` to keep history forever. It
+ * is a workspace setting rather than a plan flag or an environment variable
+ * because the Decision Log's git-native entry makes it a property of the
+ * *graph* — a workspace whose history is versioned cannot lose it, and a
+ * workspace that is a scratch pad should not pay to keep every edit.
+ *
+ * Two things about the write are deliberate:
+ *
+ *   **A field that is absent is not touched.** A rename does not reset
+ *   retention and a retention change does not require re-sending the name, so
+ *   a client that knows about one field cannot clobber the other. Only a body
+ *   naming *neither* is refused, and it is refused as the invalid name it has
+ *   always been, so the existing contract for `PATCH {}` is unchanged.
+ *
+ *   **Changing retention re-stamps the rows already written.** The TTL is per
+ *   document now (models/ChangeLog.js), so without this an owner who lifts the
+ *   limit would watch everything written before the click expire anyway —
+ *   which is precisely the history they lifted it to keep. The re-stamp is
+ *   awaited, so the 200 means the trail really is safe.
+ */
 router.patch('/', requireWorkspaceRole('owner'), async (req, res, next) => {
-  const name = workspaceName(req.body?.name);
-  if (!name) {
-    log('light', `refused rename of workspace ${req.workspaceId} (source: PATCH /workspace by user ${req.actingUserId}, role ${req.workspaceRole}): ${describeName(req.body?.name)} is not a name of 1–${WORKSPACE_NAME_MAX} characters`);
+  const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+  const wantsRetention = Object.hasOwn(body, 'historyRetentionDays');
+  const wantsName = Object.hasOwn(body, 'name') || !wantsRetention;
+
+  const name = wantsName ? workspaceName(body.name) : null;
+  if (wantsName && !name) {
+    log('light', `refused rename of workspace ${req.workspaceId} (source: PATCH /workspace by user ${req.actingUserId}, role ${req.workspaceRole}): ${describeName(body.name)} is not a name of 1–${WORKSPACE_NAME_MAX} characters`);
     return res.status(400).json({ error: 'INVALID_WORKSPACE_NAME' });
   }
 
+  let retention = null;
+  if (wantsRetention) {
+    retention = normalizeRetentionDays(body.historyRetentionDays);
+    if (!retention.ok) {
+      log('light', `refused history retention change on workspace ${req.workspaceId} (source: PATCH /workspace by user ${req.actingUserId}, role ${req.workspaceRole}): ${retention.reason}`);
+      return res.status(400).json({
+        error: 'INVALID_HISTORY_RETENTION',
+        detail: `historyRetentionDays must be null (keep forever) or a whole number of days in 1–${MAX_HISTORY_RETENTION_DAYS}`,
+      });
+    }
+  }
+
+  const update = {
+    ...(name ? { name } : {}),
+    ...(retention ? { historyRetentionDays: retention.days } : {}),
+  };
+
   try {
     // `new: false`, so the document that comes back is the one *before* the
-    // write: one round trip that both renames and yields the old name the log
-    // line below needs. The new name is `name`, already in hand.
+    // write: one round trip that both writes and yields the old values the log
+    // lines below need. The new ones are in hand already.
     const before = await Workspace.findByIdAndUpdate(
       req.workspaceId,
-      { name },
+      update,
       { new: false, runValidators: true },
-    ).select('_id name createdAt').lean();
+    ).select('_id name createdAt historyRetentionDays').lean();
 
     if (!before) return res.status(404).json({ error: 'Not found' });
 
-    log('light', `renamed workspace ${before._id} from "${before.name}" to "${name}" (source: PATCH /workspace by user ${req.actingUserId}, role ${req.workspaceRole})`);
-    res.json(workspaceBody({ ...before, name }, req.workspaceRole));
+    if (name) {
+      log('light', `renamed workspace ${before._id} from "${before.name}" to "${name}" (source: PATCH /workspace by user ${req.actingUserId}, role ${req.workspaceRole})`);
+    }
+    if (retention) {
+      const was = readRetentionDays(before);
+      const rows = await restampWorkspaceHistory(
+        req.workspaceId,
+        retention.days,
+        `PATCH /workspace by user ${req.actingUserId}, role ${req.workspaceRole}`,
+      );
+      log('light', `workspace ${before._id} history retention ${was === null ? 'forever' : `${was}d`} → ${retention.days === null ? 'forever' : `${retention.days}d`}, ${rows} existing row(s) re-stamped (source: PATCH /workspace by user ${req.actingUserId}, role ${req.workspaceRole}; stored value was ${JSON.stringify(before.historyRetentionDays ?? null)})`);
+    }
+
+    res.json(workspaceBody({
+      ...before,
+      ...(name ? { name } : {}),
+      ...(retention ? { historyRetentionDays: retention.days } : {}),
+    }, req.workspaceRole));
   } catch (err) {
-    log('light', `failed to rename workspace ${req.workspaceId} to "${name}" (source: PATCH /workspace by user ${req.actingUserId}): ${err.message}`);
+    log('light', `failed to update workspace ${req.workspaceId} (source: PATCH /workspace by user ${req.actingUserId}, fields ${Object.keys(update).join(', ') || 'none'}): ${err.message}`);
     next(err);
   }
 });

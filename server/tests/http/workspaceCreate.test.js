@@ -166,7 +166,7 @@ describe('POST /workspaces with a template', () => {
     const res = await create(alice, { name: 'The Signal Archive', template: OTHER_TEMPLATE }, 'alice creates from a named template');
 
     assert.equal(res.status, 201);
-    assert.deepEqual(Object.keys(res.body).sort(), ['_id', 'createdAt', 'name', 'role'], 'the same body shape as GET /workspace');
+    assert.deepEqual(Object.keys(res.body).sort(), ['_id', 'createdAt', 'historyRetentionDays', 'name', 'role'], 'the same body shape as GET /workspace');
     assert.equal(res.body.name, 'The Signal Archive');
     assert.equal(res.body.role, 'owner', 'the creator is an owner of what they created');
     const newId = String(res.body._id);

@@ -294,9 +294,23 @@ that is unique and already indexed, unlike `createdAt`), paged on a bare `_id` c
 **projected without `snapshot`** — a snapshot is a whole entity, so a page of 50 would otherwise
 carry 50 of them. `actorLabel`, `actorType`, `changes` and `origin` are what make such a row
 readable without one: who, how, what moved, and for a generated write, which draft and producer it
-came from. The **30-day TTL is therefore also the feed's horizon**, which the route states on every
-page (`horizonDays`) rather than leaving it to be discovered; lifting it is its own decision
-(KOL-019).
+came from. **Retention is therefore also the feed's horizon**, which the route states on every page
+(`horizonDays`) rather than leaving it to be discovered — the workspace's own
+`historyRetentionDays`, and `null` for one that keeps everything.
+
+**Expiry is per row, not per collection (KOL-019).** Each entry carries `expiresAt`, a date or
+null, and the collection has one TTL index — `{ expiresAt: 1 }` with `expireAfterSeconds: 0`, which
+deletes a row when its own date passes and skips a row whose `expiresAt` is null. The date is
+stamped at write time by a `pre('validate')` hook on the schema (so no writer can forget it) from
+`Workspace.historyRetentionDays`: a whole number of days, **default 30**, or `null` to keep history
+forever. The Decision Log's git-native entry is why — once versioning is the product, history is
+the product and cannot expire — and a collection-wide TTL had no way to exempt one tenant. An
+owner changes it with `PATCH /workspace`, which also re-stamps the rows already written, so lifting
+the limit keeps the history it was lifted for. A workspace created before the field exists has no
+value at all, and an **absent** field reads as the default while an explicit **null** means forever
+(`lib/historyRetention.js`). A deployment that ran before KOL-019 still has the old collection-wide
+index until `scripts/migrate-changelog-retention.js --apply` drops it; the API logs a warning at
+boot while it is there.
 
 Relationship-group and open-question writes have **no `ChangeLog` row at all**, so neither appears
 in either read. That is recorded rather than fixed here: see the out-of-scope notes on KOL-149 and
@@ -592,8 +606,9 @@ to the product reaches both paths — plus the `Workspace` row itself, run as th
 either side of it for the race guarantee described below. The other members' `members` entries go
 with the row they live in, so a collaborator loses access on their next request and keeps their own
 workspaces; their `User`, and the owner's AI allowance (on `User` since KOL-132), are untouched.
-There is no soft-delete store to undo from, and the [`ChangeLog`](#changelog) TTL cannot carry one
-(KOL-019). Its floor is the mirror of `LAST_OWNER` above: an account keeps **one workspace**, since
+There is no soft-delete store to undo from, and the [`ChangeLog`](#changelog) expiry cannot carry
+one — even for a workspace that keeps its history forever (KOL-019), since the sweep deletes the
+rows along with everything else. Its floor is the mirror of `LAST_OWNER` above: an account keeps **one workspace**, since
 `resolveWorkspace` refuses an account with no membership at all (409 `LAST_WORKSPACE`).
 
 **Account deletion** is a hard delete, drafts included
@@ -634,6 +649,15 @@ inserted under a `workspaceId` that has no workspace behind it.
   // an enum: a retired key must read as unknown, not make the document
   // unsaveable. No backfill.
   template: String | null,
+
+  // How long this workspace's change log is kept (KOL-019): a whole number of
+  // days (1-3650), or `null` to keep it forever. Default 30 — the TTL that
+  // used to belong to the `ChangeLog` collection. **Absent is the default, an
+  // explicit `null` is forever**: every workspace created before the field
+  // exists has no value, and reading that absence as forever would have lifted
+  // the TTL for the whole product silently. Owner-only, through
+  // `PATCH /workspace`, which also re-stamps the rows already written.
+  historyRetentionDays: Number | null,
 
   // NO aiBudget. The AI allowance is on `User` and every workspace meters
   // against its owner's (KOL-132) — see below.
