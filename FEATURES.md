@@ -51,34 +51,6 @@ registration, or removes a feature.
 
 
 
-- [x] **(KOL-125) A local model is configured by a URL, not an API key: Ollama as a first-class provider**
-  CLAUDE.md requires the model layer to work with local models, and `docs/roadmap.md:108` carries it as a Phase 8 line.
-  The registry is already shaped for it — one OpenAI-compatible client per provider with its own `baseURL`
-  (`server/src/lib/aiProviders.js:17-83`) — but `isConfigured` is `Boolean(process.env[p.envKey])` (:87), so a provider
-  is usable only when it has an **API key**, and Ollama has none. The nearest thing today is `steadfast`, which is
-  Daniel's own box: a hardcoded tailnet `baseURL`, a `STEADFAST_AI_API_KEY` its gateway requires, and a curated list of
-  the models that box has pulled (:72-82). Someone self-hosting this product beside `ollama serve` cannot use its AI at
-  all without inventing a dummy key, and ChatPanel tells them "No AI providers configured. Add API keys to the server
-  .env file." (`client/src/components/ChatPanel.vue:93`) — advice that is wrong for the one provider needing no key.
-  Build: an `ollama` entry whose base URL comes from `OLLAMA_BASE_URL` (default `http://127.0.0.1:11434/v1`), with
-  `envKey: null` read as *configured when its base URL is set*, and the placeholder key the Ollama OpenAI-compatible
-  endpoint ignores. Its model list is **discovered**, not curated: `GET {baseURL}/models` at listing time, cached
-  briefly, falling back to an empty list the picker shows as "no models pulled" rather than an error — a hardcoded list
-  is wrong for a server whose models are whatever its owner pulled. Metering: add `ollama` to `SELF_HOSTED_PROVIDERS`
-  (`server/src/config/pricing.js:65`) so it is charged the self-hosted rate and not zero, which is the decision
-  `SELF_HOSTED_PRICE` already records; a deployment where local inference genuinely costs nothing is a pricing decision
-  (see KOL-018), not a provider one. The empty-state copy becomes key-or-URL.
-  Files: `server/src/lib/aiProviders.js`, `server/src/config/pricing.js`, `server/src/routes/chat.js:561`
-  (`GET /chat/providers`), `server/.env.example`, `client/src/components/ChatPanel.vue`,
-  `server/tests/unit/pricing.test.js`, a new case group over provider listing, `docs/architecture.md:201` (the provider
-  tiers), the Decision Log.
-  Verify: `cd server && yarn test` with cases for: `isConfigured('ollama')` true on a base URL alone and false with
-  neither; a key-based provider with no key still unconfigured (the new rule must not widen the others); the listing
-  including `ollama` when its URL is set; a failed discovery leaving the provider listed with no models instead of
-  throwing; and `costMicros` charging it the self-hosted rate. `cd client && yarn test --run`;
-  `cd client && yarn build`.
-  Out of scope: shipping, packaging or pulling models for Ollama; a per-workspace default provider (it is per request
-  today); the Responses-API/MCP relay path (Ollama advertises no `responsesApi`); and any change to what `steadfast` is.
 
 - [ ] **(KOL-014) Per-user MCP identity instead of the global Settings.mcpUserId singleton**
   Today `POST /authorize` (`server/src/routes/oauth.js`) overwrites the single `Settings.mcpUserId` and `/oauth/token` hands every
@@ -261,6 +233,34 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-125) A local model is configured by a URL, not an API key: Ollama as a first-class provider** (routine 2026-12-26, 7f2165e)
+  CLAUDE.md requires the model layer to work with local models, and `docs/roadmap.md:108` carries it as a Phase 8 line.
+  The registry is already shaped for it — one OpenAI-compatible client per provider with its own `baseURL`
+  (`server/src/lib/aiProviders.js:17-83`) — but `isConfigured` is `Boolean(process.env[p.envKey])` (:87), so a provider
+  is usable only when it has an **API key**, and Ollama has none. The nearest thing today is `steadfast`, which is
+  Daniel's own box: a hardcoded tailnet `baseURL`, a `STEADFAST_AI_API_KEY` its gateway requires, and a curated list of
+  the models that box has pulled (:72-82). Someone self-hosting this product beside `ollama serve` cannot use its AI at
+  all without inventing a dummy key, and ChatPanel tells them "No AI providers configured. Add API keys to the server
+  .env file." (`client/src/components/ChatPanel.vue:93`) — advice that is wrong for the one provider needing no key.
+  Build: an `ollama` entry whose base URL comes from `OLLAMA_BASE_URL` (default `http://127.0.0.1:11434/v1`), with
+  `envKey: null` read as *configured when its base URL is set*, and the placeholder key the Ollama OpenAI-compatible
+  endpoint ignores. Its model list is **discovered**, not curated: `GET {baseURL}/models` at listing time, cached
+  briefly, falling back to an empty list the picker shows as "no models pulled" rather than an error — a hardcoded list
+  is wrong for a server whose models are whatever its owner pulled. Metering: add `ollama` to `SELF_HOSTED_PROVIDERS`
+  (`server/src/config/pricing.js:65`) so it is charged the self-hosted rate and not zero, which is the decision
+  `SELF_HOSTED_PRICE` already records; a deployment where local inference genuinely costs nothing is a pricing decision
+  (see KOL-018), not a provider one. The empty-state copy becomes key-or-URL.
+  Files: `server/src/lib/aiProviders.js`, `server/src/config/pricing.js`, `server/src/routes/chat.js:561`
+  (`GET /chat/providers`), `server/.env.example`, `client/src/components/ChatPanel.vue`,
+  `server/tests/unit/pricing.test.js`, a new case group over provider listing, `docs/architecture.md:201` (the provider
+  tiers), the Decision Log.
+  Verify: `cd server && yarn test` with cases for: `isConfigured('ollama')` true on a base URL alone and false with
+  neither; a key-based provider with no key still unconfigured (the new rule must not widen the others); the listing
+  including `ollama` when its URL is set; a failed discovery leaving the provider listed with no models instead of
+  throwing; and `costMicros` charging it the self-hosted rate. `cd client && yarn test --run`;
+  `cd client && yarn build`.
+  Out of scope: shipping, packaging or pulling models for Ollama; a per-workspace default provider (it is per request
+  today); the Responses-API/MCP relay path (Ollama advertises no `responsesApi`); and any change to what `steadfast` is.
 - [x] **(KOL-194) Backlog audit: file new candidates under Proposed** (routine 2026-12-26, 25731be)
   A standing upkeep item, last on purpose: it runs only when nothing above it is claimable. Candidate sources, in
   order: `docs/roadmap.md`, `docs/build-plan.md`, `docs/generator-v1-plan.md` "Remaining work", `docs/wishlist.md`,

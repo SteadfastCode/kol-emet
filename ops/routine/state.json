@@ -47,7 +47,7 @@
     "KOL-125": {
       "order": 3,
       "title": "A local model is configured by a URL, not an API key: Ollama as a first-class provider",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-125",
