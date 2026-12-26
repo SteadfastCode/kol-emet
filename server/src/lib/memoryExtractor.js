@@ -5,7 +5,7 @@
  * to avoid re-processing older messages and generating duplicates.
  */
 
-import { makeClient, PROVIDERS, isConfigured } from './aiProviders.js';
+import { makeClient, isConfigured, resolveDefaultModel } from './aiProviders.js';
 import { getCheapestExtractionModel } from './cheapModelFinder.js';
 import UserMemory from '../models/UserMemory.js';
 import { personalScope } from './personalScope.js';
@@ -57,23 +57,27 @@ const STEADFAST_EXTRACTION_MODEL = 'llama3.2:3b';
  * work the self-hosted box is for. Prefer it when reachable, then the cheapest
  * OpenRouter model, then a cheap native default.
  */
-function pickExtractionRoute(provider) {
+async function pickExtractionRoute(provider) {
   if (isConfigured('steadfast')) {
     return { provider: 'steadfast', model: STEADFAST_EXTRACTION_MODEL, why: 'self-hosted configured' };
   }
   if (process.env.OPENROUTER_API_KEY) {
     return { provider: 'openrouter', model: null, why: 'openrouter configured, no self-hosted' };
   }
+  // The chat provider's own cheap default. A provider whose models are
+  // discovered rather than curated (KOL-125) has none, so ask its server —
+  // leaving the model null here would fall through to the OpenRouter price
+  // lookup below and send a local box a model id it has never heard of.
   return {
     provider,
-    model: NATIVE_CHEAP_MODELS[provider] ?? PROVIDERS[provider]?.defaultModel,
+    model: NATIVE_CHEAP_MODELS[provider] ?? (await resolveDefaultModel(provider)),
     why: 'fell back to chat provider; neither self-hosted nor openrouter configured',
   };
 }
 
 export async function extractAndSaveMemories(userId, conversationId, lastUserMsg, lastAssistantMsg, provider, workspaceId) {
   try {
-    const route = pickExtractionRoute(provider);
+    const route = await pickExtractionRoute(provider);
     const extractionProvider = route.provider;
     const model = route.model ?? (await getCheapestExtractionModel());
 

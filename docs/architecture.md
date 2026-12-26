@@ -261,8 +261,8 @@ clean, 1 forced); see the Decision Log for why both. `SHUTDOWN_LOG_LEVEL` (off |
 verbose, default light) is the only account of a shutdown that exists afterwards.
 
 ## AI chat
-`/chat` streams completions over SSE from whichever provider's key is configured, all through one
-OpenAI-compatible client ([`aiProviders.js`](../server/src/lib/aiProviders.js)):
+`/chat` streams completions over SSE from whichever provider this deployment has configured, all
+through one OpenAI-compatible client ([`aiProviders.js`](../server/src/lib/aiProviders.js)):
 
 - **OpenRouter** — the primary SaaS path: one key, every model, per-request cost data.
 - **Native** — Claude (Anthropic), xAI (Grok), OpenAI and Google Gemini, each on its own key, for
@@ -270,6 +270,25 @@ OpenAI-compatible client ([`aiProviders.js`](../server/src/lib/aiProviders.js)):
 - **`steadfast`** — self-hosted Ollama models on the steadfast-ai box, behind an OpenAI-compatible
   gateway. Reachable only over the tailnet, so it is a local-dev / self-hosted option rather than a
   production default; `STEADFAST_AI_BASE_URL` overrides the gateway address.
+- **`ollama`** — a model server running beside this API. **Configured by address, not by key**
+  (KOL-125): Ollama's OpenAI-compatible endpoint ignores `Authorization`, so `OLLAMA_BASE_URL`
+  alone makes it usable and unset means it is not offered at all. The registry's
+  `http://127.0.0.1:11434/v1` is a documented default, deliberately *not* configuration — a cloud
+  deploy has nothing listening there.
+
+Two shapes of registry entry, therefore, and `isConfigured` is the one place that knows the
+difference: an entry with an `envKey` needs that key, an entry with `envKey: null` needs its
+`baseUrlEnvKey`. The second rule never widens the first — `steadfast` has both fields and still
+needs its key, or the gateway would be sent unauthenticated requests.
+
+`ollama`'s **model list is discovered, not curated**: `GET {baseURL}/models` when the picker is
+built, cached for a minute (`AI_MODEL_CACHE_MS`) and keyed by address so re-pointing the variable
+asks the new box. A server that is unreachable or empty yields an empty list and never an error —
+"not started yet" and "nothing pulled yet" are the ordinary states of a local box, and the picker
+says *no models pulled* rather than the provider disappearing. `AI_PROVIDER_LOG_LEVEL`
+(off | light | normal | verbose, default light) is the account of every discovery and the address
+it used. Metering treats it as what it is: `ollama` is in `SELF_HOSTED_PROVIDERS`, charged the
+electricity-derived rate rather than zero or the cloud fallback.
 
 The layer is provider-agnostic by design — any OpenAI-compatible endpoint is one more registry
 entry. Conversations persist per user (`Conversation`).

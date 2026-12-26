@@ -95,14 +95,28 @@
             >
               <option v-for="m in currentModels" :key="m" :value="m">{{ m }}</option>
             </select>
+            <!-- A provider whose models are read from its own server can be
+                 configured and still have nothing to offer: a local Ollama
+                 that is not running, or running with nothing pulled (KOL-125).
+                 Say which, rather than rendering an empty picker that looks
+                 like the page is still loading. -->
+            <span
+              v-else-if="currentProvider"
+              class="model-empty"
+              title="This provider's models are read from its own server. Pull one (e.g. `ollama pull llama3.2`) and reopen the panel."
+            >no models pulled</span>
             <button class="icon-btn" title="New conversation" @click="newConversation">↺</button>
             <button class="icon-btn" title="Close" @click="$emit('close')">✕</button>
           </div>
         </div>
 
-        <!-- No providers configured -->
+        <!-- No providers configured. A key is no longer the only way in: a
+             local model server is configured by its address (KOL-125), and
+             telling its owner to "add an API key" is advice for a provider
+             they are not using. -->
         <div v-if="!providers.length && !loadingProviders" class="chat-empty">
-          No AI providers configured. Add API keys to the server .env file.
+          No AI providers configured. Add an API key — or a local model server's base
+          URL, e.g. OLLAMA_BASE_URL — to the server .env file.
         </div>
 
         <!-- Messages -->
@@ -140,9 +154,11 @@
             :disabled="streaming"
             @keydown="onKeydown"
           />
+          <!-- Nothing to send to: the provider is reachable but has no model.
+               The turn would be a 503, so the button says no first. -->
           <button
             class="send-btn"
-            :disabled="streaming || !inputText.trim()"
+            :disabled="streaming || !inputText.trim() || !selectedModel"
             @click="sendMessage"
           >
             <span v-if="streaming">…</span>
@@ -209,7 +225,10 @@ onMounted(async () => {
     providers.value = await getProviders();
     if (providers.value.length) {
       selectedProvider.value = providers.value[0].id;
-      selectedModel.value    = providers.value[0].defaultModel;
+      // `?? ''` and not the raw value: a discovered provider with nothing
+      // pulled sends `defaultModel: null`, and binding null into the select
+      // would make `selectedModel` null rather than empty.
+      selectedModel.value    = providers.value[0].defaultModel ?? '';
     }
   } catch {
     // silently fail — empty providers list shown
@@ -747,6 +766,20 @@ function chatLog(level, msg) {
 .model-select:disabled { opacity: 0.4; cursor: default; }
 .provider-select:focus,
 .model-select:focus { outline: none; border-color: #444; }
+
+/* Sits where the model picker would, so the header does not reflow when a
+   local server comes up with models on it. */
+.model-empty {
+  font-size: 11px;
+  color: #666;
+  font-style: italic;
+  padding: 3px 6px;
+  max-width: 110px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: help;
+}
 
 .icon-btn {
   background: none;
