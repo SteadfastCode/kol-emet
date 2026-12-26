@@ -1,6 +1,10 @@
 import User from '../models/User.js';
 import { getMcpUser } from '../lib/mcpUserStore.js';
 import { clearSessionCookie } from '../lib/sessionCookie.js';
+// Per-authorization connector identity (KOL-014). Both guards below used to
+// treat "a bearer token" as one thing; a `kmg_` token names an account, the
+// env token does not.
+import { resolveActingIdentity } from './workspace.js';
 
 // ─── Signing out everywhere (KOL-076) ────────────────────────────────────────
 // A session is a row in the session store keyed by its own id, and that store
@@ -155,11 +159,33 @@ export async function requireAuth(req, res, next) {
   }
 
   // Bearer token auth (MCP server / programmatic access). No session, so
-  // nothing to revoke: a connector's access is ended by rotating the token or
-  // (KOL-014) its own identity, not by this.
+  // nothing to revoke here: a connector's access is ended by revoking its
+  // grant (lib/mcpGrants.js), not by signing sessions out.
+  //
+  // Two credentials, resolved by one helper so this guard and
+  // `resolveWorkspace` cannot disagree about who a token is: a per-
+  // authorization grant names the account that approved it, while the shared
+  // `BEARER_TOKEN` names only the global `Settings.mcpUserId`. A grant that
+  // resolves to nothing — unknown, revoked — is a 401 here, which is what
+  // makes revocation take effect on the REST API as well as on /mcp.
   const header = req.headers['authorization'] ?? '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+
+  // The env token first, and without a lookup: it is a string comparison
+  // against process state, so a deployment whose database is unreachable can
+  // still answer whatever does not need one — and `resolveWorkspace` behind
+  // this guard is what turns it into an identity anyway.
   if (token && token === process.env.BEARER_TOKEN) return next();
+
+  // A grant costs a query, so it is only reached for a credential shaped like
+  // one (`isGrantToken`, inside the helper). Resolving here rather than
+  // waving the token through is what makes revocation take effect on the REST
+  // API: an unknown or revoked grant falls to the 401 below.
+  const { userId, grant, source } = await resolveActingIdentity(req);
+  if (grant) {
+    logSessions('verbose', `request authorized as user ${userId} (source: ${source}) for ${req.method} ${req.originalUrl}`);
+    return next();
+  }
 
   res.status(401).json({ error: 'Unauthorized' });
 }
@@ -172,13 +198,18 @@ export async function requireActor(req, res, next) {
   try {
     const header = req.headers['authorization'] ?? '';
     const token = header.startsWith('Bearer ') ? header.slice(7) : null;
-    const isMcp = token && token === process.env.BEARER_TOKEN;
+    // The env token is checked first and without a lookup, as in requireAuth.
+    const isEnvToken = Boolean(token) && token === process.env.BEARER_TOKEN;
+    // A grant token is an MCP actor that names its own account (KOL-014); the
+    // shared env token is one that has to read the global.
+    const identity = isEnvToken ? { grant: null, userId: null } : await resolveActingIdentity(req);
+    const isMcp = isEnvToken || Boolean(identity.grant);
 
     let userId;
     let actorType;
 
     if (isMcp) {
-      userId = await getMcpUser();
+      userId = identity.grant ? identity.userId : await getMcpUser();
       if (!userId) {
         return res.status(401).json({ error: 'MCP connector not authorized — re-authorize in wiki settings' });
       }

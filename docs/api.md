@@ -1813,8 +1813,8 @@ authorization-code with PKCE):
 |--------|-------|-------------|
 | GET | `/.well-known/oauth-authorization-server` | Discovery document |
 | GET | `/authorize` | Approval page. Offers the Allow button only to a signed-in visitor; otherwise it says to sign in first, because the POST below would refuse |
-| POST | `/authorize` | Approve → set `Settings.mcpUserId` to the signed-in user, issue auth code. `application/x-www-form-urlencoded` (the approval page's form). **Requires a live login session** — 401 for a revoked session (which it also ends), for an anonymous caller and for a bearer token. Sweeps expired codes before issuing, and answers **503** `too many pending authorizations` when the pending-code map is at its ceiling — ahead of the identity write, so a refused approval binds nothing |
-| POST | `/oauth/token` | Exchange code for token. `application/x-www-form-urlencoded` |
+| POST | `/authorize` | Approve → remember the signed-in user and the workspace they are acting in on the auth code, and issue it. Since KOL-014 it no longer re-points `Settings.mcpUserId` unless nothing holds it. `application/x-www-form-urlencoded` (the approval page's form). **Requires a live login session** — 401 for a revoked session (which it also ends), for an anonymous caller and for a bearer token. Sweeps expired codes before issuing, and answers **503** `too many pending authorizations` when the pending-code map is at its ceiling — ahead of the identity write, so a refused approval binds nothing |
+| POST | `/oauth/token` | Exchange code for token. `application/x-www-form-urlencoded`. For the wiki audience this **mints a per-authorization grant** (`McpGrant`): an opaque `kmg_` token stored with the approving account and its workspace, never the shared `MCP_BEARER_TOKEN` (KOL-014). A code issued before that change carries no account and is refused `invalid_grant` — authorize again. The bridge audience still receives `BRIDGE_TOKEN` |
 
 These two and the bridge's own `POST /bridge/authorize` and `POST /bridge/oauth/token` are the only
 endpoints that parse a form body, and each mounts `express.urlencoded` itself — see the

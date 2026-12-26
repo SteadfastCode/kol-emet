@@ -1,10 +1,29 @@
 import User from '../models/User.js';
 import { getMcpUser } from './mcpUserStore.js';
+// The identity the current request authorized as, when it presented a
+// per-authorization grant token rather than an env token (KOL-014).
+import { currentGrant } from './mcpGrants.js';
 // From the middleware that owns them: the ranks and the write floor (/mcp never
 // passes through requireWriteRole, but it must refuse on the same rule), and the
 // membership lookup and default-workspace rule (/mcp never passes through
 // resolveWorkspace, but it must land in the same workspace — KOL-090).
 import { ROLE_RANK, WRITE_ROLE, defaultWorkspace, membershipOf, workspacesForUser } from '../middleware/workspace.js';
+
+/**
+ * ─── Tiered debug logging ────────────────────────────────────────────────────
+ * MCP_WORKSPACE_LOG_LEVEL = off | light | normal | verbose (default light).
+ * Which workspace a connector landed in is invisible in its answer — the model
+ * just sees content — so the light tier records every time the pinned
+ * workspace was *not* the one used, and the normal tier records each
+ * resolution with the source of both halves (identity and workspace).
+ */
+const LEVELS = { off: 0, light: 1, normal: 2, verbose: 3 };
+
+/** Resolved per call, not at module load, so a test can change it. */
+export function mcpWorkspaceLog(level, msg) {
+  const active = LEVELS[process.env.MCP_WORKSPACE_LOG_LEVEL] ?? LEVELS.light;
+  if (active >= LEVELS[level]) console.log(`[mcp/workspace:${level}] ${msg}`);
+}
 
 /**
  * The workspace the MCP connector acts in — that of its associated user.
@@ -36,19 +55,63 @@ export async function mcpWorkspaceId() {
  * @returns {Promise<{ workspaceId: import('mongoose').Types.ObjectId, role: string|null, userId: string }>}
  */
 export async function mcpWorkspace() {
-  const userId = await getMcpUser();
+  const { userId, source } = await mcpIdentity();
   if (!userId) throw new Error('MCP connector not authorized — re-authorize in wiki settings');
-  // The same default a session caller gets before it chooses — the oldest
-  // workspace this user owns, else the oldest they are a member of (KOL-090).
-  // A connector carries no session, so there is nowhere for it to hold a
-  // choice; what it must not do is act in "whichever document came back first",
-  // which is what this was before the shared helpers existed. If the connector
-  // ever needs to name a workspace, it belongs in the tool arguments, not here.
-  const workspaces = await workspacesForUser(userId);
-  const { workspace } = defaultWorkspace(workspaces, userId);
+  const grant = currentGrant();
+  const { workspace, reason } = await workspaceForConnector(userId, grant?.pinnedWorkspaceId ?? null);
   if (!workspace) throw new Error('No workspace for the MCP-associated user');
   const membership = membershipOf(workspace, userId);
+  mcpWorkspaceLog('normal', `connector resolved to workspace ${workspace._id} for user ${userId} as ${membership?.role ?? 'no role'} (source: identity from ${source}, workspace from ${reason})`);
   return { workspaceId: workspace._id, role: membership?.role ?? null, userId: String(userId) };
+}
+
+/**
+ * Who the connector is acting as, and where that came from.
+ *
+ * Two paths, and the order matters. A request that presented a
+ * per-authorization grant token acts as *that grant's* account — the whole
+ * point of KOL-014. Only a request that did not (the legacy env tokens,
+ * `MCP_BEARER_TOKEN` and `BEARER_TOKEN`, which are one shared secret and
+ * cannot name a user) falls back to the global `Settings.mcpUserId`.
+ *
+ * @returns {Promise<{ userId: string|null, source: string }>}
+ */
+export async function mcpIdentity() {
+  const grant = currentGrant();
+  if (grant) {
+    return { userId: String(grant.userId), source: `grant ${grant.fingerprint}, minted by POST /oauth/token` };
+  }
+  const userId = await getMcpUser();
+  return {
+    userId: userId ? String(userId) : null,
+    source: 'the legacy env token, whose identity is the global Settings.mcpUserId',
+  };
+}
+
+/**
+ * The workspace a connector acts in: the one pinned on its grant when that is
+ * still a membership, else the user's default.
+ *
+ * The pin is a *preference*, never a capability — the membership behind it is
+ * re-read on every request, and a pin that is no longer one falls back rather
+ * than refusing, for the same reason `resolveWorkspace` falls back on a stale
+ * session selection: losing access to one workspace must not lock a user out
+ * of their own. The default is the shared one (KOL-090): the oldest workspace
+ * this user owns, else the oldest they are a member of.
+ *
+ * @param {string} userId
+ * @param {string|import('mongoose').Types.ObjectId|null} pinnedId
+ * @returns {Promise<{ workspace: object|null, reason: string }>}
+ */
+export async function workspaceForConnector(userId, pinnedId = null) {
+  const workspaces = await workspacesForUser(userId);
+  if (pinnedId) {
+    const pinned = workspaces.find(w => String(w._id) === String(pinnedId)) ?? null;
+    if (pinned) return { workspace: pinned, reason: `the workspace pinned on the grant (${pinnedId})` };
+    mcpWorkspaceLog('light', `workspace ${pinnedId} pinned on this connector's grant is no longer a membership of user ${userId}; falling back to their default rather than refusing (source: workspaceForConnector)`);
+  }
+  const fallback = defaultWorkspace(workspaces, userId);
+  return { workspace: fallback.workspace, reason: `the default — ${fallback.reason}` };
 }
 
 /**
@@ -74,7 +137,7 @@ export async function mcpWriteWorkspaceId() {
 }
 
 export async function resolveMcpActor() {
-  const userId = await getMcpUser();
+  const { userId } = await mcpIdentity();
   if (!userId) return null;
   const user = await User.findById(userId).select('email').lean();
   if (!user) return null;

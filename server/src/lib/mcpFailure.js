@@ -125,6 +125,12 @@ export const MCP_REFUSALS = {
     retry: RETRY.REINITIALIZE,
     message: 'That MCP session was closed and cannot be used again. Run initialize again and retry the call.',
   },
+  session_identity_mismatch: {
+    status: 403,
+    code: -32002,
+    retry: RETRY.REINITIALIZE,
+    message: 'That MCP session belongs to a different connector authorization than this request presented. Run initialize again with the credential you want to act as.',
+  },
   session_scope_mismatch: {
     status: 403,
     code: -32002,

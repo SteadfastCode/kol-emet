@@ -303,7 +303,10 @@ describe('POST /authorize', () => {
 
     // The device that asked for the revocation still approves.
     assert.ok(await issueCode(pkcePair().challenge, owner.agent), 'the session that revoked must still be able to approve');
-    assert.equal(await getMcpUser(), owner.userId);
+    // And the global is *still* the bystander's: since KOL-014 an approval
+    // binds its own grant and no longer re-points `Settings.mcpUserId`, which
+    // is the one row the legacy env tokens read.
+    assert.equal(await getMcpUser(), bystander.userId, 'an approval must not re-point the global MCP identity');
   });
 
   test('an anonymous caller is refused and issued no code', async () => {
@@ -428,7 +431,10 @@ describe('POST /oauth/token', () => {
 
     const first = called('POST /oauth/token (first)', await exchange());
     assert.equal(first.status, 200);
-    assert.equal(first.body.access_token, 'test-mcp-bearer-token');
+    // Per-authorization since KOL-014: an opaque `kmg_` token stored with the
+    // account that approved it, never the deployment-wide MCP_BEARER_TOKEN.
+    assert.match(first.body.access_token, /^kmg_/);
+    assert.notEqual(first.body.access_token, 'test-mcp-bearer-token');
     assert.equal(first.body.token_type, 'Bearer');
 
     const replay = called('POST /oauth/token (replay)', await exchange());
@@ -477,7 +483,7 @@ describe('OAuth logging and the pending-code map (KOL-088)', () => {
 
     // The protocol first: a redaction that broke the exchange would "pass".
     assert.equal(result.res.status, 200, `the happy path must still issue a token: ${result.res.text}`);
-    assert.equal(result.res.body.access_token, 'test-mcp-bearer-token');
+    assert.match(result.res.body.access_token, /^kmg_/);
     assert.equal(result.res.body.token_type, 'Bearer');
 
     assert.ok(!text.includes(result.code), `the one-time code must not be logged: ${text}`);
@@ -490,8 +496,12 @@ describe('OAuth logging and the pending-code map (KOL-088)', () => {
     const tied = text.split('\n').filter(line => line.includes(print));
     assert.ok(tied.length >= 2, `the issue and the redemption must share one fingerprint: ${text}`);
     assert.match(text, /issued code [0-9a-f]{8}, \d+ outstanding/);
-    assert.match(text, /redeemed code [0-9a-f]{8} → token issued/);
+    assert.match(text, /redeemed code [0-9a-f]{8} → grant [0-9a-f]{8} for user [0-9a-f]{24}/);
     assert.match(text, /audience: mcp/, 'and the line must name the rule that chose the token');
+    // KOL-014: the token the exchange handed back is a live credential, and
+    // the connector's log is the one place it could plausibly land. A grant is
+    // named by the first 8 hex of its digest and never by its token.
+    assert.ok(!text.includes(result.res.body.access_token), `the issued connector token must not be logged: ${text}`);
     log('verbose', `exchange logged under fingerprint ${print} across ${tied.length} lines`);
   });
 
