@@ -443,6 +443,8 @@ export function createBridgeServer(req = null) {
     }).optional(),
      // Since 2026-12-18, on proposals only: the text, and the auto-promoter's last word on it.
     body: z.string().max(4000).nullable().optional(),
+    // Since 2026-12-26, on needs-human items: why it is tagged, as one of a few words.
+    humanKind: z.string().max(32).nullable().optional(),
     auto: z.object({ status: z.enum(['due', 'held']), reason: z.string().max(1000).nullable().optional() }).nullable().optional(),
   });
   const date = (v) => (v ? new Date(v) : null);
@@ -511,6 +513,7 @@ export function createBridgeServer(req = null) {
             gradedAt: date(it.review?.gradedAt), confirmed: it.review?.confirmed ?? null, falsePositive: it.review?.falsePositive ?? null, duplicate: it.review?.duplicate ?? null,
           },
           body: it.body ?? null,
+          humanKind: it.humanKind ?? null,
           auto: { status: it.auto?.status ?? null, reason: it.auto?.reason ?? null },
           missingSince: null, syncedAt,
         };
