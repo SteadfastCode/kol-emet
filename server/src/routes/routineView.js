@@ -17,7 +17,8 @@
  * Routes, all under /bridge/routine:
  *   GET  /                 live view, usage, gate, checks, and each repo with its open items
  *   POST /queue            { action, repo?, id?, items?, off? }; action is promote | demote |
- *                          prioritize | ack, or fire | retry | check | resupply (2026-12-18)
+ *                          prioritize | ack, or fire | retry | check | resupply (2026-12-18),
+ *                          or settle with items and as: routine | done | dropped (2026-12-26)
  *   GET  /reply/:id?wait=N the box's answer to a queue edit sent from here
  */
 
@@ -42,7 +43,11 @@ export const ADMIN_SESSION = 'admin-routine';
 const ITEM_ID_RE = /^[A-Z]{2,4}-\d+$/;
 // The queue edits, and since 2026-12-18 the tailnet dashboard's other buttons: Fire now, Retry,
 // Run check and Run audit (resupply). Each is one typed box command; nothing here takes free text.
-const ACTIONS = new Set(['promote', 'demote', 'prioritize', 'ack', 'fire', 'cancel', 'retry', 'check', 'resupply']);
+// 2026-12-26, settle: many open items at once from the page's Needs you list, each handed to the
+// routine, closed as done by Daniel, or dropped. Ids and one of three words; still no free text.
+const ACTIONS = new Set(['promote', 'demote', 'prioritize', 'ack', 'fire', 'cancel', 'retry', 'check', 'resupply', 'settle']);
+const SETTLE_WAYS = new Set(['routine', 'done', 'dropped']);
+const SETTLE_ITEMS_MAX = 60;
 // A Fire-now press's id, as the box's live view lists it under waiting; never a timer fire's.
 const PRESS_ID_RE = /^(?!timer-)[A-Za-z0-9-]{1,80}$/;
 const CHECK_ID_RE = /^[a-z0-9-]{1,64}$/;
@@ -78,6 +83,8 @@ function itemCard(d) {
     state: d.state,
     bucket: d.bucket ?? (d.needsHuman ? 'needs-human' : d.proposed ? 'proposed' : null),
     why: d.why ?? null,
+    // On a needs-human item since 2026-12-26: handed-back | vetoed | off-limits | unexplained.
+    human_kind: d.humanKind ?? null,
     position: d.position ?? null,
     priority: Boolean(d.priority),
     needs_human: Boolean(d.needsHuman),
@@ -175,6 +182,16 @@ export function queueCommand(body) {
     return { repo: null, name: 'checks.run', args: { id }, text: `checks.run ${id}` };
   }
   if (!repo) return { error: `${action} needs a repo` };
+  if (action === 'settle') {
+    const items = Array.isArray(body.items) ? [...new Set(body.items.map(String))] : [];
+    if (!items.length) return { error: 'settle needs items' };
+    if (items.length > SETTLE_ITEMS_MAX) return { error: `at most ${SETTLE_ITEMS_MAX} items at once` };
+    const bad = items.filter((id) => !ITEM_ID_RE.test(id));
+    if (bad.length) return { error: `item ids look like PLB-219 (got ${bad.slice(0, 3).join(', ')})` };
+    const as = String(body.as ?? '');
+    if (!SETTLE_WAYS.has(as)) return { error: `settle needs as: ${[...SETTLE_WAYS].join(', ')}` };
+    return { repo, name: 'queue.settle', args: { repo, items, as }, text: `queue.settle ${repo} ${as} ${items.join(' ')}` };
+  }
   if (action === 'resupply') {
     return { repo, name: 'queue.resupply', args: { repo }, text: `queue.resupply ${repo}` };
   }

@@ -57,6 +57,8 @@ const routineItemSchema = new mongoose.Schema(
     // A proposal's text and what the auto-promoter last made of it (2026-12-18), so a proposal can
     // be read before it is promoted from the admin's Routine page. Null on every other item.
     body: { type: String, default: null },
+    // Why a needs-human item is tagged: handed-back | vetoed | off-limits | unexplained (2026-12-26).
+    humanKind: { type: String, default: null },
     auto: {
       status: { type: String, default: null },
       reason: { type: String, default: null },

@@ -921,6 +921,27 @@ describe('the admin Routine view (routes/routineView.js)', () => {
     assert.deepEqual(await cmd({ action: 'cancel', id: '20261223T042500Z-ab12' }), { name: 'fire.cancel', args: { id: '20261223T042500Z-ab12' } });
   });
 
+  test('settling Needs you items: ids and one of three words, and each item says why it is tagged (2026-12-26)', async () => {
+    const cmd = async (body) => (await BridgeMessage.findById((await queue({ ...body, wait_seconds: 0 })).body.id).lean()).command;
+    assert.deepEqual(await cmd({ action: 'settle', repo: 'steadfast-ai', items: ['SAI-302', 'SAI-303', 'SAI-302'], as: 'routine' }), { name: 'queue.settle', args: { repo: 'steadfast-ai', items: ['SAI-302', 'SAI-303'], as: 'routine' } });
+    for (const body of [
+      { action: 'settle', repo: 'steadfast-ai', items: ['SAI-302'], as: 'delete' },
+      { action: 'settle', repo: 'steadfast-ai', items: ['SAI-302'] },
+      { action: 'settle', repo: 'steadfast-ai', items: [], as: 'done' },
+      { action: 'settle', repo: 'steadfast-ai', items: ['rm -rf'], as: 'done' },
+      { action: 'settle', items: ['SAI-302'], as: 'done' },
+      { action: 'settle', repo: 'steadfast-ai', items: Array.from({ length: 61 }, (_, i) => `SAI-${i + 1}`), as: 'dropped' },
+    ]) {
+      assert.equal((await queue({ ...body, wait_seconds: 0 })).status, 400, `should refuse ${JSON.stringify(body)}`);
+    }
+    parsed('bridge_sync_routine', await callTool('bridge_sync_routine', {
+      repo: 'steadfast-ai', synced_at: ago(1),
+      items: [{ itemId: 'SAI-320', title: 'Play Console form', state: 'pending', needsHuman: true, bucket: 'needs-human', why: 'Tagged when it was written.', humanKind: 'unexplained', body: 'Fill in the form.' }],
+    }));
+    const item = (await view()).body.repos.find((x) => x.repo === 'steadfast-ai').items.find((i) => i.item === 'SAI-320');
+    assert.deepEqual({ kind: item.human_kind, why: item.why, body: item.body }, { kind: 'unexplained', why: 'Tagged when it was written.', body: 'Fill in the form.' });
+  });
+
   test('a press waiting for a slot says what it is aimed at, for its Cancel button (2026-12-23)', async () => {
     parsed('bridge_sync_live', await callTool('bridge_sync_live', {
       host: 'steadfast-ai', synced_at: ago(0), running: [], fires: [],
