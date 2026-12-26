@@ -112,7 +112,165 @@ registration, or removes a feature.
   expire once versioning is the product. Needs a data decision (per-workspace flag, partial TTL index, or archive collection) — an
   Atlas index change is not something a migration script alone should decide.
 
+- [ ] **(KOL-200) Backlog audit: file new candidates under Proposed** [not-before: 2027-01-02]
+  A standing upkeep item, last on purpose: it runs only when nothing above it is claimable. Candidate sources, in
+  order: `docs/roadmap.md`, `docs/build-plan.md`, `docs/generator-v1-plan.md` "Remaining work", `docs/wishlist.md`,
+  the Decision Log in `kol_emet_spec.md`, the outcomes under Completed Items and the review files under
+  `ops/routine/reviews/`, and TODO/FIXME comments. For every candidate grep the code and `git log` and confirm it
+  is NOT built before filing it; re-proposing a shipped feature is the failure this item exists to prevent. File
+  3–8 items under `## Proposed` in this file's exact format (next free ids, never reuse one): a one-line title,
+  then an indented body with what to build, the files involved, the verify commands, and what is out of scope.
+  Every item must serve the public multi-tenant product (CLAUDE.md). Tag every filed item `[proposed]` — Daniel
+  promotes one by deleting the tag, and the daily update lists them. Skip anything needing a credential, a paid
+  generator run, an Atlas index change or a product decision unless the item IS that decision. Then renew this
+  item: append a copy of this block at the bottom of `## Workqueue Items` with the next free id and the tag
+  `[not-before: <today + 7 days as YYYY-MM-DD>]`, so it runs weekly. The PR touches only FEATURES.md. Verify:
+  `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
+  for `diff-policy`).
+
 ## Proposed
+
+- [ ] **(KOL-195) Two list routes take the caller's query-string value raw, which is the one rule their own files state** [proposed]
+  `searchTerm`, `boundedInteger` and `idCursor` (`server/src/lib/searchFilter.js`) exist because Express's extended query
+  parser hands `?x[$ne]=y` to a route as an object and `?x=a&x=b` as an array, and "a non-string must be no filter rather
+  than a filter the caller wrote" is stated over every filter the entity list builds (`server/src/routes/entities.js:165-175`).
+  Two list routes skip it. `server/src/routes/openQuestions.js:88` is `if (req.query.status) filter.status = req.query.status;`
+  — two lines above the comment that explains the rule for `?limit=`, in a file that imports `boundedInteger, idCursor` from
+  `searchFilter.js` and not `searchTerm`. So `?status[$regex]=^o` filters a workspace's questions by a regex the caller
+  compiled on the server, `?status[$exists]=false` answers rows the status pills can never ask for, and
+  `?status=open&status=resolved` arrives as an array, which Mongo reads as an exact-array match against a string field and
+  answers zero rows with nothing saying why. `server/src/routes/relationshipTypes.js:176-177` is `req.query.q.toLowerCase()`:
+  a non-string has no `.toLowerCase`, so `?q[a]=b` throws a TypeError that `errorHandler` maps to `500 INTERNAL`, where the
+  sibling registry's identical route does `String(req.query.q)` (`server/src/routes/entityTypes.js:367`) and answers 200.
+  That is KOL-170's defect — a non-string where three places call it a 400 — in the GET that item never covered.
+  Build: move `enumFilter` out of `server/src/routes/changelog.js:183`, where it already is, exported, and doing exactly this
+  job for `?actorType=`/`?changeType=`, into `lib/searchFilter.js` beside `searchTerm`, and have changelog import it. Filter
+  open questions with `enumFilter(req.query.status, OpenQuestion.schema.path('status').enumValues)` — read off the model the
+  way `ACTOR_TYPES` is (`changelog.js:166`), so a status the enum gains later needs no second edit — with an unusable value
+  meaning *no filter*, the unfiltered list, which is the call `enumFilter`'s own doc block records for a list's facets. Give
+  `?q=` on both registries one shape, `searchTerm` (trimmed, capped, non-string → null → no narrowing), so the relationship
+  vocabulary answers the whole list instead of a 500.
+  Files: `server/src/lib/searchFilter.js`, `server/src/routes/changelog.js`, `server/src/routes/openQuestions.js`,
+  `server/src/routes/relationshipTypes.js`, `server/tests/unit/searchFilter.test.js`,
+  `server/tests/http/openQuestionList.test.js`, `server/tests/http/relationshipTypes.test.js`, `docs/api.md`.
+  Verify: `cd server && yarn test` with cases for `?status[$ne]=resolved`, `?status[$regex]=.`, `?status=open&status=resolved`
+  and `?status=nonsense` each answering the unfiltered list rather than a filter the caller wrote; `?status=resolved` still
+  narrowing; `?q[a]=b` and `?q=a&q=b` on `/relationship-types` answering 200 with the whole vocabulary; `?q=owns` still
+  ranking. `cd client && yarn test --run`; `cd client && yarn build`.
+  Out of scope: `?q=` on `/entity-types`, which already goes through `String` and whose fuzzy ranking is its own question;
+  turning any of these into a 400 — every one of them is "no filter", which is the call `enumFilter` already records; and the
+  text index on block data the wishlist wants, which is an Atlas index change.
+
+- [ ] **(KOL-196) Selection mode can tag a dozen entities and re-type none of them** [proposed]
+  KOL-192 built the sidebar's selection mode and `POST /tags/bulk`, and `docs/wishlist.md` records what it left: "Still open
+  on the same theme: bulk delete, bulk category change and bulk relationship writes." Bulk *category* is the one Phase 6 made
+  unavoidable: entity types are per-workspace now, so adding a type to a workspace that already holds three hundred entities
+  (`client/src/components/EntityTypeSettings.vue`) leaves every one of them on the type they were created with, and the only
+  way to move them is to open each detail panel and change its category one at a time. The ticks, the count, the Clear and
+  the bar they sit in already exist (`client/src/composables/useSelection.js`, `client/src/components/EntitySidebar.vue:130-172`);
+  the one write they can send is a tag write.
+  Build: `POST /entities/bulk-category { entityIds, category }` modelled line for line on `POST /tags/bulk`
+  (`server/src/routes/tags.js:221-330`) — `requireActor`, the same `MAX_BULK_IDS` cap, the same 400s for a non-array, an empty
+  array, an over-cap array and a member that is not an entity id, and the same de-duplication so an id sent twice is one
+  entity and one changelog row. The target category is checked with `isRegisteredCategory`
+  (`server/src/lib/entityTypeRegistry.js:71`), so a bulk write cannot do what a single write refuses; rows already on that
+  category come back as `unchanged` rather than being rewritten; and `logEach` (`tags.js:122`) writes the per-entity ChangeLog
+  rows and SSE frames, so a bulk re-type is rollback-able one entity at a time exactly as a bulk tag is. The answer is
+  `{ category, updated, unchanged, notFound }` — the shape the selection bar already renders. Client: a category picker in the
+  bar beside the tag fields, over the registry `useEntityTypes` already holds, with the refusal handling the tag form has (a
+  403 keeps both the ticks and what was chosen).
+  Files: `server/src/routes/entities.js`, `server/src/lib/entityTypeRegistry.js` (read only), a new
+  `server/tests/http/bulkCategory.test.js` with the bulk group in `server/tests/http/tags.test.js` as its template,
+  `client/src/api/entities.js`, `client/src/composables/useSelection.js`, `client/src/components/EntitySidebar.vue`,
+  `client/src/components/EntitySidebar.test.js`, `docs/api.md`, `docs/wishlist.md`.
+  Verify: `cd server && yarn test` with cases for an unregistered category refused 400, an id belonging to another workspace
+  reported `notFound` and not written (the tenancy property `tags.test.js` pins for the tag write), a viewer refused 403, one
+  ChangeLog row per changed entity and none for an unchanged one, and the id cap. `cd client && yarn test --run` with the
+  picker sending one write for the ticked set and a refusal keeping the selection. `cd client && yarn build`.
+  Out of scope: bulk delete and bulk relationship writes, the wishlist's other two halves — delete especially, which needs its
+  own confirmation and Recently-deleted story; selecting from the graph or the activity feed; and any "select everything
+  matching this filter", since the selection is of ticked rows on purpose (`useSelection.js`).
+
+- [ ] **(KOL-197) The chat panel is 380px wide on every screen, and nothing can move it** [proposed]
+  KOL-190 gave the list/detail boundary a focusable `role="separator"` moved by a drag, by the arrow keys and by `Home`/`End`,
+  with the width a clamped percentage kept per browser (`client/src/composables/useSplitWidth.js`,
+  `client/src/components/WikiLayout.vue:46-60`). `docs/wishlist.md` records what it left: "**Resizing the chat panel, the
+  generator overlay and the graph is still open**." The chat panel is `position: fixed; right: 0; width: 380px` with one
+  `.sidebar-open { width: 560px }` step (`client/src/components/ChatPanel.vue:546-561`), so the surface that renders the
+  assistant's markdown, code blocks and tool output is a narrow fixed column on a 34" monitor and two thirds of a laptop
+  screen, and the only control over its width is whether the conversation list happens to be open.
+  Build: the panel's left edge becomes a separator with the same three gestures and the same four decisions `useSplitWidth`
+  records — a percentage rather than pixels, both bounds hard, stored per browser, and a stored value read but not trusted.
+  The machinery is close but not a drop-in: `useSplitWidth` moves a flex basis inside a track and this panel is fixed against
+  the viewport, so either generalize it into one composable parameterized by the track and the edge the pane grows from, or
+  ship a sibling that shares `clampSplitWidth` and the storage helpers. What must not happen is two copies of the clamp-and-
+  store rules. The conversation sidebar's 180px stays an inset of the panel, so `sidebar-open` adds to the stored width
+  instead of replacing it, and the portrait single-column rule (`ChatPanel.vue:913`) renders no separator at all, as the
+  layout's does not.
+  Files: `client/src/composables/useSplitWidth.js` (and/or a new `usePaneWidth.js`), `client/src/components/ChatPanel.vue`,
+  `client/src/components/ChatPanel.test.js`, `client/src/components/WikiLayout.test.js` (where KOL-190's separator cases
+  live), `docs/wishlist.md`.
+  Verify: `cd client && yarn test --run` with cases for the drag, one arrow press per step, `Home`/`End` reaching each bound,
+  a stored width outside the bounds falling back to the default without rewriting the key, `aria-valuenow` reporting the same
+  quantity that is stored, and no separator rendered under the portrait rule. `cd client && yarn build`.
+  Out of scope: the generator overlay and the graph, the other two the wishlist names; a per-account width, which needs the
+  user-preferences surface KOL-072's open half is also waiting on and which `useSplitWidth.js:26-33` argues against as a
+  default; and any change to what the conversation sidebar is or how it opens.
+
+- [ ] **(KOL-198) A workspace can only be read alphabetically: `GET /entities` has one sort, and the sidebar has no other** [proposed]
+  `GET /entities` sorts `{ title: 1, _id: 1 }` unconditionally and its cursor *is* that sort
+  (`server/src/routes/entities.js:145-215`), so the sidebar — the one list of a whole workspace — is alphabetical and nothing
+  else. For a graph this product's own positioning says is *maintained* rather than written once ("the model never goes
+  stale", `docs/roadmap.md` Phase 7), "what did I touch last" has no surface at all: the activity feed is a 30-day trail of
+  changelog rows, not a list of entities, and it cannot be narrowed by category or tag. `updatedAt` is already on every row
+  and already in `LIST_FIELDS` (`entities.js:100`) — the data is there and only the order is missing.
+  Build: `?sort=title|updated` on `GET /entities`, defaulting to `title` so every existing caller (the MCP tools, the chat
+  tool, the graph view, `/export`) is untouched. `updated` sorts `{ updatedAt: -1, _id: -1 }` and pages on the compound cursor
+  `/conversations` already ships for exactly this sort — copy `updatedCursor` (`server/src/routes/conversations.js:179-195`)
+  or lift it into `lib/searchFilter.js`, rather than inventing a second one; `updatedAt` is not unique and `_id` is the
+  tie-break. The sort name goes through the same typing as every other query value (see KOL-195) and an unusable one means
+  the default, not a 400. `nextAfter`'s shape follows the sort, and a cursor whose shape does not match the sort it arrives
+  with is the 400 this route already gives an unusable cursor, so a client that mixes them stops loudly instead of looping on
+  page 1. Client: a two-way control above the sidebar list, kept with the rest of the list state, passed on every page of
+  `useEntities`' walk.
+  Files: `server/src/routes/entities.js`, `server/src/routes/conversations.js` and `server/src/lib/searchFilter.js` (if the
+  cursor moves), `server/tests/http/entityList.test.js`, `client/src/composables/useEntities.js`,
+  `client/src/composables/useEntities.test.js`, `client/src/components/EntitySidebar.vue`,
+  `client/src/components/EntitySidebar.test.js`, `docs/api.md`.
+  Verify: `cd server && yarn test` with cases for `?sort=updated` ordering newest-updated first; a full cursor walk under that
+  sort returning every row exactly once; a title cursor sent with `?sort=updated` (and an updated cursor sent with the
+  default) refused 400; `?sort=` absent, unusable, or an operator object all answering the alphabetical default; and the
+  unpaged bare array unchanged. `cd client && yarn test --run`; `cd client && yarn build`.
+  Out of scope: a `{ workspaceId: 1, updatedAt: -1 }` index — an index build on a live Atlas collection is not this item's to
+  order, and `/conversations` has served its updated-sort unindexed since KOL-185; sorting by created date, category or
+  relationship count; and any per-account memory of which sort was chosen.
+
+- [ ] **(KOL-199) Two assertions the source makes about itself that its own code no longer honours** [proposed]
+  Both were raised by the graders under `ops/routine/reviews/` and neither has been filed since. First,
+  `server/src/routes/changelog.js:159` is `export const ACTIVITY_HORIZON_DAYS = 30;` under a comment reading "It is the
+  `ChangeLog` TTL (models/ChangeLog.js) and nothing else", while the TTL is typed independently as
+  `expireAfterSeconds: 30 * 24 * 60 * 60` in `server/src/models/ChangeLog.js:35`. Eight lines below the literal, `ACTOR_TYPES`
+  and `CHANGE_TYPES` are read off the model precisely so a later edit needs no second one. KOL-019, in the queue above, is a
+  decision to change that TTL; the day it lands `GET /activity` keeps publishing `horizonDays: 30`, `ActivityFeed.vue` keeps
+  printing "The trail reaches back 30 days", and nothing fails — `server/tests/http/activity.test.js:340` asserts the response
+  matches the route's own constant, which is the copy that would be wrong. (KOL-163's grader finding.) Second,
+  `client/src/components/WikiLayout.vue:603` still says, over the `<EntityTypeSettings>` mount, "`changed` fires for a rename
+  alone — the one write here that moves entities", which KOL-167 made false two lines above the handler that reads it:
+  `remove()` emits `changed` with `{ from, to: null }` (`client/src/components/EntityTypeSettings.vue:393`), and
+  `onEntityTypesChanged` is what repairs the category filter after a delete. Every other comment on that contract was updated
+  in KOL-167; this is the one left, and a comment like it is how the KOL-151 "delete needs no emit" reasoning survived into
+  KOL-167 in the first place. (KOL-167's grader finding.)
+  Build: export the horizon from `server/src/models/ChangeLog.js` as the single value the TTL index is built from, derive
+  `ACTIVITY_HORIZON_DAYS` from it in the route, and pin the agreement with a test that reads both rather than the route alone;
+  correct the WikiLayout comment to what the two emits now are.
+  Files: `server/src/models/ChangeLog.js`, `server/src/routes/changelog.js`, `server/tests/http/activity.test.js`,
+  `client/src/components/WikiLayout.vue`, `docs/api.md:618-620` (which restates the horizon as "the `ChangeLog` TTL (30)").
+  Verify: `cd server && yarn test` with a case asserting the published `horizonDays` is derived from the model's TTL seconds —
+  change one and the other follows, which is the property the current test cannot have. `cd server && node --check src/index.js`;
+  `cd client && yarn test --run`; `cd client && yarn build`.
+  Out of scope: lifting or changing the TTL itself (KOL-019 — a data decision, and an Atlas index change); and
+  `client/src/api/activity.js:42`'s own `ACTIVITY_HORIZON_DAYS`, which is documented as the value to show before the first
+  page lands and is overridden by the server's answer, so it is a client default rather than a third copy of a server fact.
 
 ## Blocked Items
 
