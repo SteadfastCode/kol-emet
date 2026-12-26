@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { newUserHandle } from '../lib/passkeyIds.js';
-import { trialGrantMicros } from '../config/pricing.js';
+import { trialGrantMicros, selfHostedGrantMicros } from '../config/pricing.js';
 
 const passkeySchema = new mongoose.Schema({
   credentialID: { type: String, required: true },   // base64url, exactly the id the browser sends (see lib/passkeyIds.js)
@@ -59,11 +59,17 @@ const userSchema = new mongoose.Schema({
    * exposure is identical either way.
    *
    * Covers generation, in-app chat and memory extraction — everything that
-   * calls a provider we pay for, self-hosted included: the steadfast-ai box
-   * is far cheaper than a cloud model but still burns electricity, so it has
-   * a derived rate rather than a zero one. It deliberately does NOT cover
-   * MCP: Claude.ai runs that inference on the user's own subscription, so it
-   * costs us nothing and stays free forever.
+   * calls a provider we pay for. It deliberately does NOT cover MCP:
+   * Claude.ai runs that inference on the user's own subscription, so it costs
+   * us nothing and stays free forever.
+   *
+   * **Two lanes since KOL-018.** `grantedMicros`/`spentMicros` is the cloud
+   * trial; `selfHostedGranted/SpentMicros` is a second, independent pot that
+   * only `steadfast` and `ollama` draw on. They are different money — the
+   * first caps a provider invoice, the second caps electricity on a box the
+   * operator already owns — so exhausting one does not close the other, and
+   * `lib/usageMeter.js` picks the lane from the provider's own rate class
+   * (`laneFor`) rather than from anything a request says.
    *
    * `grantedMicros` defaults from `trialGrantMicros()` rather than a literal
    * so `lib/usageMeter.js` can read a *missing* grant as the trial too — an
@@ -73,6 +79,14 @@ const userSchema = new mongoose.Schema({
   aiBudget: {
     grantedMicros: { type: Number, default: trialGrantMicros },
     spentMicros:   { type: Number, default: 0 },
+    // The self-hosted lane (KOL-018). Same shape, same micro-dollars, same
+    // missing-grant rule — an account registered before this field reads the
+    // configured self-hosted grant, not zero, for exactly the reason the
+    // paragraph above gives about `grantedMicros`. No migration: the fallback
+    // in `getAccountBudget` IS the migration, and backfilling would write a
+    // grant that a later change to AI_SELF_HOSTED_GRANT_MICROS could not move.
+    selfHostedGrantedMicros: { type: Number, default: selfHostedGrantMicros },
+    selfHostedSpentMicros:   { type: Number, default: 0 },
     // Concurrency lock for generation. Cost is unknown until a run finishes,
     // so simultaneous runs would each pass the same budget check; this caps
     // the overshoot at one run. On the account for the same reason the pot is:

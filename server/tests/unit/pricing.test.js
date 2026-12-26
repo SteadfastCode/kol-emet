@@ -70,6 +70,10 @@ import {
   SELF_HOSTED_PRICE,
   SELF_HOSTED_PROVIDERS,
   FREE_PROVIDERS,
+  laneFor,
+  LANE_CLOUD,
+  LANE_SELF_HOSTED,
+  selfHostedGrantMicros,
   priceFor,
   costMicros,
   isEstimatedPrice,
@@ -336,5 +340,65 @@ describe('SELF_HOSTED_PRICE derivation from the environment', () => {
     const price = await priceWith({ watts: 150, kwhRate: 0.17 }, 'half-watts');
     assert.equal(price.in, 0.0175);
     assert.equal(price.out, 0.393);
+  });
+});
+
+/**
+ * KOL-018. Which of an account's two allowances a call is charged to is
+ * decided here, by the provider's rate class and by nothing else — not by a
+ * request, not by a route handler's own list. The failure this guards is a
+ * silent one: a provider priced from electricity and billed to the cloud pot
+ * would still charge the right NUMBER of micros, into the wrong allowance,
+ * and the only visible symptom would be a trial that ran out faster than the
+ * cloud calls made against it can explain.
+ */
+describe('which allowance a provider bills to', () => {
+  test('every self-hosted provider bills to the self-hosted lane', () => {
+    // Derived from the set rather than listed again: the rate and the lane
+    // are one fact, and a provider that got one without the other is exactly
+    // the bug above.
+    assert.ok(SELF_HOSTED_PROVIDERS.size > 0);
+    for (const id of SELF_HOSTED_PROVIDERS) {
+      assert.equal(laneFor(id), LANE_SELF_HOSTED, `${id} is priced from electricity but billed to the cloud pot`);
+    }
+  });
+
+  test('every other registered provider bills to the cloud lane', () => {
+    for (const id of Object.keys(PROVIDERS)) {
+      if (SELF_HOSTED_PROVIDERS.has(id)) continue;
+      assert.equal(laneFor(id), LANE_CLOUD, `${id} sends someone an invoice and must draw on the trial`);
+    }
+  });
+
+  test('an unknown or absent provider bills to the cloud lane', () => {
+    // The conservative direction, the same one FALLBACK_PRICE takes: a
+    // provider nobody listed is assumed to cost real money, so it is gated on
+    // the pot that caps real money.
+    assert.equal(laneFor('some-new-gateway'), LANE_CLOUD);
+    assert.equal(laneFor(undefined), LANE_CLOUD);
+  });
+
+  test('the self-hosted grant is configurable, and a bad value falls back', async () => {
+    const original = process.env.AI_SELF_HOSTED_GRANT_MICROS;
+    try {
+      delete process.env.AI_SELF_HOSTED_GRANT_MICROS;
+      assert.equal(selfHostedGrantMicros(), 1_000_000, '$1.00 of electricity — about 1,300 self-hosted runs');
+
+      process.env.AI_SELF_HOSTED_GRANT_MICROS = '250000';
+      assert.equal(selfHostedGrantMicros(), 250_000, 'read per call, so a deployment can set it');
+
+      // Zero is a legitimate setting and the "stay blocked" option KOL-018
+      // weighed: an operator with no hardware to offer grants no lane.
+      process.env.AI_SELF_HOSTED_GRANT_MICROS = '0';
+      assert.equal(selfHostedGrantMicros(), 0);
+
+      for (const bad of ['-1', 'free', 'NaN']) {
+        process.env.AI_SELF_HOSTED_GRANT_MICROS = bad;
+        assert.equal(selfHostedGrantMicros(), 1_000_000, `${bad} is not an allowance`);
+      }
+    } finally {
+      if (original === undefined) delete process.env.AI_SELF_HOSTED_GRANT_MICROS;
+      else process.env.AI_SELF_HOSTED_GRANT_MICROS = original;
+    }
   });
 });

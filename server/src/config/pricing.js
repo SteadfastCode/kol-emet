@@ -6,7 +6,9 @@
  *
  * Self-hosted models are cheap but NOT free — a box running them burns
  * electricity, so they have their own derived rate (see SELF_HOSTED_PRICE) and
- * do draw down an allowance. Anything not listed falls back to a
+ * do draw down an allowance: their OWN one since KOL-018 (see `laneFor` and
+ * `selfHostedGrantMicros`), so an exhausted cloud trial no longer closes the
+ * local box with it. Anything not listed falls back to a
  * DELIBERATELY CONSERVATIVE rate:
  * over-charging a budget is recoverable, silently under-metering an unknown
  * model is not.
@@ -80,10 +82,41 @@ export const SELF_HOSTED_PROVIDERS = new Set(['steadfast', 'ollama']);
 
 /**
  * Providers that cost nothing at all. Empty by design — self-hosted moved to
- * its own rate once electricity was accounted for. Kept as a concept because
- * a genuinely free tier (a sponsored model, say) would slot in here.
+ * its own rate once electricity was accounted for, and then (KOL-018) to its
+ * own allowance, which is what a post-trial fallback needed rather than a zero
+ * price. Kept as a concept because a genuinely free tier — a sponsored model,
+ * a provider whose bill somebody else pays — would slot in here.
  */
 export const FREE_PROVIDERS = new Set();
+
+/**
+ * The two allowances a charge can land in. Spend is metered into one of them
+ * and never both, and each is refused on its own — which is the whole of
+ * KOL-018: a used-up *cloud* trial no longer stops a run on hardware the
+ * operator already owns.
+ *
+ * Strings rather than booleans because they are also the `aiBudget` field
+ * prefix (`lib/usageMeter.js`) and the key the API answers with, and three
+ * spellings of the same distinction is how one of them drifts.
+ */
+export const LANE_CLOUD = 'cloud';
+export const LANE_SELF_HOSTED = 'selfHosted';
+
+/**
+ * Which allowance a provider's spend is charged to.
+ *
+ * Derived from `SELF_HOSTED_PROVIDERS` rather than listed again, so a provider
+ * added there gets the lane with the rate — the pair is one fact (hardware
+ * someone owns, drawing power while it answers) and splitting it across two
+ * literals is how a provider ends up priced at electricity and billed to the
+ * cloud pot.
+ *
+ * A `FREE_PROVIDERS` entry answers `cloud`, which costs it nothing: a free
+ * provider's `costMicros` is 0, so it draws no pot down whichever one it names.
+ */
+export function laneFor(provider) {
+  return SELF_HOSTED_PROVIDERS.has(provider) ? LANE_SELF_HOSTED : LANE_CLOUD;
+}
 
 /**
  * @returns {number} cost in micro-dollars (1_000_000 = $1.00)
@@ -135,4 +168,33 @@ export const formatMicros = (micros) => `$${(micros / MICROS).toFixed(4)}`;
 export function trialGrantMicros() {
   const configured = Number(process.env.AI_TRIAL_GRANT_MICROS);
   return Number.isFinite(configured) && configured >= 0 ? configured : 3_500_000;
+}
+
+/**
+ * The **self-hosted** allowance an account is granted, in micro-dollars, held
+ * and spent separately from the trial grant above (KOL-018).
+ *
+ * Separate rather than shared, because the two are different money. The trial
+ * caps what an operator's *cloud* provider bill can reach; self-hosted
+ * inference is electricity on a box that is already powered on, ~$0.0008 for a
+ * measured generation run. Letting a used-up cloud trial close the local box
+ * too charges a user for an invoice nobody receives — and a product whose
+ * answer to "the trial ran out" is "run a model yourself" has to leave that
+ * door open.
+ *
+ * Bounded rather than unlimited, because registration is open: a free lane
+ * with no ceiling is a stranger's workload on the operator's GPU, for as long
+ * as they care to send it. $1.00 of electricity is ~1,300 generation runs at
+ * `SELF_HOSTED_PRICE` — generous in runs, trivial in dollars, and still a
+ * number a ledger can show. An operator who wants it effectively open sets a
+ * large one; an operator who wants KOL-018's "stay blocked" sets `0`.
+ *
+ * Read per call, not at module load, so a deployment (and a test) can set it.
+ *
+ * @returns {number} micro-dollars; the configured value when it is a
+ *   non-negative finite number, else $1.00
+ */
+export function selfHostedGrantMicros() {
+  const configured = Number(process.env.AI_SELF_HOSTED_GRANT_MICROS);
+  return Number.isFinite(configured) && configured >= 0 ? configured : 1_000_000;
 }

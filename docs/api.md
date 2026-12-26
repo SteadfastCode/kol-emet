@@ -849,7 +849,7 @@ the graph. Nothing here writes to `entities` or `relationshipgroups` except `POS
 | Method | Route | Description |
 |--------|-------|-------------|
 | GET | `/drafts` | List, newest first (`_id: -1`), `discarded` excluded. `?limit=` (1–50) opts into `{ items, nextAfter }`; `?after=<id>` is the previous page's `nextAfter` verbatim; no `?limit=` is the bare array, still capped at 50. Omits `items`, `source.text`, `diagnostics.rawOutput` and `grounding.systemPrompt` — the list view only needs counts. Lazily ages out runs stuck on `generating` for >10 min, on the **first** page only. 400 `after must be the previous page's nextAfter, as after=<id>` for a cursor the server did not issue. |
-| GET | `/drafts/quota` | Remaining AI allowance for the **account** that owns this workspace — one pot, shared by every workspace it owns (KOL-132): `{ granted, spent, remaining, exhausted }` in micro-dollars plus display strings. |
+| GET | `/drafts/quota` | Remaining AI allowance for the **account** that owns this workspace — shared by every workspace it owns (KOL-132): `{ lane, granted, spent, remaining, exhausted }` in micro-dollars plus display strings. The top level is the **cloud** lane, unchanged; `lanes.cloud` and `lanes.selfHosted` carry both pots, which are granted and refused independently (KOL-018). |
 | POST | `/drafts` | Generate, streaming progress over **SSE**. Body: `{ text, provider?, roleStyle? }`. |
 | POST | `/drafts/compose` | Build a draft from a docker-compose file — no model, no allowance. Body: `{ text, filename? }`. Returns **201** with the full draft, already `ready`. See below. |
 | POST | `/drafts/openapi` | Build a draft from an OpenAPI 3.x or Swagger 2.0 document (JSON or YAML) — no model, no allowance. Body: `{ text, filename? }`. Returns **201** with the full draft, already `ready`. See below. |
@@ -942,7 +942,7 @@ Pre-stream failures are ordinary JSON errors, not SSE frames:
 | Status | Meaning |
 |--------|---------|
 | 400 | Empty text, or longer than `GENERATOR_MAX_CHARS` (25,000) |
-| 402 | Not enough AI allowance to start a run (`GENERATOR_MIN_RUN_MICROS`, default $0.015) |
+| 402 | Not enough AI allowance to start a run, **in the lane the resolved route bills to** (`GENERATOR_MIN_RUN_MICROS`, default $0.015, or `GENERATOR_MIN_SELF_HOSTED_RUN_MICROS`, default $0.001). The route is picked *before* the gate, so a request that asked for a local model on a server with nothing pulled is gated on the cloud provider it will actually use. The body carries both lanes under `lanes`, and when the cloud lane is the one refused and a self-hosted provider is configured with allowance left, the message names it (KOL-018) |
 | 409 | A generation is already running on your account — one at a time, since cost is only known after a run finishes, and the allowance is the account's (KOL-132) |
 
 **An item the graph already satisfies is dropped — its passage is not.** An entity update left
