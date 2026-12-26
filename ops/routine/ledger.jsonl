@@ -978,3 +978,6 @@
 {"event":"ack","items":["KOL-193"],"by":"daniel","source":"bridge","atUtc":"2026-12-26T04:58:03.714Z"}
 {"event":"note","text":"resupply: unparked KOL-194 (was not-before 2026-12-27) so the next fire files new proposals","source":"auto","command":"auto.resupply","item":"KOL-194","atUtc":"2026-12-26T05:23:22.164Z"}
 {"event":"note","text":"bridge queue.settle: KOL-125 handed to the routine","source":"bridge","command":"queue.settle","item":"KOL-125","as":"routine","atUtc":"2026-12-26T05:38:52.594Z"}
+{"event":"note","text":"bridge queue.settle: KOL-014 handed to the routine","source":"bridge","command":"queue.settle","item":"KOL-014","as":"routine","atUtc":"2026-12-26T05:39:23.774Z"}
+{"event":"note","text":"bridge queue.settle: KOL-018 handed to the routine","source":"bridge","command":"queue.settle","item":"KOL-018","as":"routine","atUtc":"2026-12-26T05:39:23.774Z"}
+{"event":"note","text":"bridge queue.settle: KOL-019 handed to the routine","source":"bridge","command":"queue.settle","item":"KOL-019","as":"routine","atUtc":"2026-12-26T05:39:23.774Z"}
