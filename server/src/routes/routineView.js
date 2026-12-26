@@ -19,6 +19,8 @@
  *   POST /queue            { action, repo?, id?, items?, off? }; action is promote | demote |
  *                          prioritize | ack, or fire | retry | check | resupply (2026-12-18),
  *                          or settle with items and as: routine | done | dropped (2026-12-26)
+ *                          or supercharge with on: true | false, the box's catch-up mode
+ *                          (2026-12-26); a boolean and nothing else
  *   GET  /reply/:id?wait=N the box's answer to a queue edit sent from here
  */
 
@@ -45,7 +47,7 @@ const ITEM_ID_RE = /^[A-Z]{2,4}-\d+$/;
 // Run check and Run audit (resupply). Each is one typed box command; nothing here takes free text.
 // 2026-12-26, settle: many open items at once from the page's Needs you list, each handed to the
 // routine, closed as done by Daniel, or dropped. Ids and one of three words; still no free text.
-const ACTIONS = new Set(['promote', 'demote', 'prioritize', 'ack', 'fire', 'cancel', 'retry', 'check', 'resupply', 'settle']);
+const ACTIONS = new Set(['promote', 'demote', 'prioritize', 'ack', 'fire', 'cancel', 'retry', 'check', 'resupply', 'settle', 'supercharge']);
 const SETTLE_WAYS = new Set(['routine', 'done', 'dropped']);
 const SETTLE_ITEMS_MAX = 60;
 // A Fire-now press's id, as the box's live view lists it under waiting; never a timer fire's.
@@ -175,6 +177,12 @@ export function queueCommand(body) {
     const id = String(body.id ?? '');
     if (!PRESS_ID_RE.test(id)) return { error: 'cancel needs a press id from the waiting list' };
     return { repo: null, name: 'fire.cancel', args: { id }, text: `fire.cancel ${id}` };
+  }
+  if (action === 'supercharge') {
+    // Daniel's switch for a week that is behind its pace. The box decides what the mode means
+    // and when it ends; from here it is on or off.
+    if (typeof body.on !== 'boolean') return { error: 'supercharge needs on: true or false' };
+    return { repo: null, name: 'supercharge.set', args: { on: body.on }, text: `supercharge.set ${body.on ? 'on' : 'off'}` };
   }
   if (action === 'check') {
     const id = String(body.id ?? '');

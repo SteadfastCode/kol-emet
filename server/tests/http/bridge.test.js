@@ -884,6 +884,12 @@ describe('the admin Routine view (routes/routineView.js)', () => {
     assert.equal((await view()).body.live.status.usage.weeklyAllPct, 61);
   });
 
+  test('the supercharge card comes through with the status (2026-12-26)', async () => {
+    const supercharge = { on: true, onAt: ago(30), pacePct: 86.7, weeklyPct: 35, behindPct: 51.7, endsWhenWithinPct: 3, released: 4, lastOff: null };
+    parsed('bridge_sync_live', await callTool('bridge_sync_live', { host: 'steadfast-ai', synced_at: ago(0.15), running: [], status: { ...status, supercharge } }));
+    assert.deepEqual((await view()).body.live.status.supercharge, supercharge);
+  });
+
   test('unreadable usage comes through as the box said it', async () => {
     const unreadable = { ...status, usage: { ...status.usage, unreadable: true, unreadableSince: ago(90), unreadableReason: 'no "Current week" line' } };
     parsed('bridge_sync_live', await callTool('bridge_sync_live', { host: 'steadfast-ai', synced_at: ago(0.1), running: [], status: unreadable }));
@@ -919,6 +925,15 @@ describe('the admin Routine view (routes/routineView.js)', () => {
     assert.deepEqual(await cmd({ action: 'check', id: 'disk-free' }), { name: 'checks.run', args: { id: 'disk-free' } });
     assert.deepEqual(await cmd({ action: 'resupply', repo: 'steadfast-ai' }), { name: 'queue.resupply', args: { repo: 'steadfast-ai' } });
     assert.deepEqual(await cmd({ action: 'cancel', id: '20261223T042500Z-ab12' }), { name: 'fire.cancel', args: { id: '20261223T042500Z-ab12' } });
+  });
+
+  test('supercharge is a switch: on or off, a boolean and nothing else (2026-12-26)', async () => {
+    const cmd = async (body) => (await BridgeMessage.findById((await queue({ ...body, wait_seconds: 0 })).body.id).lean()).command;
+    assert.deepEqual(await cmd({ action: 'supercharge', on: true }), { name: 'supercharge.set', args: { on: true } });
+    assert.deepEqual(await cmd({ action: 'supercharge', on: false }), { name: 'supercharge.set', args: { on: false } });
+    for (const body of [{ action: 'supercharge' }, { action: 'supercharge', on: 'true' }, { action: 'supercharge', on: 1 }]) {
+      assert.equal((await queue({ ...body, wait_seconds: 0 })).status, 400, `should refuse ${JSON.stringify(body)}`);
+    }
   });
 
   test('settling Needs you items: ids and one of three words, and each item says why it is tagged (2026-12-26)', async () => {

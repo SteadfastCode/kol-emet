@@ -616,6 +616,14 @@ export function createBridgeServer(req = null) {
       inFlight: z.number().nullable().optional(), concurrencyCap: z.number().nullable().optional(),
     }),
     checks: z.array(z.object({ id: z.string().max(100), ok: z.boolean(), summary: z.string().max(300).nullable().optional(), at: z.string().nullable().optional() })).max(50),
+    // The box's catch-up mode (2026-12-26): whether it is on, how far the week is behind its
+    // pace, and why it last ended. An older box sends none.
+    supercharge: z.object({
+      on: z.boolean(), onAt: z.string().nullable().optional(),
+      pacePct: pct, weeklyPct: pct, behindPct: pct, endsWhenWithinPct: pct,
+      released: z.number().nullable().optional(),
+      lastOff: z.object({ at: z.string(), reason: z.string().max(200) }).nullable().optional(),
+    }).nullable().optional(),
   });
   const FireInput = z.object({
     runId: z.string().max(64), at: z.string().nullable().optional(), decision: z.string().max(64).nullable().optional(),
