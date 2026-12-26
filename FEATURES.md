@@ -78,9 +78,7 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-## Proposed
-
-- [ ] **(KOL-195) Two list routes take the caller's query-string value raw, which is the one rule their own files state** [proposed]
+- [ ] **(KOL-195) Two list routes take the caller's query-string value raw, which is the one rule their own files state**
   `searchTerm`, `boundedInteger` and `idCursor` (`server/src/lib/searchFilter.js`) exist because Express's extended query
   parser hands `?x[$ne]=y` to a route as an object and `?x=a&x=b` as an array, and "a non-string must be no filter rather
   than a filter the caller wrote" is stated over every filter the entity list builds (`server/src/routes/entities.js:165-175`).
@@ -111,7 +109,7 @@ registration, or removes a feature.
   turning any of these into a 400 — every one of them is "no filter", which is the call `enumFilter` already records; and the
   text index on block data the wishlist wants, which is an Atlas index change.
 
-- [ ] **(KOL-196) Selection mode can tag a dozen entities and re-type none of them** [proposed]
+- [ ] **(KOL-196) Selection mode can tag a dozen entities and re-type none of them**
   KOL-192 built the sidebar's selection mode and `POST /tags/bulk`, and `docs/wishlist.md` records what it left: "Still open
   on the same theme: bulk delete, bulk category change and bulk relationship writes." Bulk *category* is the one Phase 6 made
   unavoidable: entity types are per-workspace now, so adding a type to a workspace that already holds three hundred entities
@@ -141,7 +139,7 @@ registration, or removes a feature.
   own confirmation and Recently-deleted story; selecting from the graph or the activity feed; and any "select everything
   matching this filter", since the selection is of ticked rows on purpose (`useSelection.js`).
 
-- [ ] **(KOL-197) The chat panel is 380px wide on every screen, and nothing can move it** [proposed]
+- [ ] **(KOL-197) The chat panel is 380px wide on every screen, and nothing can move it**
   KOL-190 gave the list/detail boundary a focusable `role="separator"` moved by a drag, by the arrow keys and by `Home`/`End`,
   with the width a clamped percentage kept per browser (`client/src/composables/useSplitWidth.js`,
   `client/src/components/WikiLayout.vue:46-60`). `docs/wishlist.md` records what it left: "**Resizing the chat panel, the
@@ -167,7 +165,7 @@ registration, or removes a feature.
   user-preferences surface KOL-072's open half is also waiting on and which `useSplitWidth.js:26-33` argues against as a
   default; and any change to what the conversation sidebar is or how it opens.
 
-- [ ] **(KOL-198) A workspace can only be read alphabetically: `GET /entities` has one sort, and the sidebar has no other** [proposed]
+- [ ] **(KOL-198) A workspace can only be read alphabetically: `GET /entities` has one sort, and the sidebar has no other**
   `GET /entities` sorts `{ title: 1, _id: 1 }` unconditionally and its cursor *is* that sort
   (`server/src/routes/entities.js:145-215`), so the sidebar — the one list of a whole workspace — is alphabetical and nothing
   else. For a graph this product's own positioning says is *maintained* rather than written once ("the model never goes
@@ -195,7 +193,7 @@ registration, or removes a feature.
   order, and `/conversations` has served its updated-sort unindexed since KOL-185; sorting by created date, category or
   relationship count; and any per-account memory of which sort was chosen.
 
-- [ ] **(KOL-199) Two assertions the source makes about itself that its own code no longer honours** [proposed]
+- [ ] **(KOL-199) Two assertions the source makes about itself that its own code no longer honours**
   Both were raised by the graders under `ops/routine/reviews/` and neither has been filed since. First,
   `server/src/routes/changelog.js:159` is `export const ACTIVITY_HORIZON_DAYS = 30;` under a comment reading "It is the
   `ChangeLog` TTL (models/ChangeLog.js) and nothing else", while the TTL is typed independently as
@@ -221,6 +219,8 @@ registration, or removes a feature.
   Out of scope: lifting or changing the TTL itself (KOL-019 — a data decision, and an Atlas index change); and
   `client/src/api/activity.js:42`'s own `ACTIVITY_HORIZON_DAYS`, which is documented as the value to show before the first
   page lands and is overridden by the server's answer, so it is a client default rather than a third copy of a server fact.
+
+## Proposed
 
 ## Blocked Items
 
