@@ -52,7 +52,7 @@ registration, or removes a feature.
 
 
 
-- [ ] **(KOL-014) Per-user MCP identity instead of the global Settings.mcpUserId singleton**
+- [x] **(KOL-014) Per-user MCP identity instead of the global Settings.mcpUserId singleton**
   Today `POST /authorize` (`server/src/routes/oauth.js`) overwrites the single `Settings.mcpUserId` and `/oauth/token` hands every
   connector the same `MCP_BEARER_TOKEN` — a second user authorizing the Claude.ai connector re-points everyone's MCP traffic at their
   own workspace; `resolveUserId` in `server/src/middleware/workspace.js` inherits the same limit for `BEARER_TOKEN`. Proposal:
