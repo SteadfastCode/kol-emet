@@ -62,13 +62,13 @@
       "runId": null,
       "lastFail": "needs-human"
     },
-    "KOL-018": {
+    "KOL-019": {
       "order": 4,
-      "title": "Post-trial self-hosted fallback",
-      "status": "done",
+      "title": "Lift the ChangeLog 30-day TTL for versioned workspaces",
+      "status": "claimed",
       "attempts": 1,
       "cluster": null,
-      "branch": "routine/item/KOL-018",
+      "branch": "routine/item/KOL-019",
       "dependsOn": [],
       "needsHuman": false,
       "proposed": false,
@@ -76,30 +76,12 @@
       "distribute": null,
       "coldReview": false,
       "notBefore": null,
-      "claimedAtUtc": "2026-12-26T08:10:20.712Z",
-      "runId": "2026-12-26T07:11:31.174Z",
-      "lastFail": null
-    },
-    "KOL-019": {
-      "order": 5,
-      "title": "Lift the ChangeLog 30-day TTL for versioned workspaces",
-      "status": "pending",
-      "attempts": 0,
-      "cluster": null,
-      "branch": null,
-      "dependsOn": [],
-      "needsHuman": false,
-      "proposed": false,
-      "priority": false,
-      "distribute": null,
-      "coldReview": false,
-      "notBefore": null,
-      "claimedAtUtc": null,
-      "runId": null,
+      "claimedAtUtc": "2026-12-26T09:27:53.454Z",
+      "runId": "2026-12-26T09:26:43.104Z",
       "lastFail": null
     },
     "KOL-200": {
-      "order": 6,
+      "order": 5,
       "title": "Backlog audit: file new candidates under Proposed",
       "status": "pending",
       "attempts": 0,
@@ -117,7 +99,7 @@
       "lastFail": null
     },
     "KOL-195": {
-      "order": 7,
+      "order": 6,
       "title": "Two list routes take the caller's query-string value raw, which is the one rule their own files state",
       "status": "pending",
       "attempts": 0,
@@ -135,7 +117,7 @@
       "lastFail": null
     },
     "KOL-196": {
-      "order": 8,
+      "order": 7,
       "title": "Selection mode can tag a dozen entities and re-type none of them",
       "status": "pending",
       "attempts": 0,
@@ -153,7 +135,7 @@
       "lastFail": null
     },
     "KOL-197": {
-      "order": 9,
+      "order": 8,
       "title": "The chat panel is 380px wide on every screen, and nothing can move it",
       "status": "pending",
       "attempts": 0,
@@ -171,7 +153,7 @@
       "lastFail": null
     },
     "KOL-198": {
-      "order": 10,
+      "order": 9,
       "title": "A workspace can only be read alphabetically: `GET /entities` has one sort, and the sidebar has no other",
       "status": "pending",
       "attempts": 0,
@@ -189,7 +171,7 @@
       "lastFail": null
     },
     "KOL-199": {
-      "order": 11,
+      "order": 10,
       "title": "Two assertions the source makes about itself that its own code no longer honours",
       "status": "pending",
       "attempts": 0,
@@ -204,6 +186,24 @@
       "notBefore": null,
       "claimedAtUtc": null,
       "runId": null,
+      "lastFail": null
+    },
+    "KOL-018": {
+      "order": null,
+      "title": "Post-trial self-hosted fallback",
+      "status": "done",
+      "attempts": 1,
+      "cluster": null,
+      "branch": "routine/item/KOL-018",
+      "dependsOn": [],
+      "needsHuman": false,
+      "proposed": false,
+      "priority": false,
+      "distribute": null,
+      "coldReview": false,
+      "notBefore": null,
+      "claimedAtUtc": "2026-12-26T08:10:20.712Z",
+      "runId": "2026-12-26T07:11:31.174Z",
       "lastFail": null
     },
     "KOL-125": {
