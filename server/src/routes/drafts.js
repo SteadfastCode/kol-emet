@@ -1,11 +1,11 @@
 import { Router } from 'express';
 import crypto from 'crypto';
 import Draft from '../models/Draft.js';
-import { generateDraft, MAX_CHARS } from '../lib/generator.js';
+import { generateDraft, pickRoute, MAX_CHARS } from '../lib/generator.js';
 import { resolveUserId } from '../middleware/workspace.js';
-import { getBudget, checkBudget, recordSpend, reserveGeneration, releaseGeneration } from '../lib/usageMeter.js';
-import { FREE_PROVIDERS } from '../config/pricing.js';
-import { isConfigured } from '../lib/aiProviders.js';
+import { getBudgets, checkBudget, recordSpend, reserveGeneration, releaseGeneration } from '../lib/usageMeter.js';
+import { FREE_PROVIDERS, SELF_HOSTED_PROVIDERS, laneFor, LANE_CLOUD, LANE_SELF_HOSTED } from '../config/pricing.js';
+import { isConfigured, PROVIDERS } from '../lib/aiProviders.js';
 import { validateItemPayload } from '../lib/draftItemSchema.js';
 import { applyDraft } from '../lib/draftApplier.js';
 import { makePseudonymizer, toJsonl } from '../lib/draftExporter.js';
@@ -55,6 +55,52 @@ router.param('id', objectIdParam('id'));
  * it certainly cannot pay for.
  */
 const MIN_RUN_MICROS = Number(process.env.GENERATOR_MIN_RUN_MICROS ?? 15_000); // $0.015
+
+/**
+ * The same floor for a run on the self-hosted lane (KOL-018), which is a
+ * different quantity and needs a different number.
+ *
+ * A measured self-hosted run costs about 800 micro-dollars at
+ * `SELF_HOSTED_PRICE`, so the cloud floor above is nineteen whole runs' worth
+ * and would strand the last 1.5% of a self-hosted allowance as unspendable.
+ * Set a little above one run, which is what a floor is for.
+ */
+const MIN_SELF_HOSTED_RUN_MICROS = Number(process.env.GENERATOR_MIN_SELF_HOSTED_RUN_MICROS ?? 1_000); // $0.001
+
+/**
+ * The budget shape every allowance-bearing response here answers in: the
+ * cloud lane at the top level, exactly as it was before KOL-018 — the client
+ * reads `remaining` and `exhausted` off it, and it deploys separately from
+ * this API — with both lanes under `lanes` for anything that wants to say
+ * which allowances are still open.
+ */
+const quotaBody = (lanes) => ({ ...lanes[LANE_CLOUD], lanes });
+
+/** How an allowance is named in a message to a person. */
+const laneName = (lane) => (lane === LANE_SELF_HOSTED ? 'self-hosted' : 'cloud');
+
+/**
+ * The sentence that makes the post-trial fallback findable (KOL-018).
+ *
+ * A 402 that says only "your allowance is used up" on a deployment where a
+ * local model is configured and has its own allowance left is a dead end the
+ * product does not actually have. It names the providers rather than telling
+ * the caller to "use a local model", because which ones exist is a property
+ * of this server that nobody outside it can know, and it is appended only
+ * when all three are true: the refusal was on the cloud lane, the self-hosted
+ * lane has something left, and a self-hosted provider is actually configured
+ * here. Otherwise it says nothing — advice to use a provider that does not
+ * exist is worse than no advice.
+ */
+function selfHostedHint(lane, budget) {
+  if (lane !== LANE_CLOUD) return '';
+  const fallback = budget.lanes?.[LANE_SELF_HOSTED];
+  if (!(fallback?.remainingMicros > 0)) return '';
+  const names = [...SELF_HOSTED_PROVIDERS].filter(isConfigured).map((id) => PROVIDERS[id]?.name ?? id);
+  if (!names.length) return '';
+  return ` Self-hosted models on this server (${names.join(', ')}) draw on a separate allowance`
+    + ` (${fallback.remaining} left) and are still available.`;
+}
 
 // A generation that was interrupted — a server restart mid-run, say — would
 // otherwise leave a row spinning on 'generating' forever. Listing lazily ages
@@ -219,7 +265,7 @@ router.get('/', async (req, res, next) => {
 // workspace. One pot per account, shared by every workspace it owns (KOL-132).
 router.get('/quota', async (req, res, next) => {
   try {
-    res.json(await getBudget(req.workspaceId));
+    res.json(quotaBody(await getBudgets(req.workspaceId)));
   } catch (err) {
     next(err);
   }
@@ -251,17 +297,30 @@ router.post('/', async (req, res, next) => {
   }
 
   // Escape hatch for a provider that genuinely costs nothing. FREE_PROVIDERS is
-  // empty today — self-hosted moved to its own (cheap) rate once electricity
-  // was accounted for — so this is currently always false. Kept as the hook a
-  // sponsored or post-trial free tier would use.
+  // empty today — self-hosted has its own (cheap) rate and, since KOL-018, its
+  // own allowance rather than a zero price. Kept as the hook a sponsored tier
+  // would use.
   const isFree = FREE_PROVIDERS.has(provider) && isConfigured(provider);
 
-  const budget = await checkBudget(req.workspaceId, MIN_RUN_MICROS);
+  // Which allowance pays depends on where the run actually goes, so the gate
+  // resolves the route first rather than reading the requested provider.
+  // `pickRoute` falls through its chain when the requested provider is not
+  // configured or has nothing to serve, so a request that asked for `ollama`
+  // on a box with nothing pulled lands on a cloud provider — and a gate that
+  // believed the request would clear it against the self-hosted pot and then
+  // charge the exhausted cloud one. The resolved provider is handed to
+  // `generateDraft` for the same reason: the two must not pick separately.
+  const route = await pickRoute(provider);
+  const effectiveProvider = route?.provider ?? provider;
+  const lane = laneFor(effectiveProvider);
+  const floor = lane === LANE_SELF_HOSTED ? MIN_SELF_HOSTED_RUN_MICROS : MIN_RUN_MICROS;
+
+  const budget = await checkBudget(req.workspaceId, floor, effectiveProvider);
   if (!isFree && !budget.allowed) {
     return res.status(402).json({
       error: budget.exhausted
-        ? `Your AI allowance is used up (${budget.granted} total).`
-        : `Not enough AI allowance left to start a run (${budget.remaining} remaining).`,
+        ? `Your ${laneName(lane)} AI allowance is used up (${budget.granted} total).${selfHostedHint(lane, budget)}`
+        : `Not enough ${laneName(lane)} AI allowance left to start a run (${budget.remaining} remaining).${selfHostedHint(lane, budget)}`,
       ...budget,
     });
   }
@@ -315,7 +374,10 @@ router.post('/', async (req, res, next) => {
     const result = await generateDraft({
       text: source,
       workspaceId: req.workspaceId,
-      provider,
+      // The route the gate cleared, not the one the body asked for — see the
+      // comment above the gate. `null` when nothing is configured, which
+      // `generateDraft` still turns into GENERATOR_NOT_CONFIGURED.
+      provider: effectiveProvider,
       roleStyle,
       onStage: (stage) => send({ type: 'stage', ...stage }),
     });
@@ -354,7 +416,7 @@ router.post('/', async (req, res, next) => {
       draftId: String(draft._id),
       counts: draft.counts,
       route: draft.route,
-      budget: await getBudget(req.workspaceId),
+      budget: quotaBody(await getBudgets(req.workspaceId)),
     });
   } catch (err) {
     // Never `err.message`: this is persisted, and GET /drafts/:id hands the
