@@ -1,5 +1,8 @@
 import Workspace from '../models/Workspace.js';
 import { getMcpUser } from '../lib/mcpUserStore.js';
+// Per-authorization connector identity (KOL-014): a `kmg_` bearer token names
+// the account that approved it, where the env token names only the global.
+import { isGrantToken, resolveGrant } from '../lib/mcpGrants.js';
 
 /**
  * The tenancy boundary, as middleware: who is acting, which workspace they are
@@ -98,13 +101,53 @@ export const isRole = (value) => typeof value === 'string' && Object.hasOwn(ROLE
  * Returns null when neither yields a user.
  */
 export async function resolveUserId(req) {
-  if (req.session?.userId) return req.session.userId;
+  return (await resolveActingIdentity(req)).userId;
+}
 
-  const header = req.headers['authorization'] ?? '';
-  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
-  if (token && token === process.env.BEARER_TOKEN) return await getMcpUser();
+/**
+ * The same resolution, plus the grant it came from when it came from one.
+ *
+ * Three paths, in order of specificity:
+ *   session  → `req.session.userId`, and no grant.
+ *   grant    → a `kmg_` bearer token (KOL-014): the account *that
+ *              authorization* was approved by, plus the workspace it pinned.
+ *   env      → `BEARER_TOKEN`, one shared secret that cannot name a user, so
+ *              it still reads the global `Settings.mcpUserId`.
+ *
+ * Memoized on the request: `requireAuth`, `requireActor` and
+ * `resolveWorkspace` all run on the same request and would otherwise each
+ * spend a lookup on the same token.
+ *
+ * @returns {Promise<{ userId: string|null, grant: object|null, source: string }>}
+ */
+export async function resolveActingIdentity(req) {
+  if (req._actingIdentity) return req._actingIdentity;
 
-  return null;
+  const resolve = async () => {
+    if (req.session?.userId) {
+      return { userId: req.session.userId, grant: null, source: 'the login session' };
+    }
+
+    const header = req.headers['authorization'] ?? '';
+    const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+
+    if (isGrantToken(token)) {
+      const grant = await resolveGrant(token, { source: `${req.method} ${req.originalUrl}` });
+      if (!grant) return { userId: null, grant: null, source: 'a connector grant that is unknown or revoked' };
+      return { userId: String(grant.userId), grant, source: `connector grant ${grant.fingerprint}` };
+    }
+
+    if (token && token === process.env.BEARER_TOKEN) {
+      const userId = await getMcpUser();
+      return { userId, grant: null, source: 'the shared BEARER_TOKEN, whose identity is the global Settings.mcpUserId' };
+    }
+
+    return { userId: null, grant: null, source: 'nothing — no session and no recognized bearer token' };
+  };
+
+  const identity = await resolve();
+  req._actingIdentity = identity;
+  return identity;
 }
 
 /** The caller's own entry in a workspace's `members` array, or null. */
@@ -211,7 +254,7 @@ export function defaultWorkspace(workspaces, userId) {
  */
 export async function resolveWorkspace(req, res, next) {
   try {
-    const userId = await resolveUserId(req);
+    const { userId, grant } = await resolveActingIdentity(req);
     if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
     // Every membership, oldest first: the acting workspace is chosen from this
@@ -219,11 +262,16 @@ export async function resolveWorkspace(req, res, next) {
     const workspaces = await workspacesForUser(userId);
     workspaceLog('verbose', `user ${userId} is a member of ${workspaces.length} workspace(s): ${workspaces.map(w => `${w._id} "${w.name}" as ${membershipOf(w, userId)?.role ?? 'no role'}`).join(', ') || '(none)'}`);
 
-    const chosenId = req.session?.workspaceId ?? null;
+    // A connector grant pins the workspace it was approved in (KOL-014); a
+    // browser session carries whatever it last selected. Both are preferences
+    // read back against the live membership list below, never capabilities.
+    const chosenId = grant?.pinnedWorkspaceId ?? req.session?.workspaceId ?? null;
     const chosen = chosenId ? workspaces.find(w => String(w._id) === String(chosenId)) ?? null : null;
 
     let workspace = chosen;
-    let source = 'the session selection (POST /workspaces/:id/select)';
+    let source = grant
+      ? `the workspace pinned on connector grant ${grant.fingerprint}`
+      : 'the session selection (POST /workspaces/:id/select)';
     if (!chosen) {
       const fallback = defaultWorkspace(workspaces, userId);
       workspace = fallback.workspace;
@@ -231,7 +279,7 @@ export async function resolveWorkspace(req, res, next) {
       if (chosenId) {
         // Light tier: the request acts somewhere other than where this session
         // asked to, and nothing in the response says so.
-        workspaceLog('light', `session selection of workspace ${chosenId} is no longer a membership of user ${userId}; falling back to ${workspace?._id ?? 'no workspace'} rather than refusing, so losing access to one workspace cannot lock a user out of their own (source: ${req.method} ${req.originalUrl})`);
+        workspaceLog('light', `${grant ? `the workspace pinned on connector grant ${grant.fingerprint}` : 'the session selection'} of workspace ${chosenId} is no longer a membership of user ${userId}; falling back to ${workspace?._id ?? 'no workspace'} rather than refusing, so losing access to one workspace cannot lock a user out of their own (source: ${req.method} ${req.originalUrl})`);
       }
     }
 

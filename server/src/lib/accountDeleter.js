@@ -86,6 +86,7 @@ import RoutineRepo from '../models/RoutineRepo.js';
 import RoutineItem from '../models/RoutineItem.js';
 import RoutineLive from '../models/RoutineLive.js';
 import WorkspaceInvite from '../models/WorkspaceInvite.js';
+import { revokeGrantsForUser } from './mcpGrants.js';
 
 /**
  * Every model whose documents carry workspaceId. A new one must be added here,
@@ -227,6 +228,12 @@ export async function deleteAccount(userId, { source = 'unspecified caller' } = 
     deleted.WorkspaceInvite += orphaned;
     if (orphaned) log('light', `deleteAccount(${id}): dropped ${orphaned} pending invite(s) addressed to this account in workspaces it does not own (source: ${source})`);
   }
+  // Every connector this account authorized stops at once (KOL-014). Revoked
+  // rather than deleted, and before the User row goes, so "this account was
+  // deleted and its connectors cut off, when" survives in the record.
+  const grantsRevoked = await revokeGrantsForUser(id, { source: `deleteAccount(${id}) — ${source}` });
+  if (grantsRevoked) log('light', `deleteAccount(${id}): revoked ${grantsRevoked} connector grant(s) held by this account (source: ${source})`);
+
   const mcpUserCleared = (
     await Settings.updateOne({ _id: 'global', mcpUserId: id }, { $set: { mcpUserId: null } })
   ).modifiedCount > 0;

@@ -806,9 +806,47 @@ A single global document. Always upsert with `_id: 'global'` — never create a 
 }
 ```
 
-`mcpUserId` is the account that MCP/AI writes are attributed to. It is set when a user authorizes the
-MCP connector from wiki settings; if it is unset, `requireActor` rejects MCP writes with a
-"re-authorize" error.
+`mcpUserId` is the account the **legacy env tokens** (`MCP_BEARER_TOKEN`, `BEARER_TOKEN`) act as:
+one shared secret apiece, which cannot name a user, so their identity has to live somewhere global.
+If it is unset, `requireActor` rejects those writes with a "re-authorize" error.
+
+Since KOL-014 it is **claimed, never re-pointed**: `POST /authorize` writes it only when nothing
+holds it, because one row cannot hold two tenants — a second account approving the connector used to
+move every connector in the deployment into its own workspace. Tokens minted by the OAuth flow now
+carry their own identity (`McpGrant` below) and do not read this field at all.
+
+### McpGrant (collection: `mcpgrants`)
+
+One connector authorization: the token a single `POST /authorize` → `POST /oauth/token` exchange
+produced, and the identity it acts as.
+
+```js
+{
+  _id:               ObjectId,
+  tokenHash:         string,              // SHA-256 (hex) of the opaque token; unique, the only lookup key
+  fingerprint:       string,              // first 8 hex of that digest — how a log names the grant
+  userId:            ObjectId,            // ref → User who approved it
+  pinnedWorkspaceId: ObjectId | null,     // ref → Workspace they were acting in; a preference, not a capability
+  clientId:          string | null,       // self-asserted at /authorize, display only
+  audience:          'mcp',
+  lastUsedAt:        Date | null,         // written at most once every 5 minutes
+  revokedAt:         Date | null,         // revoked rather than deleted, so "cut off, and when" survives
+  createdAt, updatedAt,
+}
+```
+
+The token is never stored: it is 32 random bytes with a `kmg_` prefix, handed back once, and the row
+holds only its digest. The prefix makes a credential recognizable before it is looked up, so the env
+tokens stay a constant-time comparison and a wrong credential costs no query.
+
+`pinnedWorkspaceId` is deliberately **not** called `workspaceId`: a grant is a user's credential, not
+a workspace's document, and the plain name would enrol it in `WORKSPACE_SCOPED_MODELS` so that
+deleting a workspace deleted the connector pointing at it. The membership behind the pin is re-read
+on every request and a pin that is no longer one falls back to the user's default workspace rather
+than refusing — the same rule `resolveWorkspace` applies to a stale session selection.
+
+Revoking a grant stops it on `/mcp` and on the REST API alike. Deleting an account revokes every
+grant it holds (`lib/accountDeleter.js`).
 
 Only a **live login session** can write it (`requireLoginSession` on both approval forms, KOL-098):
 a session already revoked by `POST /auth/sessions/revoke-all`, an anonymous caller and a bearer
