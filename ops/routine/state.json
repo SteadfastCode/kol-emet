@@ -52,7 +52,7 @@
       "cluster": null,
       "branch": null,
       "dependsOn": [],
-      "needsHuman": false,
+      "needsHuman": true,
       "proposed": false,
       "priority": false,
       "distribute": null,
@@ -65,10 +65,10 @@
     "KOL-018": {
       "order": 4,
       "title": "Post-trial self-hosted fallback",
-      "status": "pending",
-      "attempts": 0,
+      "status": "claimed",
+      "attempts": 1,
       "cluster": null,
-      "branch": null,
+      "branch": "routine/item/KOL-018",
       "dependsOn": [],
       "needsHuman": false,
       "proposed": false,
@@ -76,8 +76,8 @@
       "distribute": null,
       "coldReview": false,
       "notBefore": null,
-      "claimedAtUtc": null,
-      "runId": null,
+      "claimedAtUtc": "2026-12-26T08:10:20.712Z",
+      "runId": "2026-12-26T07:11:31.174Z",
       "lastFail": null
     },
     "KOL-019": {

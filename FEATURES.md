@@ -60,7 +60,7 @@ registration, or removes a feature.
   keep working during migration. Design approval first (storage, rotation, re-authorization UX), then 2–3 workqueue items; verify with an extended `mcp.test.js` where A and B each authorize and see only their own entities.
   Routine 2026-12-26: needs a live session — Implemented, verified and pushed as PR #197 (head db2b5c7), which is green and MERGEABLE — but the routine could not merge it: 'gh pr merge 197 --merge' was refused twice by the Claude Code permission classifier (Destructive or Unwanted Actions, then Underm
 
-- [ ] **(KOL-018) Post-trial self-hosted fallback**
+- [x] **(KOL-018) Post-trial self-hosted fallback**
   An exhausted allowance blocks `steadfast` runs too (`checkBudget`, `server/src/lib/usageMeter.js`). Deferred by Daniel — options:
   a separate self-hosted allowance, a slower free lane, or stay blocked. Decision first; then a small metered change with a
   `usageMeter` test.
