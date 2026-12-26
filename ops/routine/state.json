@@ -57,7 +57,7 @@
       "priority": false,
       "distribute": null,
       "coldReview": false,
-      "notBefore": "2026-12-27",
+      "notBefore": null,
       "claimedAtUtc": null,
       "runId": null,
       "lastFail": null

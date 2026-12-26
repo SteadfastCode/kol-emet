@@ -976,3 +976,4 @@
 {"event":"ack","items":["KOL-191"],"by":"daniel","source":"bridge","atUtc":"2026-12-26T04:58:03.713Z"}
 {"event":"ack","items":["KOL-192"],"by":"daniel","source":"bridge","atUtc":"2026-12-26T04:58:03.714Z"}
 {"event":"ack","items":["KOL-193"],"by":"daniel","source":"bridge","atUtc":"2026-12-26T04:58:03.714Z"}
+{"event":"note","text":"resupply: unparked KOL-194 (was not-before 2026-12-27) so the next fire files new proposals","source":"auto","command":"auto.resupply","item":"KOL-194","atUtc":"2026-12-26T05:23:22.164Z"}
