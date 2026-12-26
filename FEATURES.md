@@ -60,10 +60,6 @@ registration, or removes a feature.
   keep working during migration. Design approval first (storage, rotation, re-authorization UX), then 2–3 workqueue items; verify with an extended `mcp.test.js` where A and B each authorize and see only their own entities.
   Routine 2026-12-26: needs a live session — Implemented, verified and pushed as PR #197 (head db2b5c7), which is green and MERGEABLE — but the routine could not merge it: 'gh pr merge 197 --merge' was refused twice by the Claude Code permission classifier (Destructive or Unwanted Actions, then Underm
 
-- [x] **(KOL-018) Post-trial self-hosted fallback**
-  An exhausted allowance blocks `steadfast` runs too (`checkBudget`, `server/src/lib/usageMeter.js`). Deferred by Daniel — options:
-  a separate self-hosted allowance, a slower free lane, or stay blocked. Decision first; then a small metered change with a
-  `usageMeter` test.
 
 - [ ] **(KOL-019) Lift the ChangeLog 30-day TTL for versioned workspaces**
   `server/src/models/ChangeLog.js` indexes `createdAt` with `expireAfterSeconds` = 30 days; the Decision Log says history cannot
@@ -234,6 +230,10 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-018) Post-trial self-hosted fallback** (routine 2026-12-26, 45a9285)
+  An exhausted allowance blocks `steadfast` runs too (`checkBudget`, `server/src/lib/usageMeter.js`). Deferred by Daniel — options:
+  a separate self-hosted allowance, a slower free lane, or stay blocked. Decision first; then a small metered change with a
+  `usageMeter` test.
 - [x] **(KOL-125) A local model is configured by a URL, not an API key: Ollama as a first-class provider** (routine 2026-12-26, 7f2165e)
   CLAUDE.md requires the model layer to work with local models, and `docs/roadmap.md:108` carries it as a Phase 8 line.
   The registry is already shaped for it — one OpenAI-compatible client per provider with its own `baseURL`
