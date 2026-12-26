@@ -11,7 +11,7 @@
  * Nothing here writes to the graph. It returns items for review.
  */
 
-import { makeClient, PROVIDERS, isConfigured } from './aiProviders.js';
+import { makeClient, PROVIDERS, isConfigured, resolveDefaultModel } from './aiProviders.js';
 import {
   entityPrompt, relationshipPrompt, openQuestionPrompt,
   PROMPT_VERSION, ROLE_STYLES, DEFAULT_ROLE_STYLE,
@@ -37,14 +37,30 @@ const ROSTER_LIMIT = 400;
 
 /**
  * Frontier by default: this is the user-facing demo, and a 1080 Ti would look
- * hung. Self-hosted is opt-in per request via `provider`.
+ * hung. Self-hosted is opt-in per request via `provider`, and is last in the
+ * chain so a deployment that has both still demos on the fast one.
+ *
+ * Async since KOL-125: a provider whose models are discovered rather than
+ * curated has no `defaultModel` to read, and a route with a null model is a
+ * request sent with `model: null`. A provider that is configured but has
+ * nothing to serve yields no route and the chain carries on past it, which is
+ * how "Ollama is running with nothing pulled" ends as a plain
+ * GENERATOR_NOT_CONFIGURED rather than a provider error.
  */
-export function pickRoute(requested) {
+export async function pickRoute(requested) {
+  const route = async (id) => {
+    const model = await resolveDefaultModel(id);
+    return model ? { provider: id, model } : null;
+  };
   if (requested && PROVIDERS[requested] && isConfigured(requested)) {
-    return { provider: requested, model: PROVIDERS[requested].defaultModel };
+    const picked = await route(requested);
+    if (picked) return picked;
   }
-  for (const p of ['openrouter', 'claude', 'openai', 'xai', 'gemini', 'steadfast']) {
-    if (isConfigured(p)) return { provider: p, model: PROVIDERS[p].defaultModel };
+  for (const p of ['openrouter', 'claude', 'openai', 'xai', 'gemini', 'steadfast', 'ollama']) {
+    if (isConfigured(p)) {
+      const picked = await route(p);
+      if (picked) return picked;
+    }
   }
   return null;
 }
@@ -165,7 +181,7 @@ async function runGeneration({ text, workspaceId, provider, roleStyle, onStage =
 
   const style = ROLE_STYLES.includes(roleStyle) ? roleStyle : DEFAULT_ROLE_STYLE;
 
-  const route = pickRoute(provider);
+  const route = await pickRoute(provider);
   if (!route) throw publicFailure('GENERATOR_NOT_CONFIGURED', 'No AI provider is configured on the server');
   if (__spend) { __spend.provider = route.provider; __spend.model = route.model; }
   log('light', `generating for workspace ${workspaceId} via ${route.provider}/${route.model} (${source.length} chars)`);

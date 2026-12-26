@@ -26,7 +26,9 @@
 import { Router } from 'express';
 import { requireAuth } from '../middleware/auth.js';
 import { resolveWorkspace } from '../middleware/workspace.js';
-import { PROVIDERS, makeClient } from '../lib/aiProviders.js';
+import {
+  PROVIDERS, makeClient, isConfigured, listModels, missingConfig, resolveDefaultModel,
+} from '../lib/aiProviders.js';
 import Conversation from '../models/Conversation.js';
 import UserMemory from '../models/UserMemory.js';
 import Entity from '../models/Entity.js';
@@ -558,15 +560,35 @@ async function streamViaCompletions(client, model, systemPrompt, messages, send,
 
 // ─── GET /chat/providers ──────────────────────────────────────────────────────
 
-router.get('/providers', requireAuth, (req, res) => {
-  const available = Object.entries(PROVIDERS)
-    .filter(([, p]) => !!process.env[p.envKey])
-    .map(([id, p]) => ({
+/**
+ * The providers this deployment can actually reach.
+ *
+ * `isConfigured` rather than a key lookup, because a key is no longer the only
+ * way a provider is configured: a local model server is configured by its
+ * address (KOL-125), and `process.env[null]` reads as "unconfigured" for every
+ * one of them.
+ *
+ * `models` is resolved through `listModels`, so a curated entry answers from
+ * the registry and a discovered one asks its server. A discovery that fails
+ * yields an empty list, NOT an error: the provider stays on the menu and the
+ * picker says it has no models pulled, which is the truthful thing to say
+ * about a local server that is not running or has nothing on it. One slow box
+ * must not take the whole list down, so the lookups run together.
+ */
+router.get('/providers', requireAuth, async (req, res) => {
+  const configured = Object.keys(PROVIDERS).filter((id) => isConfigured(id));
+  const available = await Promise.all(configured.map(async (id) => {
+    const p = PROVIDERS[id];
+    const models = await listModels(id);
+    return {
       id,
       name: p.name,
-      models: p.models,
-      defaultModel: p.defaultModel,
-    }));
+      models,
+      // A discovered provider has no curated default; the first model the
+      // owner pulled stands in, and `null` means there are none to offer.
+      defaultModel: p.defaultModel ?? models[0] ?? null,
+    };
+  }));
   res.json(available);
 });
 
@@ -578,10 +600,18 @@ router.post('/', requireAuth, resolveWorkspace, async (req, res) => {
   const providerCfg = PROVIDERS[provider];
   if (!providerCfg) return res.status(400).json({ error: `Unknown provider: ${provider}` });
 
-  const apiKey = process.env[providerCfg.envKey];
-  if (!apiKey) return res.status(503).json({ error: `${providerCfg.name} API key is not configured` });
+  // Same 503, phrased for whichever kind of configuration is missing: a key
+  // for the SaaS providers, an address for a local model server (KOL-125).
+  const unconfigured = missingConfig(provider);
+  if (unconfigured) return res.status(503).json({ error: unconfigured });
 
-  const effectiveModel = model || providerCfg.defaultModel;
+  // A discovered provider has no curated default, so the fallback is whatever
+  // its server actually has. None pulled is a 503 with a sentence that says
+  // so, rather than a request sent with `model: null`.
+  const effectiveModel = model || (await resolveDefaultModel(provider));
+  if (!effectiveModel) {
+    return res.status(503).json({ error: `${providerCfg.name} has no models pulled` });
+  }
 
   // Validate conversation ownership if provided. Scoped on the workspace as
   // well as the user (KOL-091): the turn's graph tools read req.workspaceId and

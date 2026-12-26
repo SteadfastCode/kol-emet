@@ -26,6 +26,14 @@
  *   rate. `isEstimatedPrice` must likewise report `false` for it: the rate is
  *   derived from a measured run, so the UI should not label it a guess.
  *
+ *   Every self-hosted provider is in the set, not just the first one. KOL-125
+ *   added `ollama`, and the cost of forgetting is not a crash either: an
+ *   unlisted provider falls through to `FALLBACK_PRICE`, so a local model
+ *   would be billed at Opus rates — 140x its input rate — and a self-hoster's
+ *   allowance would drain on inference that costs them pennies in
+ *   electricity. The set is therefore asserted against the provider registry
+ *   itself rather than against a copied list.
+ *
  * `SELF_HOSTED_PRICE` is derived at module load from `STEADFAST_WATTS` and
  * `STEADFAST_KWH_RATE`. Tests that only care about *which* rate was selected
  * compare against the exported constant rather than hard-coded numbers, so
@@ -55,6 +63,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { PROVIDERS } from '../../src/lib/aiProviders.js';
 import {
   MODEL_PRICES,
   FALLBACK_PRICE,
@@ -91,10 +100,27 @@ describe('the price table itself', () => {
   test('no provider is free, and self-hosted is not among the free ones', () => {
     // FREE_PROVIDERS is empty by design — self-hosted moved to its own rate
     // once electricity was accounted for. If something is ever added here it
-    // should be a deliberate act, not a drive-by.
+    // should be a deliberate act, not a drive-by. A deployment where local
+    // inference genuinely costs nothing is a pricing decision made HERE, not
+    // by leaving a provider out of SELF_HOSTED_PROVIDERS, which charges it
+    // the cloud fallback instead.
     assert.equal(FREE_PROVIDERS.size, 0);
     assert.ok(!FREE_PROVIDERS.has('steadfast'));
+    assert.ok(!FREE_PROVIDERS.has('ollama'));
     assert.ok(SELF_HOSTED_PROVIDERS.has('steadfast'));
+    assert.ok(SELF_HOSTED_PROVIDERS.has('ollama'));
+  });
+
+  test('every self-hosted provider in the registry is metered as one', () => {
+    // Read off the registry rather than restated: a provider is self-hosted
+    // when its models run on hardware the deployment owns, which the registry
+    // records as "no API key, an address instead" (KOL-125). A new entry of
+    // that shape that is not in the set would be billed at FALLBACK_PRICE.
+    const keyless = Object.keys(PROVIDERS).filter((id) => !PROVIDERS[id].envKey);
+    assert.ok(keyless.includes('ollama'), 'the registry should hold at least the one keyless provider this asserts about');
+    for (const id of keyless) {
+      assert.ok(SELF_HOSTED_PROVIDERS.has(id), `${id} runs on our own hardware but is priced as a cloud provider`);
+    }
   });
 
   test('the self-hosted rate is above zero but well below the cheapest cloud model', () => {
@@ -121,12 +147,22 @@ describe('priceFor', () => {
     assert.deepEqual(priceFor('steadfast', 'qwen2.5-coder'), SELF_HOSTED_PRICE);
   });
 
-  test('provider beats model: steadfast wins even for a model in the cloud table', () => {
+  test('the ollama provider gets the self-hosted rate, not the cloud fallback', () => {
+    // A local model name is in no table, so the thing this guards against is
+    // the quiet one: without the provider check it would be FALLBACK_PRICE,
+    // an answer that looks perfectly reasonable and is 140x too expensive.
+    assert.deepEqual(priceFor('ollama', 'llama3.2:3b'), SELF_HOSTED_PRICE);
+    assert.notDeepEqual(priceFor('ollama', 'llama3.2:3b'), FALLBACK_PRICE);
+  });
+
+  test('provider beats model: self-hosted wins even for a model in the cloud table', () => {
     // The case that actually happens — a local build named after a cloud
     // model. Look the model up first and a locally-served run is billed at
     // Anthropic's rate.
-    assert.deepEqual(priceFor('steadfast', 'claude-opus-5'), SELF_HOSTED_PRICE);
-    assert.notDeepEqual(priceFor('steadfast', 'claude-opus-5'), MODEL_PRICES['claude-opus-5']);
+    for (const provider of ['steadfast', 'ollama']) {
+      assert.deepEqual(priceFor(provider, 'claude-opus-5'), SELF_HOSTED_PRICE);
+      assert.notDeepEqual(priceFor(provider, 'claude-opus-5'), MODEL_PRICES['claude-opus-5']);
+    }
   });
 });
 
@@ -139,6 +175,7 @@ describe('costMicros rounding', () => {
       ...Object.keys(MODEL_PRICES).map((model) => ({ provider: 'anthropic', model })),
       { provider: 'anthropic', model: UNLISTED_MODEL },
       { provider: 'steadfast', model: 'qwen2.5-coder' },
+      { provider: 'ollama', model: 'llama3.2:3b' },
     ];
 
     for (const c of cases) {
@@ -161,6 +198,7 @@ describe('costMicros rounding', () => {
     assert.equal(costMicros({ provider: 'anthropic', model: 'claude-opus-5' }), 0);
     assert.equal(costMicros({ provider: 'anthropic', model: 'claude-opus-5', promptTokens: 0, completionTokens: 0 }), 0);
     assert.equal(costMicros({ provider: 'steadfast', model: 'qwen2.5-coder' }), 0);
+    assert.equal(costMicros({ provider: 'ollama', model: 'llama3.2:3b' }), 0);
   });
 
   test('returns whole micro-dollars', () => {
@@ -187,10 +225,21 @@ describe('costMicros rounding', () => {
   });
 
   test('self-hosted draws down an allowance rather than being free', () => {
-    const cost = costMicros({ provider: 'steadfast', model: 'qwen2.5-coder', promptTokens: 1997, completionTokens: 898 });
-    assert.ok(cost > 0, 'a self-hosted run must still cost something');
-    // The measured run the rate was derived from: ~$0.0008, i.e. ~800 micros.
-    assert.ok(cost < 2_000, `a self-hosted run cost ${cost} micros, which is cloud-priced territory`);
+    for (const [provider, model] of [['steadfast', 'qwen2.5-coder'], ['ollama', 'llama3.2:3b']]) {
+      const cost = costMicros({ provider, model, promptTokens: 1997, completionTokens: 898 });
+      assert.ok(cost > 0, `a ${provider} run must still cost something`);
+      // The measured run the rate was derived from: ~$0.0008, i.e. ~800 micros.
+      assert.ok(cost < 2_000, `a ${provider} run cost ${cost} micros, which is cloud-priced territory`);
+    }
+  });
+
+  test('a local run is charged the same as the tailnet box, and far less than the cloud', () => {
+    const run = { promptTokens: 1997, completionTokens: 898 };
+    const local = costMicros({ provider: 'ollama', model: 'llama3.2:3b', ...run });
+    const tailnet = costMicros({ provider: 'steadfast', model: 'qwen2.5-coder', ...run });
+    const cloud = costMicros({ provider: 'anthropic', model: 'claude-sonnet-5', ...run });
+    assert.equal(local, tailnet, 'both are hardware someone owns, drawing power while it answers');
+    assert.ok(local < cloud / 10, `a local run cost ${local} micros against ${cloud} in the cloud`);
   });
 });
 
@@ -202,6 +251,10 @@ describe('isEstimatedPrice', () => {
     assert.equal(isEstimatedPrice('steadfast', 'qwen2.5-coder'), false);
     assert.equal(isEstimatedPrice('steadfast', UNLISTED_MODEL), false);
     assert.equal(isEstimatedPrice('steadfast', 'claude-opus-5'), false);
+    // Including a local model nobody could have listed, which is every model
+    // on an Ollama server.
+    assert.equal(isEstimatedPrice('ollama', 'llama3.2:3b'), false);
+    assert.equal(isEstimatedPrice('ollama', UNLISTED_MODEL), false);
   });
 
   test('is false for a model with a listed rate', () => {

@@ -34,6 +34,15 @@
  *
  * Falsification: hand either binding `marked.parse(…)` again and the matching
  * case fails on the handler it renders.
+ *
+ * ─── What the header says when a provider has no models (KOL-125) ───────────
+ * A provider whose models are read from its own server — a local Ollama — can
+ * be configured and still have nothing to offer: not started yet, or started
+ * with nothing pulled. The panel used to hide the model picker whenever the
+ * list was empty, which on a keyed provider only ever meant "still loading";
+ * now it says which, and the send button refuses a turn there would be no
+ * model for. The empty state's advice changed with it, since "add API keys"
+ * is advice for the one provider that has no key to add.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
@@ -310,5 +319,60 @@ describe('ChatPanel assistant markdown', () => {
     expect(user.html()).not.toContain('<strong>');
     expect(user.html()).not.toContain('<img');
     expect(user.text()).toBe(typed);
+  });
+});
+
+describe('ChatPanel provider and model pickers', () => {
+  /** What `GET /chat/providers` serves for a reachable Ollama with nothing pulled. */
+  const EMPTY_OLLAMA = { id: 'ollama', name: 'Ollama (local)', models: [], defaultModel: null };
+
+  it('tells a deployment with nothing configured that a base URL is also a way in', async () => {
+    getProviders.mockResolvedValue([]);
+    const wrapper = await mountPanel();
+
+    const empty = wrapper.get('.chat-empty').text();
+    expect(empty).toMatch(/API key/i);
+    // The half that was missing: the provider that needs no key at all.
+    expect(empty).toMatch(/base\s*URL/i);
+    expect(empty).toMatch(/OLLAMA_BASE_URL/);
+  });
+
+  it('says a configured provider has no models pulled rather than rendering nothing', async () => {
+    getProviders.mockResolvedValue([EMPTY_OLLAMA]);
+    const wrapper = await mountPanel();
+
+    // The provider is on the menu — being unreachable or empty is not the
+    // same as being unconfigured, and the picker is how its owner sees that.
+    expect(wrapper.find('.provider-select').exists()).toBe(true);
+    expect(wrapper.find('.model-select').exists()).toBe(false);
+    expect(wrapper.get('.model-empty').text()).toBe('no models pulled');
+    // And the panel is usable: this is a state to read, not an error page.
+    expect(wrapper.find('.chat-empty').exists()).toBe(false);
+    expect(wrapper.find('.chat-input').exists()).toBe(true);
+  });
+
+  it('refuses to send a turn there is no model for', async () => {
+    getProviders.mockResolvedValue([EMPTY_OLLAMA]);
+    const wrapper = await mountPanel();
+
+    await wrapper.get('.chat-input').setValue('What is in this wiki?');
+    // Typed and still disabled: the turn would be a 503 from the server, so
+    // the button says no first.
+    expect(wrapper.get('.send-btn').attributes('disabled')).toBeDefined();
+    expect(streamChat).not.toHaveBeenCalled();
+  });
+
+  it('still shows the model picker for a provider that has models', async () => {
+    getProviders.mockResolvedValue([
+      { id: 'ollama', name: 'Ollama (local)', models: ['llama3.2:3b', 'qwen2.5:3b'], defaultModel: 'llama3.2:3b' },
+    ]);
+    const wrapper = await mountPanel();
+
+    const options = wrapper.findAll('.model-select option').map(o => o.text());
+    expect(options).toEqual(['llama3.2:3b', 'qwen2.5:3b']);
+    expect(wrapper.find('.model-empty').exists()).toBe(false);
+
+    await wrapper.get('.chat-input').setValue('Hello');
+    expect(wrapper.get('.send-btn').attributes('disabled')).toBeUndefined();
   });
 });

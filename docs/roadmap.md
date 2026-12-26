@@ -123,4 +123,8 @@ a *pull request against the graph*. Build order:
   and per-plan limits are still open
 - Separate product name and branding under Steadfast Code
 - Public-facing marketing site
-- Local AI support via Ollama (MCP/chat layer already provider-agnostic)
+- ✅ **Local AI support via Ollama** — **shipped 2026-12-26** (KOL-125): an `ollama` provider
+  configured by `OLLAMA_BASE_URL` rather than by an API key, whose model list is read from the
+  server itself and whose inference is metered at the self-hosted rate. A deployment running
+  `ollama serve` beside the API needs no key and no dummy key. See
+  [architecture.md](architecture.md#ai-chat)

@@ -4,9 +4,9 @@
  * Integers throughout: budgets are compared and decremented on every AI call,
  * and floating-point cents drift.
  *
- * Self-hosted models are cheap but NOT free — the steadfast-ai box burns
- * electricity, so it has its own derived rate (see SELF_HOSTED_PRICE) and does
- * draw down an allowance. Anything not listed falls back to a
+ * Self-hosted models are cheap but NOT free — a box running them burns
+ * electricity, so they have their own derived rate (see SELF_HOSTED_PRICE) and
+ * do draw down an allowance. Anything not listed falls back to a
  * DELIBERATELY CONSERVATIVE rate:
  * over-charging a budget is recoverable, silently under-metering an unknown
  * model is not.
@@ -49,7 +49,10 @@ export const FALLBACK_PRICE = { in: 5, out: 25 };
  *
  * Both assumptions are worth revisiting: STEADFAST_WATTS if the box's real draw
  * differs, STEADFAST_KWH_RATE for the actual tariff. Changing either only
- * affects how fast a self-hosted run draws down an allowance.
+ * affects how fast a self-hosted run draws down an allowance. The two
+ * variables keep their STEADFAST_ names although the rate now covers every
+ * self-hosted provider: they are already set in deployments, and renaming an
+ * environment variable silently resets the value it carries to the default.
  */
 const WATTS = Number(process.env.STEADFAST_WATTS ?? 300);
 const KWH_RATE = Number(process.env.STEADFAST_KWH_RATE ?? 0.17);
@@ -61,8 +64,19 @@ export const SELF_HOSTED_PRICE = {
   out: BASELINE.out * scale,
 };
 
-/** Providers whose inference we host ourselves. Cheap, but not free. */
-export const SELF_HOSTED_PROVIDERS = new Set(['steadfast']);
+/**
+ * Providers whose inference we host ourselves. Cheap, but not free.
+ *
+ * `ollama` joined `steadfast` with KOL-125 — a model server running beside the
+ * API is the same transaction as the one on the tailnet: hardware someone owns,
+ * drawing power while it answers. Charging it zero would be a *pricing*
+ * decision about a particular deployment, and the one place to make that is
+ * `FREE_PROVIDERS` below, deliberately, rather than by leaving a provider out
+ * of this set and having it fall through to the cloud fallback rate instead —
+ * which is what an unlisted provider gets, and is 140x the self-hosted input
+ * rate.
+ */
+export const SELF_HOSTED_PROVIDERS = new Set(['steadfast', 'ollama']);
 
 /**
  * Providers that cost nothing at all. Empty by design — self-hosted moved to
