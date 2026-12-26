@@ -131,7 +131,10 @@ export function membershipOf(workspace, userId) {
  */
 export async function workspacesForUser(userId) {
   return await Workspace.find({ 'members.userId': userId })
-    .select('_id name members createdAt')
+    // `historyRetentionDays` rides along because `workspaceBody` reports it
+    // (KOL-019) and a projection that dropped it would answer the default for
+    // a workspace that has lifted its retention.
+    .select('_id name members createdAt historyRetentionDays')
     .sort({ createdAt: 1, _id: 1 })
     .lean();
 }

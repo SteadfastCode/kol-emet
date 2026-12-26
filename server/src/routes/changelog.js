@@ -1,6 +1,14 @@
 /**
  * Change history, rollback, and putting a deleted entity back.
  *
+ * ─── How long any of it lasts (KOL-019) ─────────────────────────────────────
+ *
+ * Every row this file reads expires on its own `expiresAt`, stamped from its
+ * workspace's `historyRetentionDays` — 30 days by default, or never for a
+ * workspace that has lifted it. The comments below that say "the ChangeLog
+ * TTL's 30 days" mean that default; see models/ChangeLog.js and
+ * lib/historyRetention.js.
+ *
  * ─── Snapshots hold the category name as it was spelled then ────────────────
  *
  * `Entity.category` names an entity type by name, and renaming a type cascades
@@ -32,7 +40,7 @@
  * ─── A delete is recoverable for as long as its snapshot lives (KOL-060) ────
  *
  * `logDelete` (lib/changeLogger.js) keeps the whole document in the `deleted`
- * entry's snapshot for the `ChangeLog` TTL's 30 days, and the delete broadcast
+ * entry's snapshot for as long as that workspace keeps history, and the delete broadcast
  * carries it so another open tab can open a read-only `[DELETED]` panel. But
  * the rollback read the live entity first and answered 404 when it was gone, so
  * that snapshot could be looked at and never put back — and once the toast was
@@ -82,8 +90,8 @@
  *
  *   **It always answers a page.** The two routes KOL-092 capped answer a bare
  *   array without `?limit=` because that is the shape they had always answered;
- *   this route has no such history, and a 30-day trail of a busy workspace is
- *   not something to serve unbounded. No usable `?limit=` means
+ *   this route has no such history, and the trail of a busy workspace — which
+ *   since KOL-019 may never expire at all — is not something to serve unbounded. No usable `?limit=` means
  *   `ACTIVITY_LIMIT_DEFAULT`, not everything. `?after=` keeps `idCursor`'s own
  *   contract: a present-but-unusable cursor is 400, because dropping it would
  *   answer page 1 to a request for page 2 and a client that pages until
@@ -121,6 +129,7 @@ import { openQuestionsIn } from '../lib/scopedPopulate.js';
 import { registeredCategories } from '../lib/entityTypeRegistry.js';
 import { objectIdParam } from '../middleware/objectId.js';
 import { boundedInteger, idCursor } from '../lib/searchFilter.js';
+import { DEFAULT_HISTORY_RETENTION_DAYS, retentionDaysFor } from '../lib/historyRetention.js';
 
 const router = Router({ mergeParams: true });
 
@@ -151,12 +160,19 @@ export const ACTIVITY_LIMIT_MIN = 1;
 export const ACTIVITY_LIMIT_MAX = 200;
 
 /**
- * How far back the feed can possibly reach, for the client to state rather than
- * leave to be discovered. It is the `ChangeLog` TTL (models/ChangeLog.js) and
- * nothing else: an entry older than this is gone, not hidden. Lifting it is its
- * own decision (KOL-019).
+ * How far back the feed can possibly reach when a workspace has said nothing,
+ * for the client to state rather than leave to be discovered: an entry older
+ * than this is gone, not hidden.
+ *
+ * Since KOL-019 the horizon is a property of the *workspace*, not of the
+ * collection — `Workspace.historyRetentionDays`, which may be null for a
+ * workspace that keeps its history forever — so `GET /activity` publishes the
+ * caller's own rather than this constant, and this is the default that applies
+ * to a workspace that has never set one. It is read off
+ * `lib/historyRetention.js` rather than typed again here, which is what the
+ * comment this replaces claimed and the old literal `30` did not do.
  */
-export const ACTIVITY_HORIZON_DAYS = 30;
+export const ACTIVITY_HORIZON_DAYS = DEFAULT_HISTORY_RETENTION_DAYS;
 
 /**
  * The two filters, read off the model rather than retyped, so a value the enum
@@ -331,10 +347,16 @@ router.get('/activity', async (req, res, next) => {
     const last = items[items.length - 1];
     const nextAfter = rows.length > limit && last ? String(last._id) : null;
 
-    log('light', `GET /activity → ${items.length} entr${items.length === 1 ? 'y' : 'ies'} in workspace ${req.workspaceId}, next ${nextAfter ?? '(none)'} (source: ${source}; limit ${limit} from ${asked === null ? `the default, the caller named none usable` : 'the query string'}, actorType ${actorType ?? '(any)'} ${actorType ? 'from the query string' : 'because the caller named none usable'}, changeType ${changeType ?? '(any)'} ${changeType ? 'from the query string' : 'because the caller named none usable'}, after ${after ?? '(none)'})`);
+    // The caller's own horizon, not the collection's: a workspace that lifted
+    // its retention (KOL-019) gets null here, and a client that printed "the
+    // trail reaches back 30 days" at it would be stating the opposite of what
+    // the workspace paid for.
+    const horizonDays = await retentionDaysFor(req.workspaceId, 'GET /activity');
+
+    log('light', `GET /activity → ${items.length} entr${items.length === 1 ? 'y' : 'ies'} in workspace ${req.workspaceId}, next ${nextAfter ?? '(none)'} (source: ${source}; limit ${limit} from ${asked === null ? `the default, the caller named none usable` : 'the query string'}, actorType ${actorType ?? '(any)'} ${actorType ? 'from the query string' : 'because the caller named none usable'}, changeType ${changeType ?? '(any)'} ${changeType ? 'from the query string' : 'because the caller named none usable'}, after ${after ?? '(none)'}; horizon ${horizonDays === null ? 'forever' : `${horizonDays}d`} from the workspace's retention)`);
     log('verbose', `GET /activity page ids: ${items.length ? `${items[0]._id} … ${last._id}` : '(empty)'}`);
 
-    res.json({ items, nextAfter, horizonDays: ACTIVITY_HORIZON_DAYS });
+    res.json({ items, nextAfter, horizonDays });
   } catch (err) {
     next(err);
   }

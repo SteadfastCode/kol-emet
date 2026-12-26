@@ -167,7 +167,10 @@ describe('GET /workspace', () => {
     const res = await getWorkspaceAs(alice, 'GET /workspace as alice');
 
     assert.equal(res.status, 200);
-    assert.deepEqual(Object.keys(res.body).sort(), ['_id', 'createdAt', 'name', 'role']);
+    // `historyRetentionDays` joined the shape with KOL-019 — how long this
+    // workspace's change log is kept. Asserted as an exact key set, as before,
+    // so a field added without a decision still fails here.
+    assert.deepEqual(Object.keys(res.body).sort(), ['_id', 'createdAt', 'historyRetentionDays', 'name', 'role']);
     assert.equal(res.body._id, alice.workspaceId);
     assert.equal(res.body.name, await storedName(alice.workspaceId));
     assert.equal(res.body.role, 'owner');

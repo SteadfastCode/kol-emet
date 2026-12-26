@@ -34,10 +34,15 @@ export const ACTIVITY_PAGE_SIZE = 50;
 
 /**
  * How far back the trail can reach, for a panel to state rather than leave to
- * be discovered: the `ChangeLog` TTL is 30 days and an entry older than that is
- * gone, not hidden. The server states it on every page as `horizonDays` and
- * that answer wins — this is the value to show before the first page lands, and
- * what to fall back on if a deployment's response does not carry it.
+ * be discovered: an entry older than the horizon is gone, not hidden. The
+ * server states it on every page as `horizonDays` and that answer wins — this
+ * is the value to show before the first page lands, and what to fall back on
+ * if a deployment's response does not carry it.
+ *
+ * Since KOL-019 the server's answer is the **workspace's** retention, and it
+ * may be `null`: that workspace keeps its whole history and nothing expires.
+ * This default is the product default (30 days) for the moment before the
+ * first page lands, not a claim about the workspace being opened.
  */
 export const ACTIVITY_HORIZON_DAYS = 30;
 
@@ -48,7 +53,9 @@ export const ACTIVITY_HORIZON_DAYS = 30;
  *           changeType?: string|null }} opts `after` is the previous page's
  *   `nextAfter`; the two filters are dropped when null, and a value the server's
  *   enum does not have is no filter there rather than a refusal.
- * @returns {Promise<{ items: object[], nextAfter: string|null, horizonDays: number }>}
+ * @returns {Promise<{ items: object[], nextAfter: string|null,
+ *   horizonDays: number|null }>} `horizonDays` null = this workspace keeps its
+ *   whole history (KOL-019).
  */
 export const getActivity = ({
   limit = ACTIVITY_PAGE_SIZE,
