@@ -61,10 +61,6 @@ registration, or removes a feature.
   Routine 2026-12-26: needs a live session — Implemented, verified and pushed as PR #197 (head db2b5c7), which is green and MERGEABLE — but the routine could not merge it: 'gh pr merge 197 --merge' was refused twice by the Claude Code permission classifier (Destructive or Unwanted Actions, then Underm
 
 
-- [x] **(KOL-019) Lift the ChangeLog 30-day TTL for versioned workspaces**
-  `server/src/models/ChangeLog.js` indexes `createdAt` with `expireAfterSeconds` = 30 days; the Decision Log says history cannot
-  expire once versioning is the product. Needs a data decision (per-workspace flag, partial TTL index, or archive collection) — an
-  Atlas index change is not something a migration script alone should decide.
 
 - [ ] **(KOL-200) Backlog audit: file new candidates under Proposed** [not-before: 2027-01-02]
   A standing upkeep item, last on purpose: it runs only when nothing above it is claimable. Candidate sources, in
@@ -230,6 +226,10 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-019) Lift the ChangeLog 30-day TTL for versioned workspaces** (routine 2026-12-26, fc32882)
+  `server/src/models/ChangeLog.js` indexes `createdAt` with `expireAfterSeconds` = 30 days; the Decision Log says history cannot
+  expire once versioning is the product. Needs a data decision (per-workspace flag, partial TTL index, or archive collection) — an
+  Atlas index change is not something a migration script alone should decide.
 - [x] **(KOL-018) Post-trial self-hosted fallback** (routine 2026-12-26, 45a9285)
   An exhausted allowance blocks `steadfast` runs too (`checkBudget`, `server/src/lib/usageMeter.js`). Deferred by Daniel — options:
   a separate self-hosted allowance, a slower free lane, or stay blocked. Decision first; then a small metered change with a
