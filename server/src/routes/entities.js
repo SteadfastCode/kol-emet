@@ -6,7 +6,7 @@ import { requireActor } from '../middleware/auth.js';
 import { logCreate, logUpdate, logDelete } from '../lib/changeLogger.js';
 import { resolveGroupLabels } from '../lib/relationshipResolver.js';
 import { openQuestionsIn } from '../lib/scopedPopulate.js';
-import { searchTerm, keywordFilter, boundedInteger } from '../lib/searchFilter.js';
+import { searchTerm, keywordFilter, boundedInteger, enumFilter, updatedCursor } from '../lib/searchFilter.js';
 import { objectIdParam } from '../middleware/objectId.js';
 import { isRegisteredCategory } from '../lib/entityTypeRegistry.js';
 
@@ -20,15 +20,20 @@ router.param('id', objectIdParam('id'));
  * ─── Tiered debug logging ───────────────────────────────────────────────────
  * ENTITY_LIST_LOG_LEVEL = off | light | normal | verbose (default light)
  *   off     — nothing
- *   light   — every page of `GET /entities`: the limit and cursor it ran with,
- *             how many rows came back, the total, the cursor it hands out next,
- *             and the query string all of that was read from. A page boundary
- *             that drops or repeats a row leaves no other trace — the client
- *             concatenates pages and shows a list, so a missing entity looks
- *             like a missing entity. Also every refused cursor.
+ *   light   — every page of `GET /entities`: the sort, limit and cursor it ran
+ *             with, how many rows came back, the total, the cursor it hands out
+ *             next, and the query string all of that was read from. A page
+ *             boundary that drops or repeats a row leaves no other trace — the
+ *             client concatenates pages and shows a list, so a missing entity
+ *             looks like a missing entity. Also every refused cursor, naming
+ *             the sort it was refused under: since KOL-198 a cursor's shape
+ *             follows the sort, and a client that mixes the two is refused for
+ *             a reason the cursor alone does not show.
  *   normal  — light, plus the unpaged (bare array) reads, with their row count
- *   verbose — normal, plus the first and last title on each page, which is
- *             what a boundary bug is visible in
+ *             and the sort they came back in
+ *   verbose — normal, plus the first and last *position* on each page — the
+ *             title pair or the `updatedAt` pair, whichever the sort pages on,
+ *             which is what a boundary bug is visible in
  */
 const LEVELS = { off: 0, light: 1, normal: 2, verbose: 3 };
 
@@ -186,11 +191,16 @@ export const LIST_LIMIT_MIN = 1;
 export const LIST_LIMIT_MAX = 200;
 
 /**
- * Reads `?after=` — the keyset cursor, the `title` and `_id` of the previous
- * page's last row, exactly as that page's `nextAfter` handed it over. Sent as
- * `?after[title]=…&after[_id]=…`, which the extended query parser (the one
- * `searchTerm` exists to defend the filters against) delivers as the object the
- * response shape already describes.
+ * Reads `?after=` **for the alphabetical sort** — the keyset cursor, the `title`
+ * and `_id` of the previous page's last row, exactly as that page's `nextAfter`
+ * handed it over. Sent as `?after[title]=…&after[_id]=…`, which the extended
+ * query parser (the one `searchTerm` exists to defend the filters against)
+ * delivers as the object the response shape already describes.
+ *
+ * `?sort=updated` pages on a different position and therefore reads its cursor
+ * with a different reader — `updatedCursor` in lib/searchFilter.js. See
+ * `ENTITY_SORTS` below: a cursor's shape follows the sort it was issued under,
+ * and one that does not match the sort it arrives with is refused.
  *
  * Keyset and not `skip`: pages of a collection that is being written to while
  * it is read are the common case here, and `skip` answers them wrongly — an
@@ -231,6 +241,79 @@ function listCursor(raw) {
   return { after: { title, _id: id } };
 }
 
+/**
+ * ─── `?sort=` (KOL-198) ─────────────────────────────────────────────────────
+ *
+ * The orders this route will serve, each with everything that follows from the
+ * choice: the Mongo sort, the reader for the cursor it issues, the boundary
+ * clause that cursor becomes, and the `nextAfter` the last row of a page is
+ * turned into. They are one object per sort rather than four parallel
+ * `if (sortName === …)` branches because they are not independent — a sort
+ * whose cursor, boundary and `nextAfter` disagree by one field drops or
+ * repeats rows at a page boundary, which is the one bug this route's pagination
+ * exists to not have.
+ *
+ * **Why there is a second order at all.** `title` was the only one, so the
+ * sidebar — the single list of a whole workspace — could only be read
+ * alphabetically. For a graph that is *maintained* rather than written once,
+ * "what did I touch last" is the ordinary question, and it had no surface:
+ * `/activity` is a 30-day trail of changelog rows, not a list of entities, and
+ * it narrows by neither category nor tag. `updatedAt` is already on every row
+ * and already in `LIST_FIELDS` — only the order was missing.
+ *
+ * **`title` is the default**, so every caller that does not ask — the MCP
+ * tools, the chat tool, the graph view, `/export` — is untouched.
+ *
+ * **A cursor's shape follows its sort.** The two cursors are different
+ * positions in different orders, so each sort reads `?after=` with its own
+ * reader: a `{ title, _id }` cursor arriving with `?sort=updated` fails
+ * `updatedCursor` and is the 400 this route already answers an unusable cursor
+ * with, and an `{ updatedAt, _id }` cursor arriving under the default fails
+ * `listCursor` the same way. That is deliberate and is the loud half of the
+ * contract — silently reading a mismatched cursor as *no cursor* would answer
+ * page 1 to a request for page 2, and a client that pages until `nextAfter` is
+ * null would then never stop.
+ *
+ * **`updated` is unindexed**, as `/conversations`' identical sort has been
+ * since KOL-185. A `{ workspaceId: 1, updatedAt: -1 }` index is the right next
+ * step and is an index build on a live collection, which is not a thing a list
+ * route's query parameter gets to schedule.
+ */
+export const ENTITY_SORTS = {
+  title: {
+    // `_id` joins the sort unconditionally: it is the cursor's tie-break, and
+    // an unpaged read is no worse for having a defined order among equal
+    // titles instead of whatever order the storage engine happened to answer.
+    order: { title: 1, _id: 1 },
+    cursor: listCursor,
+    // `$gt`: the sort ascends, so the next page is the rows *above* the cursor.
+    boundary: (after) => ({
+      $or: [{ title: { $gt: after.title } }, { title: after.title, _id: { $gt: after._id } }],
+    }),
+    nextAfter: (row) => ({ title: row.title, _id: String(row._id) }),
+    describe: (c) => `${JSON.stringify(c.title)}/${c._id}`,
+  },
+  updated: {
+    order: { updatedAt: -1, _id: -1 },
+    cursor: updatedCursor,
+    // `$lt`: the sort descends, so the next page is the rows *below* the cursor.
+    boundary: (after) => ({
+      $or: [
+        { updatedAt: { $lt: after.updatedAt } },
+        { updatedAt: after.updatedAt, _id: { $lt: after._id } },
+      ],
+    }),
+    // The ISO instant `res.json` would have serialized the `Date` as anyway,
+    // written out here so the value the client sends back is the value this
+    // route handed over, byte for byte.
+    nextAfter: (row) => ({ updatedAt: new Date(row.updatedAt).toISOString(), _id: String(row._id) }),
+    describe: (c) => `${new Date(c.updatedAt).toISOString()}/${c._id}`,
+  },
+};
+
+/** The order a caller who does not ask for one gets — the one this route always had. */
+export const DEFAULT_SORT = 'title';
+
 // GET /entities
 router.get('/', async (req, res, next) => {
   try {
@@ -259,10 +342,21 @@ router.get('/', async (req, res, next) => {
     // mean *no limit* — today's unpaged bare array, unchanged.
     const limit = boundedInteger(req.query.limit, { min: LIST_LIMIT_MIN, max: LIST_LIMIT_MAX });
 
+    // `?sort=` through the same typing rule as `?status=` on /open-questions
+    // (KOL-195): a name the route does not serve, an operator object, or a
+    // repeated parameter is *no sort* — which means the alphabetical default,
+    // not a refusal. A list's order is a facet a client builds from something
+    // it is looking at, and a stale one should show the caller the list rather
+    // than an error. See `ENTITY_SORTS`.
+    const sortName = enumFilter(req.query.sort, Object.keys(ENTITY_SORTS)) ?? DEFAULT_SORT;
+    const sort = ENTITY_SORTS[sortName];
+
     const source = req.originalUrl.includes('?') ? `?${req.originalUrl.split('?').slice(1).join('?')}` : '(no query string)';
-    const cursor = listCursor(req.query.after);
+    // Each sort reads `?after=` with its own reader, so a cursor whose shape
+    // belongs to the other one is refused rather than read as no cursor.
+    const cursor = sort.cursor(req.query.after);
     if (cursor.error) {
-      log('light', `refused 400 — ${cursor.error} (source: ${source}, after=${JSON.stringify(req.query.after)})`);
+      log('light', `refused 400 under sort "${sortName}" — ${cursor.error} (source: ${source}, after=${JSON.stringify(req.query.after)})`);
       return res.status(400).json({ error: cursor.error });
     }
     const after = cursor.after;
@@ -271,20 +365,17 @@ router.get('/', async (req, res, next) => {
     // keys, because `?q=` has already put an `$or` there (keywordFilter) and an
     // object has one `$or`: assigning a second would silently drop whichever
     // was written first — the keyword clause, or the page boundary.
+    //
+    // Which clause it is follows the sort, not this line: `ENTITY_SORTS` owns
+    // the boundary beside the cursor reader that produced `after`.
     const pageFilter = after
       ? {
         ...filter,
-        $and: [
-          ...(filter.$and ?? []),
-          { $or: [{ title: { $gt: after.title } }, { title: after.title, _id: { $gt: after._id } }] },
-        ],
+        $and: [...(filter.$and ?? []), sort.boundary(after)],
       }
       : filter;
 
-    // `_id` joins the sort unconditionally: it is the cursor's tie-break, and
-    // an unpaged read is no worse for having a defined order among equal
-    // titles instead of whatever order the storage engine happened to answer.
-    const query = Entity.find(pageFilter).sort({ title: 1, _id: 1 });
+    const query = Entity.find(pageFilter).sort(sort.order);
     if (!include.includes('blocks')) query.select(LIST_FIELDS);
     // One row past the page. Whether a next page exists is then a fact about
     // what came back, rather than something inferred from `total` — which
@@ -300,21 +391,23 @@ router.get('/', async (req, res, next) => {
     // script outside this repo are untouched by this change. The envelope —
     // the breaking part — is what asking for a page opts into.
     if (!limit) {
-      log('normal', `unpaged list → ${rows.length} row(s), bare array (source: ${source})`);
+      log('normal', `unpaged list → ${rows.length} row(s) sorted by ${sortName}, bare array (source: ${source})`);
       return res.json(rows);
     }
 
     const items = rows.slice(0, limit);
     const last = items[items.length - 1];
-    const nextAfter = rows.length > limit && last ? { title: last.title, _id: String(last._id) } : null;
+    // Shaped by the sort, so the cursor a client sends back is the position in
+    // the order it was reading — see `ENTITY_SORTS`.
+    const nextAfter = rows.length > limit && last ? sort.nextAfter(last) : null;
     // `filter`, not `pageFilter`: the total is the size of the set being paged
     // through, which is what a "page 2 of 7" is counted against. Counting the
     // rows after the cursor instead would shrink it with every page.
     const total = await Entity.countDocuments(filter);
 
-    const describe = (c) => (c ? `${JSON.stringify(c.title)}/${c._id}` : '(none)');
-    log('light', `page → limit ${limit}, after ${describe(after)}, ${items.length} row(s) of ${total} total, next ${describe(nextAfter)} (source: ${source})`);
-    log('verbose', `page titles: ${items.length ? `${JSON.stringify(items[0].title)} … ${JSON.stringify(last.title)}` : '(empty)'}`);
+    const describe = (c) => (c ? sort.describe(c) : '(none)');
+    log('light', `page → sort ${sortName}, limit ${limit}, after ${describe(after)}, ${items.length} row(s) of ${total} total, next ${describe(nextAfter)} (source: ${source})`);
+    log('verbose', `page positions: ${items.length ? `${sort.describe(items[0])} … ${sort.describe(last)}` : '(empty)'}`);
 
     res.json({ items, nextAfter, total });
   } catch (err) {

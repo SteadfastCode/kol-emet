@@ -39,12 +39,11 @@
  */
 
 import { Router } from 'express';
-import mongoose from 'mongoose';
 import { requireAuth } from '../middleware/auth.js';
 import Conversation from '../models/Conversation.js';
 import { PROVIDERS, makeClient } from '../lib/aiProviders.js';
 import { personalScope } from '../lib/personalScope.js';
-import { boundedInteger } from '../lib/searchFilter.js';
+import { boundedInteger, updatedCursor } from '../lib/searchFilter.js';
 import { objectIdParam } from '../middleware/objectId.js';
 
 const router = Router();
@@ -136,63 +135,12 @@ export const CONVERSATION_LIMIT_MIN = 1;
 export const CONVERSATION_LIMIT_MAX = 200;
 
 /**
- * The exact instant `res.json` hands a `Date` over as — `Date.prototype.toJSON`,
- * which is `toISOString`. Milliseconds are optional only so that a client which
- * re-serialized the value through something coarser still has a usable cursor;
- * the value this route issues always carries them.
+ * This list's `?after=` cursor — `{ updatedAt, _id }` — is `updatedCursor` in
+ * [lib/searchFilter.js](../lib/searchFilter.js), where it was written for this
+ * route (KOL-185) and moved when `GET /entities?sort=updated` needed the same
+ * position (KOL-198). The reasoning for the compound shape, and for refusing an
+ * unusable cursor rather than answering page one, is with it there.
  */
-const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
-
-/**
- * Reads `?after=` — the keyset cursor, the `updatedAt` and `_id` of the previous
- * page's last row, exactly as that page's `nextAfter` handed it over. Sent as
- * `?after[updatedAt]=<iso>&after[_id]=<id>`, which the extended query parser
- * delivers as the object the response shape already describes.
- *
- * **Compound, where `/open-questions` and `/drafts` are a bare id.** Those two
- * sort by `_id` alone, so `idCursor` (lib/searchFilter.js) is the whole position
- * for them. This list is newest-*updated* first — a chat that was just continued
- * or renamed belongs at the top, which is the whole point of it — and
- * `updatedAt` is not unique: two chats written in the same millisecond, or
- * (more ordinarily) two rows a single `updateMany` touched, share one. A cursor
- * on `updatedAt` alone would let them straddle a page boundary and lose one of
- * themselves, so `_id` rides along as the tie-break and the sort carries it too.
- * Same shape as `listCursor` in routes/entities.js, whose sort is by a
- * non-unique `title`, and for the same reason.
- *
- * Keyset and not `skip`: a chat continued mid-walk is the common case here — the
- * sidebar is open while the assistant is answering — and under `skip` a row
- * whose `updatedAt` moved to the head shifts every later row down one place, so
- * the row at the boundary comes back twice and the one the shift pushed past it
- * is never served. A cursor names a position in the sort, so a write anywhere
- * does not move it.
- *
- * A present-but-unusable cursor is refused rather than ignored, as on every
- * other paged route here: dropping it would answer page 1 to a request for page
- * 2, and a client that pages until `nextAfter` is null would then never stop.
- * (An empty `?after=` is the exception — a client that built a query string
- * around a value it does not have, which is no cursor.)
- *
- * @param {unknown} raw whatever the caller sent
- * @returns {{ after: { updatedAt: Date, _id: string }|null } | { error: string }}
- */
-function updatedCursor(raw) {
-  if (raw === undefined || raw === '') return { after: null };
-
-  const error = {
-    error: "after must be the previous page's nextAfter, as after[updatedAt]=<iso>&after[_id]=<id>",
-  };
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return error;
-
-  const { updatedAt, _id: id } = raw;
-  if (typeof updatedAt !== 'string' || !ISO_INSTANT.test(updatedAt)) return error;
-  // The shape above still admits 2026-13-45T99:99:99Z, which is not an instant.
-  const at = Date.parse(updatedAt);
-  if (!Number.isFinite(at)) return error;
-  if (typeof id !== 'string' || !mongoose.isValidObjectId(id)) return error;
-
-  return { after: { updatedAt: new Date(at), _id: id } };
-}
 
 /**
  * GET /conversations — the caller's own chats in the acting workspace, newest

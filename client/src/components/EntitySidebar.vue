@@ -88,8 +88,31 @@
         <span v-if="activeTag" class="pill active" @click="$emit('clear-tag')">#{{ activeTag }} ✕</span>
       </div>
 
-      <div class="entity-count">
-        {{ entities.length }} entities<span v-if="searching"> · searching…</span>
+      <!-- The count and the list's order share a row (KOL-198). The order control is here, above
+           the list and under the filters, because it is the same kind of thing as the pills — a
+           statement about which rows are shown and in what order — and because the list below is
+           virtualized, so a control inside the scroll area would scroll away from what it orders.
+
+           Two buttons rather than a `<select>`: there are exactly two orders, and a two-way choice
+           where both options fit is one press rather than two. `aria-pressed` is what carries the
+           state to a screen reader; the group has a label of its own, because "A–Z" and "Recent"
+           read as nothing on their own. -->
+      <div class="count-row">
+        <span class="entity-count">
+          {{ entities.length }} entities<span v-if="searching"> · searching…</span>
+        </span>
+        <div class="list-order" role="group" aria-label="Order the list">
+          <button
+            v-for="option in SORT_OPTIONS"
+            :key="option.value"
+            type="button"
+            class="order-btn"
+            :class="{ active: sort === option.value }"
+            :aria-pressed="sort === option.value"
+            :title="option.title"
+            @click="$emit('set-sort', option.value)"
+          >{{ option.label }}</button>
+        </div>
       </div>
 
       <!-- A search asks for the first `SEARCH_RESULT_LIMIT` matches and no more
@@ -274,6 +297,20 @@ import VirtualList from './VirtualList.vue';
 import SidebarCard from './SidebarCard.vue';
 import { useEntityTypes } from '../composables/useEntityTypes.js';
 import { useSelection } from '../composables/useSelection.js';
+import { ENTITY_SORT_TITLE, ENTITY_SORT_UPDATED, ENTITY_SORT_DEFAULT } from '../api/entities.js';
+
+/**
+ * The orders the list can be read in (KOL-198), in the order the buttons sit.
+ *
+ * The values are `ENTITY_SORTS` from api/entities.js, which are the wire values
+ * `GET /entities?sort=` takes — imported rather than retyped, so the button and
+ * the request cannot drift apart. The labels are short because the list pane is
+ * 320px wide while a detail panel is open; the `title` is where the sentence is.
+ */
+const SORT_OPTIONS = [
+  { value: ENTITY_SORT_TITLE, label: 'A–Z', title: 'Order the list alphabetically by title' },
+  { value: ENTITY_SORT_UPDATED, label: 'Recent', title: 'Order the list by what changed most recently' },
+];
 
 const props = defineProps({
   entities: Array,
@@ -311,6 +348,16 @@ const props = defineProps({
    * rather than hiding them; the server is the gate either way.
    */
   canWrite: { type: Boolean, default: true },
+  /**
+   * The order the loaded list is in — one of `SORT_OPTIONS`' values (KOL-198).
+   * It is the server's order, held in `useEntities` with the list it orders, so
+   * it arrives as a prop and leaves as `set-sort` rather than living here: the
+   * press has to re-walk the workspace, which this component does not do.
+   *
+   * Defaulted to the alphabetical default, so a caller that does not pass it
+   * shows the order the route answers rather than no order at all.
+   */
+  sort: { type: String, default: ENTITY_SORT_DEFAULT },
 });
 
 // The workspace's entity types, in registry order; WikiLayout loads them.
@@ -335,7 +382,7 @@ const isFiltered = computed(() =>
  * which write it patched from and "a bulk tag write" is the wrong name for a
  * re-type.
  */
-const emit = defineEmits(['search', 'set-cat', 'set-tag', 'clear-tag', 'select', 'new-entry', 'logout', 'settings', 'chat', 'graph', 'questions', 'reset-filters', 'generate', 'shortcuts', 'retry-load', 'tags-applied', 'category-applied']);
+const emit = defineEmits(['search', 'set-cat', 'set-tag', 'clear-tag', 'select', 'new-entry', 'logout', 'settings', 'chat', 'graph', 'questions', 'reset-filters', 'generate', 'shortcuts', 'retry-load', 'tags-applied', 'category-applied', 'set-sort']);
 
 // ─── Tagging several entities at once (KOL-192) ──────────────────────────────
 // The ticks, the tag vocabulary and the write all live in `useSelection`; see
@@ -543,10 +590,43 @@ defineExpose({ focusSearch });
   flex-wrap: wrap;
 }
 
+/* The count and the order buttons on one line, with the buttons at the end. */
+.count-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .entity-count {
   font-size: 11px;
   color: #3a3a3a;
 }
+
+/* A segmented pair: one border around both, a hairline between them, so the
+   two read as one choice rather than as two unrelated buttons. */
+.list-order {
+  display: flex;
+  flex: 0 0 auto;
+  border: 1px solid #2a2a2a;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.order-btn {
+  padding: 2px 8px;
+  border: none;
+  background: #161616;
+  color: #666;
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.6;
+  cursor: pointer;
+}
+.order-btn + .order-btn { border-left: 1px solid #2a2a2a; }
+.order-btn:hover { color: #aaa; }
+.order-btn.active { background: #242424; color: #e0e0e0; }
+.order-btn:focus-visible { outline: 1px solid #555; outline-offset: -1px; }
 
 /* Brighter than the count it follows: it is a caveat on that count, and a
    caveat nobody reads is the same as not having one. */

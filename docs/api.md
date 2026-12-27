@@ -295,7 +295,7 @@ healthcheck setting at `/health` is a dashboard change, not a repo one.
 
 | Method | Route | Description |
 |--------|-------|-------------|
-| GET | `/entities` | List, **without `blocks`**. Each entity carries `_id`, `title`, `category`, `summary`, `tags`, `open_questions`, `relationships`, `createdAt`, `updatedAt` — everything the list path reads; block content comes from `GET /entities/:id`. `?include=blocks` returns the unprojected documents instead (comma-separated, so later opt-ins join it). Query params: `category`, `tag`, `q` (case-insensitive **literal** substring over title/summary/block markdown — the term is regex-escaped, so punctuation searches instead of compiling). Each of these and `include` is trimmed, and ignored unless it is a non-empty string, so a repeated parameter or a bracketed operator (`?category[$ne]=X`) is no filter rather than one the caller wrote; `q` is capped at 200 characters. Note that `q` still searches block markdown — the projection governs the response, not the query. Populates `open_questions`. **Pagination (opt-in):** with `?limit=` (an integer 1–200; clamped to 200 above it, and *no limit* for anything else — `0`, `-1`, `abc`, a repeated parameter or `?limit[$gt]=1`) the response is an envelope `{ items, nextAfter: { title, _id } | null, total }` instead of a bare array, `total` counting the whole filtered set rather than the page. Without `limit` the response is the unbounded bare array it has always been, so existing callers are unaffected. Pages are keyset, not offset: send the previous page's `nextAfter` back as `?after[title]=<title>&after[_id]=<id>` (titles are not unique, hence both; the sort is `title` then `_id`). `nextAfter` is `null` on the last page. A present but unusable `after` is **400** rather than a silent first page. |
+| GET | `/entities` | List, **without `blocks`**. Each entity carries `_id`, `title`, `category`, `summary`, `tags`, `open_questions`, `relationships`, `createdAt`, `updatedAt` — everything the list path reads; block content comes from `GET /entities/:id`. `?include=blocks` returns the unprojected documents instead (comma-separated, so later opt-ins join it). Query params: `category`, `tag`, `q` (case-insensitive **literal** substring over title/summary/block markdown — the term is regex-escaped, so punctuation searches instead of compiling). Each of these and `include` is trimmed, and ignored unless it is a non-empty string, so a repeated parameter or a bracketed operator (`?category[$ne]=X`) is no filter rather than one the caller wrote; `q` is capped at 200 characters. Note that `q` still searches block markdown — the projection governs the response, not the query. Populates `open_questions`. **Pagination (opt-in):** with `?limit=` (an integer 1–200; clamped to 200 above it, and *no limit* for anything else — `0`, `-1`, `abc`, a repeated parameter or `?limit[$gt]=1`) the response is an envelope `{ items, nextAfter: { title, _id } | null, total }` instead of a bare array, `total` counting the whole filtered set rather than the page. Without `limit` the response is the unbounded bare array it has always been, so existing callers are unaffected. Pages are keyset, not offset: send the previous page's `nextAfter` back **verbatim**, as the fields it is made of. `nextAfter` is `null` on the last page. A present but unusable `after` is **400** rather than a silent first page. **Order (opt-in):** `?sort=title` (the default — alphabetical, `title` then `_id`) or `?sort=updated` (newest *updated* first, `updatedAt` then `_id`). Anything else — a name the route does not serve, a different case, an operator object, a repeated parameter — is the alphabetical default, not a refusal. The cursor's shape follows the sort: `{ title, _id }` under `title`, `{ updatedAt, _id }` under `updated`. See below. |
 | GET | `/entities/:id` | Single entity, with `relationships` resolved live from `RelationshipGroup` (not the back-reference). |
 | POST | `/entities` | Create. Validates block types; normalizes block `order`. 400 if `category` is not a type in the workspace's [registry](#entity-types). Ignores `workspaceId`, `open_questions` and `relationships` in the body (server-maintained). Logs to ChangeLog. |
 | PUT | `/entities/:id` | Replace/update. Same validation, ignored fields + ChangeLog. |
@@ -304,6 +304,45 @@ healthcheck setting at `/health` is a dashboard change, not a repo one.
 
 Block payloads must be `{ type, order, data }` with `type` in the `BLOCK_TYPES` enum; `order` is
 re-densified server-side.
+
+### `?sort=` — the two orders a workspace reads in
+
+Until KOL-198 this route sorted `{ title: 1, _id: 1 }` unconditionally and its cursor *was* that
+sort, so the sidebar — the one list of a whole workspace — was alphabetical and nothing else. For a
+graph that is *maintained* rather than written once, "what did I touch last" had no surface:
+[`/activity`](#changelog--history) is a 30-day trail of changelog rows rather than a list of
+entities, and it narrows by neither category nor tag.
+
+| `?sort=` | Order | Cursor (`nextAfter`, and `?after[…]=`) |
+|----------|-------|----------------------------------------|
+| absent, or `title` | `title` ascending, then `_id` | `after[title]=<title>&after[_id]=<id>` |
+| `updated` | `updatedAt` **descending**, then `_id` | `after[updatedAt]=<iso>&after[_id]=<id>` |
+
+`_id` rides along in both because neither field is unique — two entities can share a title, and two
+a single bulk write touched share an `updatedAt` to the millisecond. A cursor on the sort field
+alone would let such a pair straddle a page boundary and lose one of them.
+
+The sort name is read with the same rule as [`?status=` on `/open-questions`](#open-questions): a
+name this route does not serve, a different case, a bracketed operator (`?sort[$ne]=title`) or a
+repeated parameter is **no sort**, which means the alphabetical default — not a 400. A list's order
+is a facet a client builds from something it is looking at, and a stale one should show the caller
+the list rather than an error.
+
+**A cursor's shape follows the sort it was issued under, and a mismatch is a 400.** Sending
+`?after[title]=…` with `?sort=updated`, or `?after[updatedAt]=…` under the default, is refused with
+the same message an unusable cursor gets, before anything is read. Reading it as *no cursor*
+instead would answer page 1 to a request for page 2, and a client that pages until `nextAfter` is
+null would then never stop — so a client that mixes them stops loudly on page 2 rather than looping
+on page 1 forever. Send `nextAfter` back exactly as it arrived and this cannot happen;
+`client/src/api/entities.js` sends it field by field without knowing which fields they are.
+
+`updated` is **unindexed**, as `/conversations`' identical sort has been since KOL-185. A
+`{ workspaceId: 1, updatedAt: -1 }` index is the right next step and is an index build on a live
+collection, which is not something a query parameter gets to schedule.
+
+Unchanged by all of this: no `?limit=` is still the unbounded bare array, under either sort, so the
+MCP tools, the chat tool, the graph view and `/export` are untouched. The keyword search
+(`searchEntities` in the client) sends no `?sort=` and so answers in title order.
 
 ### `POST /entities/bulk-category` — re-typing several entities at once
 
@@ -874,8 +913,11 @@ an ObjectId is unique. This list is ordered by **`updatedAt`** — a chat that w
 renamed belongs at the top, which is the whole point of it — and `updatedAt` is not unique: two chats
 written in the same millisecond share one. A cursor on `updatedAt` alone would let such a pair
 straddle a page boundary and lose one of them, so `_id` rides along as the tie-break and the sort
-carries it too. Same shape, and same reason, as [`GET /entities`](#entities), whose sort is by a
-non-unique `title`.
+carries it too. Same shape, and same reason, as [`GET /entities`](#entities), whose default sort is
+by a non-unique `title` — and since KOL-198 the *same reader*: `updatedCursor` in
+[`lib/searchFilter.js`](../server/src/lib/searchFilter.js) is what both this route and
+`GET /entities?sort=updated` read `?after=` with, so there is one answer to what this page boundary
+is rather than two that can drift.
 
 Send the pair back exactly as `nextAfter` handed it over — `after[updatedAt]` is the ISO-8601 instant
 from the response, milliseconds included. Anything else (a bare string, one half of the pair, a date

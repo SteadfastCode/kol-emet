@@ -40,23 +40,46 @@ export const getEntities = () => req('/entities');
 export const ENTITY_PAGE_SIZE = 200;
 
 /**
- * One page of entities, ordered by title: the paged variant (KOL-067).
+ * The orders `GET /entities` serves (KOL-198) — `ENTITY_SORTS` in
+ * server/src/routes/entities.js. `title` is alphabetical and is the server's
+ * own default for a request that names no sort; `updated` is newest-updated
+ * first, which is the "what did I touch last" reading of a workspace.
+ *
+ * The names are the wire values, so the control that picks one and the request
+ * that sends it cannot drift apart from each other. The server is the gate
+ * either way: a name it does not serve is the alphabetical default there, not
+ * a refusal.
+ */
+export const ENTITY_SORT_TITLE = 'title';
+export const ENTITY_SORT_UPDATED = 'updated';
+export const ENTITY_SORTS = [ENTITY_SORT_TITLE, ENTITY_SORT_UPDATED];
+export const ENTITY_SORT_DEFAULT = ENTITY_SORT_TITLE;
+
+/**
+ * One page of entities: the paged variant (KOL-067), in the order `sort` asks
+ * for (KOL-198).
  *
  * `?limit=` is what opts into the envelope — `{ items, nextAfter, total }`
  * instead of a bare array — so this function and `getEntities` above hit the
- * same route and get different shapes on purpose. `after` is the previous
- * page's `nextAfter` verbatim, sent back as the two fields it is made of;
- * passing a cursor the server did not issue is a 400 rather than a silent
- * first page.
+ * same route and get different shapes on purpose.
  *
- * @param {{ limit?: number, after?: { title: string, _id: string }|null }} opts
- * @returns {Promise<{ items: object[], nextAfter: { title: string, _id: string }|null, total: number }>}
+ * `after` is the previous page's `nextAfter` **verbatim**, and is sent back
+ * field by field without this function knowing which fields those are. That is
+ * deliberate: a cursor's shape follows its sort — `{ title, _id }`
+ * alphabetically, `{ updatedAt, _id }` by recency — and a client that built the
+ * query string from a shape it had hard-coded would send the wrong cursor the
+ * moment the sort changed. The server refuses a cursor whose shape does not
+ * match the sort it arrives with (400), rather than answering a silent first
+ * page, so a walk that mixed them would stop loudly; sending the server's own
+ * value back is how a walk does not have to.
+ *
+ * @param {{ limit?: number, after?: object|null, sort?: string }} opts
+ * @returns {Promise<{ items: object[], nextAfter: object|null, total: number }>}
  */
-export const getEntityPage = ({ limit = ENTITY_PAGE_SIZE, after = null } = {}) => {
-  const params = new URLSearchParams({ limit: String(limit) });
+export const getEntityPage = ({ limit = ENTITY_PAGE_SIZE, after = null, sort = ENTITY_SORT_DEFAULT } = {}) => {
+  const params = new URLSearchParams({ limit: String(limit), sort });
   if (after) {
-    params.set('after[title]', after.title);
-    params.set('after[_id]', after._id);
+    for (const [field, value] of Object.entries(after)) params.set(`after[${field}]`, String(value));
   }
   return req(`/entities?${params}`);
 };

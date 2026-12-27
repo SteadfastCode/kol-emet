@@ -20,7 +20,9 @@
         :graph-open="graphOpen"
         :questions-open="questionsOpen"
         :can-write="canWrite"
+        :sort="entitySort"
         @search="searchQuery = $event"
+        @set-sort="setSort($event, 'the sidebar\'s order control')"
         @set-cat="setCat"
         @set-tag="setTag"
         @clear-tag="clearTag"
@@ -746,6 +748,9 @@ const emit = defineEmits(['logout', 'account-deleted']);
 const {
   entities, selectedEntity, sidebarLoading, detailLoading, loadError, detailError,
   loadEntities, selectEntity, addEntity, editEntity, removeEntity, patchEntities,
+  // The list's order (KOL-198). Renamed on the way out because `sort` beside a
+  // hundred other bindings in this file reads as a verb.
+  sort: entitySort, setSort,
 } = useEntities();
 
 // ─── Tagging several entities at once (KOL-192) ──────────────────────────────
