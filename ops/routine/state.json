@@ -83,10 +83,10 @@
     "KOL-196": {
       "order": 5,
       "title": "Selection mode can tag a dozen entities and re-type none of them",
-      "status": "pending",
-      "attempts": 1,
+      "status": "claimed",
+      "attempts": 2,
       "cluster": null,
-      "branch": null,
+      "branch": "routine/item/KOL-196",
       "dependsOn": [],
       "needsHuman": false,
       "proposed": false,
@@ -94,9 +94,9 @@
       "distribute": null,
       "coldReview": false,
       "notBefore": null,
-      "claimedAtUtc": "2026-12-27T01:22:09.981Z",
-      "runId": null,
-      "lastFail": "abandoned"
+      "claimedAtUtc": "2026-12-27T08:31:57.753Z",
+      "runId": "2026-12-27T08:30:43.132Z",
+      "lastFail": null
     },
     "KOL-197": {
       "order": 6,
