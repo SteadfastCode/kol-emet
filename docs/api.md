@@ -300,9 +300,63 @@ healthcheck setting at `/health` is a dashboard change, not a repo one.
 | POST | `/entities` | Create. Validates block types; normalizes block `order`. 400 if `category` is not a type in the workspace's [registry](#entity-types). Ignores `workspaceId`, `open_questions` and `relationships` in the body (server-maintained). Logs to ChangeLog. |
 | PUT | `/entities/:id` | Replace/update. Same validation, ignored fields + ChangeLog. |
 | DELETE | `/entities/:id` | Delete and prune the entity from all relationship groups. Logs to ChangeLog. |
+| POST | `/entities/bulk-category` | Move a **named set of entities** onto one entity type → `{ category, updated, unchanged, notFound }`. Body `{ entityIds, category }`. See below. |
 
 Block payloads must be `{ type, order, data }` with `type` in the `BLOCK_TYPES` enum; `order` is
 re-densified server-side.
+
+### `POST /entities/bulk-category` — re-typing several entities at once
+
+Entity types are per-workspace ([registry](#entity-types)), so adding a type to a workspace that
+already holds three hundred entities leaves every one of them on the type it was created with, and
+until this route the only way to move them was to open each detail panel and change its category one
+at a time. The entity-first companion of [`POST /tags/bulk`](#post-tagsbulk--tagging-several-entities-at-once),
+one field over (KOL-196).
+
+```jsonc
+// → POST /entities/bulk-category
+{ "entityIds": ["6711…a1", "6711…a2", "6711…a3"], "category": "Organizations" }
+
+// ← 200
+{
+  "category": "Organizations",
+  "updated":   [ /* each moved entity, as it now is */ ],
+  "unchanged": ["6711…a2"],   // already on that type
+  "notFound":  ["6711…a3"]    // not in this workspace
+}
+```
+
+- **`entityIds`** is required, non-empty, and capped at **200** — past it the refusal is **400**
+  `{ error, named, limit }` naming both the count and the cap, on the same reasoning as the tag
+  route's cap. Ids are de-duplicated, so an id sent twice is one entity, one `ChangeLog` entry and
+  one frame. A malformed id is **400** `{ error: "INVALID_ID", param: "entityIds" }`.
+- **`category`** is required and trimmed, and must name a type in the **caller's own**
+  [registry](#entity-types) — checked with `isRegisteredCategory`, the same gate
+  `Entity.category`'s validator applies to a single `POST`/`PUT`, so a bulk write cannot do what a
+  single write refuses. A name the workspace has no type for is **400** `{ error, category }`,
+  before anything is written; a name only *another* workspace has a type for is the same 400,
+  because a registry is per tenant. It is checked once for the whole batch, not once per entity.
+- **An entity already on that type writes nothing**: no `updatedAt` bump, no `ChangeLog` row and no
+  `entity:updated` frame. It is reported in `unchanged`, which is what makes the action idempotent
+  and a re-press free.
+- **`notFound`** holds every named id that is not an entity in the caller's workspace — another
+  tenant's row included, which is never touched and never confirmed to exist. The rest of the batch
+  still lands.
+- **One `ChangeLog` row and one `entity:updated` frame per moved entity**, written before the
+  response — so a bulk re-type rolls back one entity at a time through
+  [`/entities/:id/rollback/:logId`](#changelog--history) exactly as twenty single edits do, rather
+  than needing a rollback of its own. That per-entity cost is what the id cap bounds.
+- **`updated`** carries each moved entity as it now is. The writing client is excluded from its own
+  frames (`X-SSE-Client-Id`), so this response is its only account of the write — the browser
+  patches its loaded rows from it rather than refetching.
+- One `updateMany` for the whole batch, scoped to the entities that will actually change. It skips
+  the schema validators deliberately: the category has already been checked against the registry,
+  which is all `categoryValidator` would check, and running it would re-read the registry once per
+  document — the same choice the [rename cascade](#a-rename-leaves-a-trail-and-it-is-bounded) makes.
+- The browser's client is [`client/src/api/entities.js`](../client/src/api/entities.js)
+  (`bulkCategoryEntities`); the picker that calls it sits in the sidebar's selection bar beside the
+  tag fields, over the registry
+  [`useEntityTypes.js`](../client/src/composables/useEntityTypes.js) already holds.
 
 ## Relationship groups
 

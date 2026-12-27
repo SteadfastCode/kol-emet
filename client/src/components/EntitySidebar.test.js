@@ -316,6 +316,10 @@ describe('EntitySidebar write controls', () => {
  * scrolled out of view and back would come back unticked. They live in `useSelection`, which is
  * module-level state shared with the layout, which is why every test here resets it first.
  *
+ * The bar has carried two writes since KOL-196 — the tag form and the category picker — and they
+ * share the ticks, the in-flight flag and the one line a refusal is reported on. The picker has its
+ * own group at the bottom of this file; this one stays about the tag half.
+ *
  * What is pinned: the ticks, the count and Clear; the form held out of reach until there is both a
  * selection and a tag to write; the request the Apply actually sends; the `tags-applied` emit the
  * layout repaints its list from (the writing tab is excluded from its own `entity:updated` frames,
@@ -459,7 +463,8 @@ describe('EntitySidebar bulk tagging', () => {
     expect(wrapper.emitted('tags-applied')[0][0]).toEqual(updated);
 
     // The fields are emptied, the ticks are kept — the same set is what the report is about.
-    expect(wrapper.findAll('.selection-input').map((i) => i.element.value)).toEqual(['', '']);
+    // Three fields since KOL-196: add, remove, and the category picker on its placeholder.
+    expect(wrapper.findAll('.selection-input').map((i) => i.element.value)).toEqual(['', '', '']);
     expect(wrapper.get('.selection-count').text()).toContain('2 selected');
   });
 
@@ -539,7 +544,7 @@ describe('EntitySidebar bulk tagging', () => {
     await selectButton(wrapper).trigger('click');
     await flushPromises();
     expect(wrapper.get('.selection-count').text()).toContain('0 selected');
-    expect(wrapper.findAll('.selection-input').map((i) => i.element.value)).toEqual(['', '']);
+    expect(wrapper.findAll('.selection-input').map((i) => i.element.value)).toEqual(['', '', '']);
   });
 
   it('offers a viewer no Select, no checkbox and no bar', async () => {
@@ -557,5 +562,206 @@ describe('EntitySidebar bulk tagging', () => {
     await flushPromises();
 
     expect(wrapper.emitted('select')).toBeUndefined();
+  });
+});
+
+/**
+ * Re-typing several entities at once (KOL-196).
+ *
+ * The other half of what a selection can do. Entity types are per-workspace since Phase 6, so a
+ * type added to a workspace that already holds three hundred entities leaves every one of them on
+ * the type it was created with (`EntityTypeSettings.vue` adds the type and nothing moves) — and
+ * before this picker the only way to move them was one detail panel at a time.
+ *
+ * What is pinned: the picker is drawn from the registry `useEntityTypes` holds, which is the same
+ * list the pills are drawn from, so it can only offer a name `POST /entities/bulk-category` would
+ * accept; it is out of reach until there is both a selection and a type chosen; it sends ONE write
+ * for the ticked set; the `category-applied` emit the layout repaints its rows from (the writing
+ * tab is excluded from its own `entity:updated` frames, so the response is its only account of the
+ * write); a refusal keeps both the ticks and what was chosen; and the two forms share the ticks
+ * without either sending the other's write.
+ *
+ * Falsification: send the write per ticked id and the one-request case fails; clear the selection
+ * or the picker on a refusal and that case fails; build the options from the loaded rows' own
+ * categories instead of the registry and the first case fails on the type no row carries.
+ */
+describe('EntitySidebar bulk category', () => {
+  let posted;
+
+  beforeEach(async () => {
+    localStorage.setItem('SELECTION_LOG_LEVEL', 'off');
+    useSelection().resetSelection('a test');
+    posted = [];
+    vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+      const { pathname } = new URL(url, 'http://localhost');
+      const method = init.method ?? 'GET';
+      if (pathname === '/entity-types') {
+        return new Response(JSON.stringify(TYPES), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (pathname === '/tags' && method === 'GET') {
+        return new Response(JSON.stringify(VOCABULARY), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (pathname === '/entities/bulk-category') {
+        posted.push(JSON.parse(init.body));
+        return categoryResponse();
+      }
+      throw new Error(`unexpected request: ${method} ${pathname}`);
+    }));
+    await useEntityTypes().loadEntityTypes('the bulk category group');
+  });
+
+  afterEach(() => {
+    useSelection().resetSelection('a test');
+  });
+
+  // Overridden per test, so each one decides what the route answers.
+  let categoryResponse = () => new Response(
+    JSON.stringify({ category: 'Starships', updated: [], unchanged: [], notFound: [] }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } },
+  );
+
+  const mountSelectable = (props = {}) => mountSidebar({ entities: SELECTABLE, ...props });
+  const selectButton = (wrapper) => wrapper.findAll('.header-actions button').find((b) => ['Select', 'Done'].includes(b.text()));
+  const checkboxes = (wrapper) => wrapper.findAll('.row-check');
+  const picker = (wrapper) => wrapper.get('.selection-select');
+  const moveButton = (wrapper) => wrapper.findAll('.selection-form button').find((b) => ['Move', 'Moving…'].includes(b.text()));
+
+  /** Mounts, turns selection mode on, and ticks the rows named by title. */
+  async function selected(titles, props = {}) {
+    const wrapper = mountSelectable(props);
+    await flushPromises();
+    await selectButton(wrapper).trigger('click');
+    await flushPromises();
+    for (const title of titles) {
+      const index = SELECTABLE.findIndex((e) => e.title === title);
+      await checkboxes(wrapper)[index].setValue(true);
+    }
+    await flushPromises();
+    return wrapper;
+  }
+
+  it('offers the workspace registry, in the order GET /entity-types returned it', async () => {
+    const wrapper = await selected([]);
+
+    // 'Starships' is in the registry and on no loaded row — a picker built from the rows would
+    // not offer it, and that is exactly the case this feature exists for.
+    expect(picker(wrapper).findAll('option').map((o) => o.text()))
+      .toEqual(['Change type…', 'Worlds', 'Characters', 'Starships']);
+  });
+
+  it('holds the picker out of reach until something is selected and a type is chosen', async () => {
+    const wrapper = await selected([]);
+
+    expect(picker(wrapper).element.disabled).toBe(true);
+    expect(moveButton(wrapper).element.disabled).toBe(true);
+
+    await checkboxes(wrapper)[1].setValue(true);
+    await flushPromises();
+    expect(picker(wrapper).element.disabled).toBe(false);
+    // A selection alone is still not a write: no type has been chosen yet.
+    expect(moveButton(wrapper).element.disabled).toBe(true);
+
+    await picker(wrapper).setValue('Starships');
+    expect(moveButton(wrapper).element.disabled).toBe(false);
+  });
+
+  it('sends one write for the ticked set, and emits what came back for the layout to repaint from', async () => {
+    const updated = [
+      { _id: 'e1', title: 'Earth',  category: 'Starships', summary: 'A world.',   tags: ['train'] },
+      { _id: 'e3', title: 'Driver', category: 'Starships', summary: 'Drives it.', tags: ['crew'] },
+    ];
+    categoryResponse = () => new Response(
+      JSON.stringify({ category: 'Starships', updated, unchanged: [], notFound: [] }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+
+    const wrapper = await selected(['Earth', 'Driver']);
+    await picker(wrapper).setValue('Starships');
+    await moveButton(wrapper).trigger('submit');
+    await flushPromises();
+
+    // One request for the whole set, not one per ticked row.
+    expect(posted).toEqual([{ entityIds: ['e1', 'e3'], category: 'Starships' }]);
+    expect(wrapper.emitted('category-applied')).toHaveLength(1);
+    expect(wrapper.emitted('category-applied')[0][0]).toEqual(updated);
+    expect(wrapper.emitted('tags-applied')).toBeUndefined();
+
+    // The picker goes back to its placeholder, the ticks stay — the same set the report is about.
+    expect(picker(wrapper).element.value).toBe('');
+    expect(wrapper.get('.selection-count').text()).toContain('2 selected');
+  });
+
+  it('reports what the write actually did rather than a bare "saved"', async () => {
+    categoryResponse = () => new Response(
+      JSON.stringify({
+        category: 'Starships',
+        updated: [{ _id: 'e2', title: 'Caboose', category: 'Starships' }],
+        unchanged: ['e1'],
+        notFound: ['e3'],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+
+    const wrapper = await selected(['Earth', 'Caboose', 'Driver']);
+    await picker(wrapper).setValue('Starships');
+    await moveButton(wrapper).trigger('submit');
+    await flushPromises();
+
+    const note = wrapper.get('.selection-note[role="status"]').text();
+    expect(note).toContain('Starships');
+    expect(note).toContain('1 entity updated');
+    expect(note).toContain('1 already as asked');
+    expect(note).toContain('1 no longer in this workspace');
+  });
+
+  it("keeps the ticks and the chosen type when the write is refused, and says so in the server's words", async () => {
+    categoryResponse = () => new Response(
+      JSON.stringify({ error: '"Starships" is not an entity type in this workspace', category: 'Starships' }),
+      { status: 400, headers: { 'Content-Type': 'application/json' } },
+    );
+
+    const wrapper = await selected(['Earth', 'Caboose']);
+    await picker(wrapper).setValue('Starships');
+    await moveButton(wrapper).trigger('submit');
+    await flushPromises();
+
+    expect(wrapper.get('.selection-error').text()).toBe('"Starships" is not an entity type in this workspace');
+    expect(wrapper.emitted('category-applied')).toBeUndefined();
+    expect(wrapper.get('.selection-count').text()).toContain('2 selected');
+    expect(picker(wrapper).element.value).toBe('Starships');
+  });
+
+  it('says a 403 in its own words, and keeps both the ticks and what was chosen', async () => {
+    categoryResponse = () => new Response(JSON.stringify({ error: 'NOT_WORKSPACE_EDITOR' }),
+      { status: 403, headers: { 'Content-Type': 'application/json' } });
+
+    const wrapper = await selected(['Earth']);
+    await picker(wrapper).setValue('Starships');
+    await moveButton(wrapper).trigger('submit');
+    await flushPromises();
+
+    expect(wrapper.get('.selection-error').text()).toContain('read-only');
+    expect(wrapper.get('.selection-count').text()).toContain('1 selected');
+    expect(picker(wrapper).element.value).toBe('Starships');
+  });
+
+  it('leaving selection mode drops the chosen type with the ticks', async () => {
+    const wrapper = await selected(['Earth']);
+    await picker(wrapper).setValue('Starships');
+
+    await selectButton(wrapper).trigger('click');
+    await flushPromises();
+    await selectButton(wrapper).trigger('click');
+    await flushPromises();
+
+    expect(picker(wrapper).element.value).toBe('');
+    expect(wrapper.get('.selection-count').text()).toContain('0 selected');
+  });
+
+  it('offers a viewer no picker at all', async () => {
+    const wrapper = mountSelectable({ canWrite: false });
+    await flushPromises();
+
+    expect(wrapper.find('.selection-select').exists()).toBe(false);
   });
 });

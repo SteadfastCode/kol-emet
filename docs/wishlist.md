@@ -31,8 +31,17 @@ Unordered backlog of ideas and nice-to-haves. Not committed to, just captured.
 - ✅ Bulk tag operations — workspace-wide tag rename, merge and delete, shipped 2026-10-06 (KOL-053);
   tagging several entities at once shipped 2026-12-23 (KOL-192): `POST /tags/bulk { entityIds, add,
   remove }` and a selection mode in the sidebar (a tick per card, a count and Clear above the list,
-  an add/remove form over the `GET /tags` vocabulary). Still open on the same theme: bulk delete,
-  bulk category change and bulk relationship writes
+  an add/remove form over the `GET /tags` vocabulary). Bulk category change shipped 2026-12-27
+  (KOL-196): `POST /entities/bulk-category { entityIds, category }` and a type picker in the same
+  selection bar, over the registry the pills are drawn from. It is the half Phase 6 made
+  unavoidable — entity types are per-workspace, so a type added to a workspace already holding
+  three hundred entities left every one of them on the type it was created with. The target is
+  checked with `isRegisteredCategory`, so a bulk write cannot do what a single write refuses, and
+  each moved entity gets its own `ChangeLog` row and so rolls back on its own. **Still open on the
+  same theme: bulk delete and bulk relationship writes** — delete especially, which needs its own
+  confirmation and Recently-deleted story. Selecting from the graph or the activity feed is open
+  too; "select everything matching this filter" is deliberately not planned, since the selection is
+  of ticked rows on purpose (`useSelection.js`)
 - ✅ Workspace-wide open questions — the panel behind the sidebar's *Questions* button and the `q`
   key, shipped 2026-11-25 (KOL-152): paged from `GET /open-questions`, filtered by status on the
   server, resolve/reopen in place, live on the `question:*` frames. Asking a question from it, and
