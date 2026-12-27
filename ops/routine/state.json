@@ -83,7 +83,7 @@
     "KOL-196": {
       "order": 5,
       "title": "Selection mode can tag a dozen entities and re-type none of them",
-      "status": "claimed",
+      "status": "done",
       "attempts": 2,
       "cluster": null,
       "branch": "routine/item/KOL-196",

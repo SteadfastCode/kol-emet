@@ -79,35 +79,6 @@ registration, or removes a feature.
   for `diff-policy`).
 
 
-- [x] **(KOL-196) Selection mode can tag a dozen entities and re-type none of them**
-  KOL-192 built the sidebar's selection mode and `POST /tags/bulk`, and `docs/wishlist.md` records what it left: "Still open
-  on the same theme: bulk delete, bulk category change and bulk relationship writes." Bulk *category* is the one Phase 6 made
-  unavoidable: entity types are per-workspace now, so adding a type to a workspace that already holds three hundred entities
-  (`client/src/components/EntityTypeSettings.vue`) leaves every one of them on the type they were created with, and the only
-  way to move them is to open each detail panel and change its category one at a time. The ticks, the count, the Clear and
-  the bar they sit in already exist (`client/src/composables/useSelection.js`, `client/src/components/EntitySidebar.vue:130-172`);
-  the one write they can send is a tag write.
-  Build: `POST /entities/bulk-category { entityIds, category }` modelled line for line on `POST /tags/bulk`
-  (`server/src/routes/tags.js:221-330`) — `requireActor`, the same `MAX_BULK_IDS` cap, the same 400s for a non-array, an empty
-  array, an over-cap array and a member that is not an entity id, and the same de-duplication so an id sent twice is one
-  entity and one changelog row. The target category is checked with `isRegisteredCategory`
-  (`server/src/lib/entityTypeRegistry.js:71`), so a bulk write cannot do what a single write refuses; rows already on that
-  category come back as `unchanged` rather than being rewritten; and `logEach` (`tags.js:122`) writes the per-entity ChangeLog
-  rows and SSE frames, so a bulk re-type is rollback-able one entity at a time exactly as a bulk tag is. The answer is
-  `{ category, updated, unchanged, notFound }` — the shape the selection bar already renders. Client: a category picker in the
-  bar beside the tag fields, over the registry `useEntityTypes` already holds, with the refusal handling the tag form has (a
-  403 keeps both the ticks and what was chosen).
-  Files: `server/src/routes/entities.js`, `server/src/lib/entityTypeRegistry.js` (read only), a new
-  `server/tests/http/bulkCategory.test.js` with the bulk group in `server/tests/http/tags.test.js` as its template,
-  `client/src/api/entities.js`, `client/src/composables/useSelection.js`, `client/src/components/EntitySidebar.vue`,
-  `client/src/components/EntitySidebar.test.js`, `docs/api.md`, `docs/wishlist.md`.
-  Verify: `cd server && yarn test` with cases for an unregistered category refused 400, an id belonging to another workspace
-  reported `notFound` and not written (the tenancy property `tags.test.js` pins for the tag write), a viewer refused 403, one
-  ChangeLog row per changed entity and none for an unchanged one, and the id cap. `cd client && yarn test --run` with the
-  picker sending one write for the ticked set and a refusal keeping the selection. `cd client && yarn build`.
-  Out of scope: bulk delete and bulk relationship writes, the wishlist's other two halves — delete especially, which needs its
-  own confirmation and Recently-deleted story; selecting from the graph or the activity feed; and any "select everything
-  matching this filter", since the selection is of ticked rows on purpose (`useSelection.js`).
 
 - [ ] **(KOL-197) The chat panel is 380px wide on every screen, and nothing can move it**
   KOL-190 gave the list/detail boundary a focusable `role="separator"` moved by a drag, by the arrow keys and by `Home`/`End`,
@@ -196,6 +167,35 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-196) Selection mode can tag a dozen entities and re-type none of them** (routine 2026-12-27, 17328c2)
+  KOL-192 built the sidebar's selection mode and `POST /tags/bulk`, and `docs/wishlist.md` records what it left: "Still open
+  on the same theme: bulk delete, bulk category change and bulk relationship writes." Bulk *category* is the one Phase 6 made
+  unavoidable: entity types are per-workspace now, so adding a type to a workspace that already holds three hundred entities
+  (`client/src/components/EntityTypeSettings.vue`) leaves every one of them on the type they were created with, and the only
+  way to move them is to open each detail panel and change its category one at a time. The ticks, the count, the Clear and
+  the bar they sit in already exist (`client/src/composables/useSelection.js`, `client/src/components/EntitySidebar.vue:130-172`);
+  the one write they can send is a tag write.
+  Build: `POST /entities/bulk-category { entityIds, category }` modelled line for line on `POST /tags/bulk`
+  (`server/src/routes/tags.js:221-330`) — `requireActor`, the same `MAX_BULK_IDS` cap, the same 400s for a non-array, an empty
+  array, an over-cap array and a member that is not an entity id, and the same de-duplication so an id sent twice is one
+  entity and one changelog row. The target category is checked with `isRegisteredCategory`
+  (`server/src/lib/entityTypeRegistry.js:71`), so a bulk write cannot do what a single write refuses; rows already on that
+  category come back as `unchanged` rather than being rewritten; and `logEach` (`tags.js:122`) writes the per-entity ChangeLog
+  rows and SSE frames, so a bulk re-type is rollback-able one entity at a time exactly as a bulk tag is. The answer is
+  `{ category, updated, unchanged, notFound }` — the shape the selection bar already renders. Client: a category picker in the
+  bar beside the tag fields, over the registry `useEntityTypes` already holds, with the refusal handling the tag form has (a
+  403 keeps both the ticks and what was chosen).
+  Files: `server/src/routes/entities.js`, `server/src/lib/entityTypeRegistry.js` (read only), a new
+  `server/tests/http/bulkCategory.test.js` with the bulk group in `server/tests/http/tags.test.js` as its template,
+  `client/src/api/entities.js`, `client/src/composables/useSelection.js`, `client/src/components/EntitySidebar.vue`,
+  `client/src/components/EntitySidebar.test.js`, `docs/api.md`, `docs/wishlist.md`.
+  Verify: `cd server && yarn test` with cases for an unregistered category refused 400, an id belonging to another workspace
+  reported `notFound` and not written (the tenancy property `tags.test.js` pins for the tag write), a viewer refused 403, one
+  ChangeLog row per changed entity and none for an unchanged one, and the id cap. `cd client && yarn test --run` with the
+  picker sending one write for the ticked set and a refusal keeping the selection. `cd client && yarn build`.
+  Out of scope: bulk delete and bulk relationship writes, the wishlist's other two halves — delete especially, which needs its
+  own confirmation and Recently-deleted story; selecting from the graph or the activity feed; and any "select everything
+  matching this filter", since the selection is of ticked rows on purpose (`useSelection.js`).
 - [x] **(KOL-195) Two list routes take the caller's query-string value raw, which is the one rule their own files state** (routine 2026-12-26, 8fc50bd)
   `searchTerm`, `boundedInteger` and `idCursor` (`server/src/lib/searchFilter.js`) exist because Express's extended query
   parser hands `?x[$ne]=y` to a route as an object and `?x=a&x=b` as an array, and "a non-string must be no filter rather
