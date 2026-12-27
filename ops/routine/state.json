@@ -83,7 +83,7 @@
     "KOL-199": {
       "order": 5,
       "title": "Two assertions the source makes about itself that its own code no longer honours",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-199",

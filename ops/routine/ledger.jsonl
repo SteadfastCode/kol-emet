@@ -1007,3 +1007,4 @@
 {"event":"claim","runId":"2026-12-27T15:17:43.207Z","item":"KOL-198","model":"claude-opus-5","effort":"xhigh","attempt":1,"atUtc":"2026-12-27T15:44:24.426Z"}
 {"event":"complete","runId":"2026-12-27T15:17:43.207Z","item":"KOL-198","mergeSha":"e5d4c44e0380d1f66c8557fd3808135c970be36d","durationMin":17,"costUsd":null,"model":"claude-opus-5","effort":"xhigh","atUtc":"2026-12-27T16:00:55.617Z"}
 {"event":"claim","runId":"2026-12-27T15:17:43.207Z","item":"KOL-199","model":"claude-opus-5","effort":"xhigh","attempt":1,"atUtc":"2026-12-27T16:02:31.921Z"}
+{"event":"complete","runId":"2026-12-27T15:17:43.207Z","item":"KOL-199","mergeSha":"e2432d60fe08b6843a6044570bc3195137977d5d","durationMin":9,"costUsd":null,"model":"claude-opus-5","effort":"xhigh","atUtc":"2026-12-27T16:11:16.611Z"}

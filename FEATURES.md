@@ -82,7 +82,14 @@ registration, or removes a feature.
 
 
 
-- [x] **(KOL-199) Two assertions the source makes about itself that its own code no longer honours**
+
+## Proposed
+
+## Blocked Items
+
+## Completed Items
+
+- [x] **(KOL-199) Two assertions the source makes about itself that its own code no longer honours** (routine 2026-12-27, e2432d6)
   Both were raised by the graders under `ops/routine/reviews/` and neither has been filed since. First,
   `server/src/routes/changelog.js:159` is `export const ACTIVITY_HORIZON_DAYS = 30;` under a comment reading "It is the
   `ChangeLog` TTL (models/ChangeLog.js) and nothing else", while the TTL is typed independently as
@@ -108,13 +115,6 @@ registration, or removes a feature.
   Out of scope: lifting or changing the TTL itself (KOL-019 — a data decision, and an Atlas index change); and
   `client/src/api/activity.js:42`'s own `ACTIVITY_HORIZON_DAYS`, which is documented as the value to show before the first
   page lands and is overridden by the server's answer, so it is a client default rather than a third copy of a server fact.
-
-## Proposed
-
-## Blocked Items
-
-## Completed Items
-
 - [x] **(KOL-198) A workspace can only be read alphabetically: `GET /entities` has one sort, and the sidebar has no other** (routine 2026-12-27, e5d4c44)
   `GET /entities` sorts `{ title: 1, _id: 1 }` unconditionally and its cursor *is* that sort
   (`server/src/routes/entities.js:145-215`), so the sidebar — the one list of a whole workspace — is alphabetical and nothing
