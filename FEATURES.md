@@ -78,12 +78,208 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-
+- [ ] **(KOL-206) Backlog audit: file new candidates under Proposed** [not-before: 2027-01-03]
+  A standing upkeep item, last on purpose: it runs only when nothing above it is claimable. Candidate sources, in
+  order: `docs/roadmap.md`, `docs/build-plan.md`, `docs/generator-v1-plan.md` "Remaining work", `docs/wishlist.md`,
+  the Decision Log in `kol_emet_spec.md`, the outcomes under Completed Items and the review files under
+  `ops/routine/reviews/`, and TODO/FIXME comments. For every candidate grep the code and `git log` and confirm it
+  is NOT built before filing it; re-proposing a shipped feature is the failure this item exists to prevent. File
+  3–8 items under `## Proposed` in this file's exact format (next free ids, never reuse one): a one-line title,
+  then an indented body with what to build, the files involved, the verify commands, and what is out of scope.
+  Every item must serve the public multi-tenant product (CLAUDE.md). Tag every filed item `[proposed]` — Daniel
+  promotes one by deleting the tag, and the daily update lists them. Skip anything needing a credential, a paid
+  generator run, an Atlas index change or a product decision unless the item IS that decision. Then renew this
+  item: append a copy of this block at the bottom of `## Workqueue Items` with the next free id and the tag
+  `[not-before: <today + 7 days as YYYY-MM-DD>]`, so it runs weekly. The PR touches only FEATURES.md. Verify:
+  `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
+  for `diff-policy`).
 
 
 
 
 ## Proposed
+
+- [ ] **(KOL-201) The gallery is the one block type you cannot edit where you read it** [proposed]
+  Every other block type grew an inline editor in the detail panel: `TextBlock`, `AttributeBlock`, `QuoteBlock` and
+  `TimelineEventBlock` each render a pencil behind `canEdit`, open in place, arm the one-at-a-time lock with
+  `edit-start`/`edit-end` (KOL-166), and since KOL-156 keep the editor open with what was typed when a save is
+  refused. `GalleryBlock.vue:68` declares `canEdit` and never reads it — it renders rows and nothing else — and
+  `BlockList.vue:117-124` binds `@save` to a component that emits nothing, under a comment that states the gap as a
+  settled fact ("GalleryBlock has no inline editor to open, so it takes no lock listeners"). So the only way to add,
+  caption or drop an image is to leave the panel for the whole-entity editor (`EntityEditor.vue:139-150`), which
+  rewrites the entity's entire `blocks` array — the exact round trip KOL-178 removed for reordering and KOL-186
+  removed for questions, on the one block type neither covered.
+  The second half is the item KOL-150 named and deliberately did not do: "client-side URL validation that would stop
+  the gallery 400 before it is sent, which is a different item." The editor's save-time pass
+  (`EntityEditor.vue:526-545`) trims rows and drops blank ones, so an empty row no longer loses a save; a row whose
+  URL has no scheme (`images.example.test/x.jpg`) is still posted as written and refused by `blockDataError`
+  (`server/src/models/Entity.js:90`), and the refusal names the block, not the row.
+  Build: a pencil on `GalleryBlock` opening the same row list the whole-entity editor has (URL + caption, add and
+  remove), emitting `save` with `{ images }` and the `edit-start`/`edit-end` pair every other inline editor emits, so
+  the gallery joins the lock instead of being the one block that can be opened beside an open one. Both surfaces
+  check a row before it is sent against the rules the server already states — `http:`/`https:` parsed rather than
+  pattern-matched, `MAX_IMAGE_URL_LENGTH`, `MAX_IMAGE_CAPTION_LENGTH`, `MAX_GALLERY_IMAGES` rows
+  (`server/src/models/Entity.js:133`) — and say which row is wrong beside that row. One shared helper, so the two
+  surfaces cannot drift from each other.
+  Files: `client/src/components/blocks/GalleryBlock.vue`, `client/src/components/BlockList.vue`,
+  `client/src/components/EntityEditor.vue`, a new `client/src/lib/galleryRows.js`,
+  `client/src/components/blocks/GalleryBlock.test.js`, `client/src/components/BlockList.test.js`,
+  `client/src/components/EntityEditor.test.js`, `docs/wishlist.md` and `docs/roadmap.md` (both describe the gallery
+  as rendered-only).
+  Verify: `cd client && yarn test --run` with cases for: the pencil rendered for `canEdit` and absent without it;
+  opening the gallery removing every other block's pencil, its ✕ and "+ Add block", and closing restoring them (the
+  KOL-166 property, which has one case per block type so a fifth cannot be added without one); a refused save keeping
+  the editor open with the typed rows (the KOL-156 property); a scheme-less URL refused in the form with the row
+  named and nothing sent; `MAX_GALLERY_IMAGES + 1` rows refused; and a landed save sending exactly the rows on
+  screen. `cd client && yarn build`. `cd server && yarn test` unchanged — no server file is touched.
+  Out of scope: uploads and hosting, the half of the wishlist's gallery line that needs a storage credential and a
+  bill; drag-to-reorder of rows *within* a gallery; and any change to `blockDataError` itself — the client is being
+  taught the rules the server already enforces, not given new ones.
+
+- [ ] **(KOL-202) The selection can tag and re-type a dozen entities, and delete none of them** [proposed]
+  `docs/wishlist.md` records what KOL-192 and KOL-196 left: "**Still open on the same theme: bulk delete and bulk
+  relationship writes** — delete especially, which needs its own confirmation and Recently-deleted story." Both
+  halves of that story now exist. The confirmation surface is the selection bar itself
+  (`client/src/components/EntitySidebar.vue:148-219`), which already carries a count, a Clear, two forms and a result
+  line; the restore story is Settings → Recently deleted (`client/src/components/RecentlyDeleted.vue`, KOL-060),
+  which puts an entity back from its own `deleted` row's snapshot. What is missing is the write. The ticks can send
+  `POST /tags/bulk` and `POST /entities/bulk-category`, and the only way to remove the fifty entities a bad import
+  left behind is still to open and delete each one — the same "no way to fix it short of opening every entity"
+  KOL-053, KOL-192 and KOL-196 were each filed against, one verb over.
+  Build: `POST /entities/bulk-delete { entityIds }`, modelled on `POST /entities/bulk-category`
+  (`server/src/routes/entities.js:418-552`) property for property — `requireActor`, the same `MAX_BULK_IDS` (200)
+  cap, the same 400s for a non-array, an empty array, an over-cap array and a member that is not an entity id, the
+  same de-duplication so an id sent twice is one entity and one changelog row, and an answer in the shape the bar
+  already renders (`{ deleted, notFound }`). Each entity goes through the body `DELETE /entities/:id` already runs
+  (`entities.js:628-663`) rather than a second delete path: the relationship-group prune (a group left with fewer
+  than two entity members is deleted and its back-references pulled) and `logDelete`, so every deleted entity has its
+  own `ChangeLog` row and comes back on its own from Recently deleted, exactly as a single delete does. Client: a
+  Delete control in the bar that asks first and names the count, gated on `canWrite` like the two forms beside it.
+  Files: `server/src/routes/entities.js`, a new `server/tests/http/bulkDelete.test.js` with
+  `server/tests/http/bulkCategory.test.js` as its template, `client/src/api/entities.js`,
+  `client/src/composables/useSelection.js`, `client/src/components/EntitySidebar.vue`,
+  `client/src/components/EntitySidebar.test.js`, `docs/api.md`, `docs/wishlist.md`, the Decision Log.
+  Verify: `cd server && yarn test` with cases for: two entities deleted with two `deleted` ChangeLog rows, two
+  `entity:deleted` frames and the deleting tab left out of its own frames; another tenant's id reported `notFound`
+  with that row and its workspace's history untouched; a viewer refused 403 and a signed-out caller 401; the cap
+  allowed and exceeded; an id sent twice counted once; a group left with one entity member deleted and its
+  back-reference pulled while a group left with two is kept; and each deleted entity still restorable from its own
+  row afterwards. `cd client && yarn test --run` with the confirmation asked before anything is sent, a refusal
+  keeping the ticks, and the result line naming what was deleted. `cd client && yarn build`.
+  Out of scope: bulk relationship writes, the wishlist's other half; rebuilding the relationship groups a delete
+  pruned, which is out of scope for the single delete too (Decision Log, KOL-060); selecting from the graph or the
+  activity feed; and any "select everything matching this filter", since the selection is of ticked rows on purpose
+  (`useSelection.js`).
+
+- [ ] **(KOL-203) The relationship vocabulary is read by the generator and invisible to the MCP agent** [proposed]
+  KOL-159's Decision Log entry is titled "a vocabulary nobody can read is not a vocabulary". `RelationshipType` is
+  seeded into every new workspace, read into the generator's prompt
+  (`server/src/lib/generator.js:200`, `RelationshipType.find({ workspaceId }).select('name scope')`), and since
+  KOL-158/KOL-159 has a Settings screen and a picker. The MCP agent — the other AI writer, and the client CLAUDE.md
+  puts at the centre of the product — cannot see it. `server/src/routes/mcp.js` registers fourteen tools, seven of
+  which write relationships; `add_relationship` (`:399`) takes `label` as a bare `z.string()` with the vocabulary
+  nowhere in its description, as do `add_member_to_relationship` (`:430`) and `update_relationship_label` (`:514`).
+  `list_entity_types` (`:184`) exists for the exactly symmetrical reason and says so in its own text ("Call this
+  before create_entity"). So a claude.ai session linking two entities invents a label, and a workspace's vocabulary
+  splits into `owns` / `Owns` / `owner of` — the near-duplicate drift KOL-165 closed one route over, reached from
+  the one client that cannot read the list.
+  Build: a `list_relationship_types` read tool beside `list_entity_types`, answering each type's `name` and `scope`
+  in the order `GET /relationship-types` sorts them, workspace-scoped through `mcpWorkspaceId()` like every other
+  tool in the file, and the three label-taking tools' descriptions pointing at it the way `create_entity`'s points at
+  `list_entity_types`. It is a read, so it registers through `server.tool` rather than `writeTool` (`mcp.js:137`) and
+  a read-only connector gets it too.
+  Files: `server/src/routes/mcp.js`, `server/tests/http/mcp.test.js`, `docs/architecture.md:127-144` (the tool
+  table), `CLAUDE.md` (the same table), the Decision Log.
+  Verify: `cd server && yarn test` with cases for: the tool present in `tools/list` for both a read-only and a
+  writing connector; its answer naming only the calling workspace's types, with a second workspace's vocabulary
+  absent (the tenancy property `mcp.test.js` pins for every other tool); a workspace holding no relationship types
+  answering an empty list rather than an error; and the order matching `GET /relationship-types`. `cd server && node
+  --check src/index.js`. `cd client && yarn test --run` and `cd client && yarn build` unchanged — no client file is
+  touched.
+  Out of scope: validating a label against the vocabulary on write — the data holds a free string by design (the
+  registry pattern, `docs/build-plan.md`), and making the registry a hard foreign key is a product decision rather
+  than this item; the in-app chat's system prompt, which reads entity types and not relationship types and is its own
+  surface; and any new write tool.
+
+- [ ] **(KOL-204) Third stale-doc sweep: ten lines that state a shipped decision as open** [proposed]
+  KOL-079 and KOL-119 are the first two sweeps, filed for the reason this one is: a backlog audit reads these files
+  first — KOL-200's own candidate list names `docs/roadmap.md`, `docs/generator-v1-plan.md` "Remaining work" and the
+  Decision Log, in that order — so a line that calls a shipped thing unbuilt is how a shipped feature gets
+  re-proposed. Three December merges left ten of them.
+  **The ChangeLog TTL.** KOL-019 replaced the collection-wide 30-day TTL with a per-row `expiresAt` taken from the
+  workspace's `historyRetentionDays` (30 days by default, `null` for never); `CLAUDE.md:82` and `docs/api.md:630`,
+  `:661`, `:718` already say so. Still asserting the old fact: `docs/data-model.md:15` ("TTL 30 days"), `:231-232`
+  ("Documents **auto-expire 30 days after creation** via a TTL index"), the `ChangeLog` schema block at `:235-259`
+  (which lists neither `expiresAt` nor `workspaceId`, both of which `server/src/models/ChangeLog.js` carries),
+  `:330`, `docs/roadmap.md:24`, `docs/generator-v1-plan.md:48`, and the undated architecture bullet
+  `kol_emet_spec.md:170` ("Change history with a 30-day TTL"). `docs/roadmap.md:98` goes further and names it as
+  work still to do — "the 30-day TTL must be lifted for versioned workspaces (can't expire the product)" — which is
+  precisely the item KOL-019 was.
+  **The self-hosted allowance.** KOL-018 settled the post-trial fallback (a second pot, `AI_SELF_HOSTED_GRANT_MICROS`
+  — Decision Log, 2026-12-26) and KOL-132 moved the pot from the workspace to the account. `docs/generator-v1-plan.md:108-114`
+  still reads "A **total** allowance per **workspace**" and "**Still open:** … Deferred by Daniel.", and `:180`, the
+  last bullet of "Remaining work", is "**Post-trial self-hosted fallback** (item 1 above)."
+  **Two more.** `docs/roadmap.md:91` closes the continuous-sync bullet with "Not built; **next**, alongside the
+  remaining producers above", while the bullet immediately above marks all five producers ✅ (KOL-126 was the last,
+  2026-11-04) — so drift detection is what is left, not drift detection alongside anything. And
+  `docs/data-model.md:273` says "**Three routes** change many entities at once", naming a tag rename, a tag removal
+  and an entity-type rename; `POST /tags/bulk` (KOL-192) and `POST /entities/bulk-category` (KOL-196) are the fourth
+  and fifth and write one `updated` row per entity for the same reason, which is the paragraph's whole point.
+  Build: correct each line to what the code does today, and where a line names work (`roadmap.md:91`, `:98`) mark it
+  shipped with its item id, as the ✅ lines around it are marked.
+  Files: `docs/data-model.md`, `docs/roadmap.md`, `docs/generator-v1-plan.md`, `kol_emet_spec.md` (line 170 only).
+  Verify: `cd client && yarn build`; `cd client && yarn test --run`; `cd server && yarn test`; `cd server && node
+  --check src/index.js` — all unchanged, since no code file is touched. Then
+  `grep -rn "30-day TTL\|30 days" docs/ kol_emet_spec.md` leaves no line asserting a collection-wide expiry, and
+  `grep -n "Still open\|Not built" docs/generator-v1-plan.md docs/roadmap.md` leaves only drift detection.
+  Out of scope: rewriting the body of any dated Decision Log entry — each records what was decided when, and KOL-018's
+  and KOL-019's entries already supersede the older ones; `docs/wishlist.md`, which each December item updated as it
+  landed; and filing drift detection itself, which is Phase 7's remaining promise and a large item of its own.
+
+- [ ] **(KOL-205) Your email address is the one account fact you cannot change** [proposed]
+  `POST /auth/password` (KOL-074) lets an account change its password, confirmed by the current password *or* a
+  passkey and throttled on the same budget as guessing it at the sign-in form. `DELETE /auth/account` (KOL-021) lets
+  the account delete itself behind the same two doors. The address the account is *identified* by has no route at
+  all: `server/src/routes/auth.js` mounts register, login, logout, `me`, the WebAuthn pairs, passkey list and remove,
+  account deletion, password change and session revocation, and nothing writes `User.email` after registration. A
+  typo at signup is permanent, a work address that is wound up strands the account, and `email` is `unique`
+  (`server/src/models/User.js:17`) — so the only way out is to delete the account, which hard-deletes its workspaces
+  and its drafts.
+  It carries a second failure a single-user tool would not have. `WorkspaceInvite` is keyed by address rather than by
+  user id (`server/src/models/WorkspaceInvite.js:53`, unique on `(workspaceId, email)`), and `GET
+  /workspace/my-invites` resolves a caller's invites by their *current* address
+  (`server/src/routes/workspace.js:1056-1085`). An address that cannot change is therefore an invite that cannot be
+  redirected: an owner who invited `alice@old` and an alice who now reads `alice@new` have no path to each other but
+  a withdraw and a re-invite.
+  Build: `POST /auth/email { email, currentPassword | passkey }`, written against `POST /auth/password`
+  (`auth.js:948-1067`) as its template — the same `passwordSessionUserId` gate (a bearer token is 403: this is a
+  signed-in browser's write), the same two confirmation doors, the same `attemptLimiter` keys and source so a wrong
+  password here spends the same budget it spends at the sign-in form, the same refusal-first ordering (an unusable or
+  already-taken address costs no bcrypt compare), and tiered `EMAIL_LOG_LEVEL` logging that names what
+  re-authenticated the change and never the credential. The new address is normalized exactly as the schema stores
+  it (`emailKey`, lowercased and trimmed), and a collision answers the shape the register route answers, disclosing
+  nothing the register form does not already disclose. Pending invites follow the account:
+  `WorkspaceInvite.updateMany({ email: old }, { email: new })`, skipping any workspace that already holds an invite
+  for the new address so the unique index is never violated, with the response saying how many moved.
+  Client: a Change email group in Settings beside Change password (`client/src/components/WikiLayout.vue:486-525`),
+  with `autocomplete="email"` on the input — CLAUDE.md's rule that auth forms never block credential tooling.
+  Files: `server/src/routes/auth.js`, `server/src/lib/attemptLimiter.js` (read only), a new
+  `server/tests/http/email.test.js` with `server/tests/http/password.test.js` as its template,
+  `client/src/api/auth.js`, `client/src/components/WikiLayout.vue`, `client/src/components/WikiLayout.test.js`,
+  `docs/api.md`, the Decision Log.
+  Verify: `cd server && yarn test` with cases for: a change confirmed by password and one confirmed by a passkey; a
+  wrong password refused with the address unchanged and the attempt counted on the sign-in budget; a bearer token
+  refused 403 and a signed-out caller 401; an address already held by another account refused with nothing written; a
+  malformed and a non-string address each refused 400; the caller's own address re-submitted treated as a no-op
+  rather than a collision with itself; signing in with the new address working and with the old one failing;
+  `GET /auth/me` reporting the new one; and a pending invite to the old address readable from
+  `GET /workspace/my-invites` afterwards, with a workspace that already held an invite for the new address left
+  untouched. `cd client && yarn test --run`; `cd client && yarn build`.
+  Out of scope: verifying the new address — no outbound mail credential exists (the same fact KOL-124's invites turn
+  on), so this changes the address on the word of a re-authenticated session, which is what a product with no mail
+  can honestly do; ending the account's other sessions on a change, which stays the user's own press of
+  `POST /auth/sessions/revoke-all` exactly as it is after a password change (KOL-074); and rewriting the address in
+  historical `ChangeLog.actorLabel` rows, which record what was true when the change was made.
 
 ## Blocked Items
 
