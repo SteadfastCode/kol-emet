@@ -80,31 +80,6 @@ registration, or removes a feature.
 
 
 
-- [x] **(KOL-197) The chat panel is 380px wide on every screen, and nothing can move it**
-  KOL-190 gave the list/detail boundary a focusable `role="separator"` moved by a drag, by the arrow keys and by `Home`/`End`,
-  with the width a clamped percentage kept per browser (`client/src/composables/useSplitWidth.js`,
-  `client/src/components/WikiLayout.vue:46-60`). `docs/wishlist.md` records what it left: "**Resizing the chat panel, the
-  generator overlay and the graph is still open**." The chat panel is `position: fixed; right: 0; width: 380px` with one
-  `.sidebar-open { width: 560px }` step (`client/src/components/ChatPanel.vue:546-561`), so the surface that renders the
-  assistant's markdown, code blocks and tool output is a narrow fixed column on a 34" monitor and two thirds of a laptop
-  screen, and the only control over its width is whether the conversation list happens to be open.
-  Build: the panel's left edge becomes a separator with the same three gestures and the same four decisions `useSplitWidth`
-  records — a percentage rather than pixels, both bounds hard, stored per browser, and a stored value read but not trusted.
-  The machinery is close but not a drop-in: `useSplitWidth` moves a flex basis inside a track and this panel is fixed against
-  the viewport, so either generalize it into one composable parameterized by the track and the edge the pane grows from, or
-  ship a sibling that shares `clampSplitWidth` and the storage helpers. What must not happen is two copies of the clamp-and-
-  store rules. The conversation sidebar's 180px stays an inset of the panel, so `sidebar-open` adds to the stored width
-  instead of replacing it, and the portrait single-column rule (`ChatPanel.vue:913`) renders no separator at all, as the
-  layout's does not.
-  Files: `client/src/composables/useSplitWidth.js` (and/or a new `usePaneWidth.js`), `client/src/components/ChatPanel.vue`,
-  `client/src/components/ChatPanel.test.js`, `client/src/components/WikiLayout.test.js` (where KOL-190's separator cases
-  live), `docs/wishlist.md`.
-  Verify: `cd client && yarn test --run` with cases for the drag, one arrow press per step, `Home`/`End` reaching each bound,
-  a stored width outside the bounds falling back to the default without rewriting the key, `aria-valuenow` reporting the same
-  quantity that is stored, and no separator rendered under the portrait rule. `cd client && yarn build`.
-  Out of scope: the generator overlay and the graph, the other two the wishlist names; a per-account width, which needs the
-  user-preferences surface KOL-072's open half is also waiting on and which `useSplitWidth.js:26-33` argues against as a
-  default; and any change to what the conversation sidebar is or how it opens.
 
 - [ ] **(KOL-198) A workspace can only be read alphabetically: `GET /entities` has one sort, and the sidebar has no other**
   `GET /entities` sorts `{ title: 1, _id: 1 }` unconditionally and its cursor *is* that sort
@@ -167,6 +142,31 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-197) The chat panel is 380px wide on every screen, and nothing can move it** (routine 2026-12-27, 55b4eed)
+  KOL-190 gave the list/detail boundary a focusable `role="separator"` moved by a drag, by the arrow keys and by `Home`/`End`,
+  with the width a clamped percentage kept per browser (`client/src/composables/useSplitWidth.js`,
+  `client/src/components/WikiLayout.vue:46-60`). `docs/wishlist.md` records what it left: "**Resizing the chat panel, the
+  generator overlay and the graph is still open**." The chat panel is `position: fixed; right: 0; width: 380px` with one
+  `.sidebar-open { width: 560px }` step (`client/src/components/ChatPanel.vue:546-561`), so the surface that renders the
+  assistant's markdown, code blocks and tool output is a narrow fixed column on a 34" monitor and two thirds of a laptop
+  screen, and the only control over its width is whether the conversation list happens to be open.
+  Build: the panel's left edge becomes a separator with the same three gestures and the same four decisions `useSplitWidth`
+  records — a percentage rather than pixels, both bounds hard, stored per browser, and a stored value read but not trusted.
+  The machinery is close but not a drop-in: `useSplitWidth` moves a flex basis inside a track and this panel is fixed against
+  the viewport, so either generalize it into one composable parameterized by the track and the edge the pane grows from, or
+  ship a sibling that shares `clampSplitWidth` and the storage helpers. What must not happen is two copies of the clamp-and-
+  store rules. The conversation sidebar's 180px stays an inset of the panel, so `sidebar-open` adds to the stored width
+  instead of replacing it, and the portrait single-column rule (`ChatPanel.vue:913`) renders no separator at all, as the
+  layout's does not.
+  Files: `client/src/composables/useSplitWidth.js` (and/or a new `usePaneWidth.js`), `client/src/components/ChatPanel.vue`,
+  `client/src/components/ChatPanel.test.js`, `client/src/components/WikiLayout.test.js` (where KOL-190's separator cases
+  live), `docs/wishlist.md`.
+  Verify: `cd client && yarn test --run` with cases for the drag, one arrow press per step, `Home`/`End` reaching each bound,
+  a stored width outside the bounds falling back to the default without rewriting the key, `aria-valuenow` reporting the same
+  quantity that is stored, and no separator rendered under the portrait rule. `cd client && yarn build`.
+  Out of scope: the generator overlay and the graph, the other two the wishlist names; a per-account width, which needs the
+  user-preferences surface KOL-072's open half is also waiting on and which `useSplitWidth.js:26-33` argues against as a
+  default; and any change to what the conversation sidebar is or how it opens.
 - [x] **(KOL-196) Selection mode can tag a dozen entities and re-type none of them** (routine 2026-12-27, 17328c2)
   KOL-192 built the sidebar's selection mode and `POST /tags/bulk`, and `docs/wishlist.md` records what it left: "Still open
   on the same theme: bulk delete, bulk category change and bulk relationship writes." Bulk *category* is the one Phase 6 made

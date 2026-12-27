@@ -83,7 +83,7 @@
     "KOL-197": {
       "order": 5,
       "title": "The chat panel is 380px wide on every screen, and nothing can move it",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-197",
