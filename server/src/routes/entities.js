@@ -8,6 +8,7 @@ import { resolveGroupLabels } from '../lib/relationshipResolver.js';
 import { openQuestionsIn } from '../lib/scopedPopulate.js';
 import { searchTerm, keywordFilter, boundedInteger } from '../lib/searchFilter.js';
 import { objectIdParam } from '../middleware/objectId.js';
+import { isRegisteredCategory } from '../lib/entityTypeRegistry.js';
 
 const router = Router();
 
@@ -35,6 +36,77 @@ function log(level, msg) {
   // Resolved per call, not at module load, so it can't depend on import order.
   const active = LEVELS[process.env.ENTITY_LIST_LOG_LEVEL] ?? LEVELS.light;
   if (active >= LEVELS[level]) console.log(`[entities:${level}] ${msg}`);
+}
+
+/**
+ * ─── Tiered debug logging, the bulk write's own ─────────────────────────────
+ * ENTITY_BULK_LOG_LEVEL = off | light | normal | verbose (default light)
+ *
+ * Its own variable rather than `ENTITY_LIST_LOG_LEVEL` above: that one narrates
+ * a page boundary, which is a read, and turning it up to follow a re-type would
+ * bury the re-type under every list the session loaded.
+ *
+ *   off     — nothing
+ *   light   — every `POST /entities/bulk-category`: who asked, the category
+ *             asked for, how many of the named entities moved, how many were
+ *             already there and how many were not in the workspace; and every
+ *             refusal with its reason
+ *   normal  — light, plus the per-entity changelog pass and its failures
+ *   verbose — normal, plus the per-entity decision — each id, its title, the
+ *             category it was on, and why an unchanged one was left alone
+ */
+function bulkLog(level, msg) {
+  // Resolved per call, not at module load, so a test can change it.
+  const active = LEVELS[process.env.ENTITY_BULK_LOG_LEVEL] ?? LEVELS.light;
+  if (active >= LEVELS[level]) console.log(`[entities:bulk:${level}] ${msg}`);
+}
+
+/**
+ * How many entities one `POST /entities/bulk-category` may name. The same
+ * number as `MAX_BULK_IDS` in routes/tags.js and for the same reason — past it
+ * the route would write an unbounded burst of changelog documents and SSE
+ * frames — but its own constant, because it bounds this route's batch and not
+ * that one's, and because importing a cap across two routers would make either
+ * one's bound impossible to change without moving the other.
+ */
+export const MAX_BULK_IDS = 200;
+
+/**
+ * Writes one `ChangeLog` entry — and with it one `entity:updated` broadcast —
+ * per entity the bulk write changed, pairing each before-state with the state
+ * it is now in. `logUpdate` is the same call a single edit goes through, so a
+ * bulk re-type rolls back one entity at a time through the existing history
+ * route rather than needing a rollback of its own. `routes/tags.js` writes the
+ * trail of its own bulk write exactly this way.
+ *
+ * Awaited rather than fired and forgotten, so the response is only sent once
+ * the trail exists — which is what `MAX_BULK_IDS` bounds the cost of.
+ *
+ * A failed entry is reported and skipped: the entity has already moved, and a
+ * missing history row must not turn a write that landed into a 500.
+ *
+ * Returns the after-state by id, which is also what the response is built from.
+ */
+async function logEach(req, before, what) {
+  const after = await Entity
+    .find({ _id: { $in: before.map(d => d._id) }, workspaceId: req.workspaceId })
+    .lean();
+  const afterById = new Map(after.map(d => [String(d._id), d]));
+  const clientId = req.headers['x-sse-client-id'] ?? null;
+
+  let logged = 0;
+  for (const doc of before) {
+    const now = afterById.get(String(doc._id));
+    if (!now) continue;   // deleted between the write and here; nothing to log
+    try {
+      await logUpdate(doc, now, req.actor, clientId);
+      logged++;
+    } catch (err) {
+      bulkLog('normal', `changelog failed for entity ${doc._id} (source: ${what}): ${err.message}`);
+    }
+  }
+  bulkLog('normal', `${logged}/${before.length} changelog entries written, each with its own entity:updated (source: ${what})`);
+  return afterById;
 }
 
 function validateBlocks(blocks) {
@@ -245,6 +317,142 @@ router.get('/', async (req, res, next) => {
     log('verbose', `page titles: ${items.length ? `${JSON.stringify(items[0].title)} … ${JSON.stringify(last.title)}` : '(empty)'}`);
 
     res.json({ items, nextAfter, total });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /entities/bulk-category — move a named set of entities onto one entity
+// type. Body: { entityIds, category }.
+//
+// The other half of what a selection in the sidebar can do (KOL-196).
+// `POST /tags/bulk` (routes/tags.js) tags a chosen set in one request; this is
+// that shape one field over, and it is the one Phase 6 made unavoidable: entity
+// types are per-workspace now, so adding a type to a workspace that already
+// holds three hundred entities leaves every one of them on the type it was
+// created with, and the only way to move them was to open each detail panel and
+// change its category one at a time.
+//
+// Modelled on `POST /tags/bulk`, property for property:
+//
+//   **Refusals are 400, and happen before anything is written.** A non-array
+//   `entityIds`, an empty one, one past the cap, a member that is not an entity
+//   id, and a `category` that is not a string are each the caller's own
+//   mistake. The cap's refusal names the cap *and* the count, so a client can
+//   tell the reader how many to deselect. (400 and not a 413: a 413 is for a
+//   batch sized by what the *workspace* holds, which the caller could not have
+//   known; this one is sized by the list the caller itself sent.)
+//
+//   **The category is checked against the workspace's registry**
+//   (`isRegisteredCategory`, lib/entityTypeRegistry.js) — the same gate
+//   `Entity.category`'s validator applies to a single `POST`/`PUT`, so a bulk
+//   write cannot do what a single write refuses. It is checked once, for the
+//   whole batch, rather than once per entity.
+//
+//   **Tenancy, as everywhere else here.** The one read filters on
+//   `req.workspaceId`, so an id belonging to another tenant matches nothing and
+//   comes back in `notFound` — never written, and never confirmed to exist. A
+//   malformed id is 400 `INVALID_ID` rather than the 500 a `CastError` inside
+//   `$in` would be, the same rule `middleware/objectId.js` applies to a `:id`.
+//
+//   **An entity already on that category writes nothing.** The `updateMany` is
+//   scoped to the entities that will actually change, so an unchanged one gets
+//   no `updatedAt` bump, no `ChangeLog` row and no `entity:updated` frame — it
+//   is reported `unchanged` instead. That is what makes the action idempotent
+//   and a re-press free.
+//
+//   **Each changed entity gets its own `ChangeLog` row and its own frame**, so
+//   a bulk re-type is rollback-able one entity at a time exactly as twenty
+//   single edits are, rather than needing a rollback of its own.
+//
+// One write for the whole batch. It skips the schema validators (`updateMany`
+// does not run them unless asked) on purpose and not by accident: the category
+// has already been checked against the registry above, which is the only thing
+// `categoryValidator` would check, and running it would re-read the registry
+// once per document. `routes/entityTypes.js` skips them in its rename cascade
+// for the same reason.
+//
+// Registered ahead of the `:id` routes so the path can never be read as an
+// entity id. There is no `POST /entities/:id` today; this keeps it true if one
+// is ever added.
+router.post('/bulk-category', requireActor, async (req, res, next) => {
+  try {
+    const body = req.body ?? {};
+    const named = body.entityIds;
+
+    if (!Array.isArray(named)) {
+      bulkLog('light', `refused 400 — \`entityIds\` was ${named === undefined ? 'absent' : typeof named} (source: ${req.actor.label})`);
+      return res.status(400).json({ error: '`entityIds` must be an array of entity ids' });
+    }
+    if (!named.length) {
+      bulkLog('light', `refused 400 — \`entityIds\` named no entity (source: ${req.actor.label})`);
+      return res.status(400).json({ error: '`entityIds` must name at least one entity' });
+    }
+    if (named.length > MAX_BULK_IDS) {
+      bulkLog('light', `refused 400 — ${named.length} ids named, limit ${MAX_BULK_IDS} (source: ${req.actor.label})`);
+      return res.status(400).json({
+        error: `${named.length} entities named; one bulk category write may change at most ${MAX_BULK_IDS}.`,
+        named: named.length,
+        limit: MAX_BULK_IDS,
+      });
+    }
+    if (!named.every(id => typeof id === 'string' && mongoose.isValidObjectId(id))) {
+      bulkLog('light', `refused 400 INVALID_ID — \`entityIds\` holds something that is not an entity id (source: ${req.actor.label})`);
+      return res.status(400).json({ error: 'INVALID_ID', param: 'entityIds' });
+    }
+
+    // Trimmed, as `to` is on `PUT /tags/:tag`, and nothing else: the registry
+    // holds names exactly as they were typed and `Entity.category` stores them
+    // the same way, so case folding here would accept a name no entity could
+    // be written to.
+    const category = typeof body.category === 'string' ? body.category.trim() : '';
+    if (!category) {
+      bulkLog('light', `refused 400 — \`category\` was ${body.category === undefined ? 'absent' : JSON.stringify(body.category)} (source: ${req.actor.label})`);
+      return res.status(400).json({ error: '`category` must be the name of an entity type in this workspace' });
+    }
+    if (!await isRegisteredCategory(req.workspaceId, category, `POST /entities/bulk-category as ${req.actor.label}`)) {
+      bulkLog('light', `refused 400 — "${category}" is not an entity type in workspace ${req.workspaceId} (source: ${req.actor.label})`);
+      return res.status(400).json({ error: `"${category}" is not an entity type in this workspace`, category });
+    }
+
+    // De-duplicated, so an id sent twice is one entity and one changelog row.
+    const ids = [...new Set(named)];
+
+    const docs = await Entity.find({ _id: { $in: ids }, workspaceId: req.workspaceId }).lean();
+    const byId = new Map(docs.map(d => [String(d._id), d]));
+    const notFound = ids.filter(id => !byId.has(id));
+
+    const changed = [];
+    const unchanged = [];
+    for (const id of ids) {
+      const doc = byId.get(id);
+      if (!doc) continue;
+      const moves = doc.category !== category;
+      bulkLog('verbose', `${id} "${doc.title}" is on "${doc.category}"${moves ? ` → "${category}"` : ' already, so nothing is written for it'}`);
+      if (moves) changed.push(doc);
+      else unchanged.push(id);
+    }
+
+    if (changed.length) {
+      await Entity.updateMany(
+        { _id: { $in: changed.map(d => d._id) }, workspaceId: req.workspaceId },
+        { $set: { category } },
+      );
+    }
+
+    const what = `bulk category → "${category}"`;
+    const afterById = changed.length ? await logEach(req, changed, what) : new Map();
+
+    bulkLog('light', `${what} on ${ids.length} named ${ids.length === 1 ? 'entity' : 'entities'} in workspace ${req.workspaceId}: ${changed.length} moved, ${unchanged.length} already there, ${notFound.length} not in this workspace (source: ${req.actor.label})`);
+
+    res.json({
+      category,
+      // The entities as they now are, so the caller can repaint the rows it
+      // selected without a refetch — it is excluded from its own SSE frames.
+      updated: changed.map(d => afterById.get(String(d._id))).filter(Boolean),
+      unchanged,
+      notFound,
+    });
   } catch (err) {
     next(err);
   }

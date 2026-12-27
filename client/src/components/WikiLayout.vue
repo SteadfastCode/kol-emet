@@ -36,6 +36,7 @@
         @generate="generatorOpen = true"
         @shortcuts="showShortcuts"
         @tags-applied="onBulkTagsApplied"
+        @category-applied="onBulkCategoryApplied"
       />
     </div>
 
@@ -762,6 +763,14 @@ const { resetSelection } = useSelection();
  */
 function onBulkTagsApplied(updated) {
   patchEntities(updated, 'a bulk tag write from the sidebar');
+}
+
+// The same patch for the selection bar's other write (KOL-196). Named apart
+// from the tag one so the log says which write a repaint came from — a bulk
+// re-type moves the category badge on every row it touched, and "a bulk tag
+// write" would be the wrong account of that.
+function onBulkCategoryApplied(updated) {
+  patchEntities(updated, 'a bulk category write from the sidebar');
 }
 
 // The search box asks the server, because block markdown — the one field a

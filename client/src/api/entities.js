@@ -158,3 +158,31 @@ export const getDeletedEntities = () => req('/deleted');
  */
 export const restoreEntity = (entityId, logId, { category } = {}) =>
   rollbackEntity(entityId, logId, { category });
+
+/**
+ * The most entities one bulk category write may name — the server's own cap
+ * (`MAX_BULK_IDS` in server/src/routes/entities.js). Not enforced here: the
+ * server refuses past it in a sentence naming both the count and the cap, and
+ * a second copy of the number in the browser is one that can drift.
+ */
+export const BULK_CATEGORY_LIMIT = 200;
+
+/**
+ * Moves a named set of entities onto one entity type in one request
+ * (KOL-196) → `{ category, updated, unchanged, notFound }`.
+ *
+ * The counterpart of `bulkTagEntities` in api/tags.js, one field over: entity
+ * types are per-workspace, so a type added to a workspace that already holds
+ * three hundred entities leaves every one of them on the type it was created
+ * with, and before this route the only way to move them was one detail panel
+ * at a time.
+ *
+ * `category` must name a type in the workspace's registry — the same gate a
+ * single `PUT /entities/:id` goes through — or the write is 400. `updated`
+ * carries each moved entity as it now is, which is what the caller repaints
+ * from: it is excluded from its own `entity:updated` frames, so the response
+ * is the only account of the write it will get. An entity already on that type
+ * is reported in `unchanged` and written nothing for.
+ */
+export const bulkCategoryEntities = (entityIds, category) =>
+  req('/entities/bulk-category', { method: 'POST', body: JSON.stringify({ entityIds, category }) });

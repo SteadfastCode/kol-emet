@@ -10,14 +10,15 @@
                Save could not land. -->
           <button v-if="canWrite" class="btn-sm primary" @click="$emit('new-entry')">+ New</button>
           <!-- Selection mode (KOL-192): the one way to act on several entities at once. Behind
-               `canWrite` like `+ New` two lines up and for the same reason — `POST /tags/bulk` is
-               mounted behind `requireWriteRole`, so every write it leads to is a 403 for a viewer,
-               and a checkbox that cannot be acted on is a control that lies. -->
+               `canWrite` like `+ New` two lines up and for the same reason — `POST /tags/bulk` and
+               `POST /entities/bulk-category` are both mounted behind `requireWriteRole`, so every
+               write it leads to is a 403 for a viewer, and a checkbox that cannot be acted on is a
+               control that lies. -->
           <button
             v-if="canWrite"
             class="btn-sm"
             :class="{ active: selecting }"
-            :title="selecting ? 'Leave selection mode' : 'Select several entities to tag at once'"
+            :title="selecting ? 'Leave selection mode' : 'Select several entities to tag or re-type at once'"
             @click="toggleSelecting"
           >{{ selecting ? 'Done' : 'Select' }}</button>
           <button
@@ -160,11 +161,33 @@
           <option v-for="tag in vocabulary" :key="tag" :value="tag" />
         </datalist>
         <button type="submit" class="btn-sm primary" :disabled="!canApply">
-          {{ applying ? 'Saving…' : 'Apply' }}
+          {{ pending === 'tags' ? 'Saving…' : 'Apply' }}
         </button>
       </form>
 
-      <p v-if="!selectedCount" class="selection-note">Tick the entities you want to tag.</p>
+      <!-- The category picker (KOL-196), beside the tag fields and not instead of them: entity
+           types are per-workspace now, so a type added to a workspace that already holds three
+           hundred entities leaves every one of them on the type it was created with, and the only
+           way to move them was one detail panel at a time. Over the registry `useEntityTypes`
+           already holds — the same list the pills above are drawn from — so the picker can only
+           offer a name the write would accept; the server checks it again either way, because this
+           copy can be a type behind another tab's rename. -->
+      <form class="selection-form" @submit.prevent="submitCategory">
+        <select
+          v-model="categoryInput"
+          class="selection-input selection-select"
+          aria-label="Entity type to move the selected entities to"
+          :disabled="!selectedCount || applying || !categoryNames.length"
+        >
+          <option value="">Change type…</option>
+          <option v-for="name in categoryNames" :key="name" :value="name">{{ name }}</option>
+        </select>
+        <button type="submit" class="btn-sm" :disabled="!canApplyCategory">
+          {{ pending === 'category' ? 'Moving…' : 'Move' }}
+        </button>
+      </form>
+
+      <p v-if="!selectedCount" class="selection-note">Tick the entities you want to tag or re-type.</p>
       <p v-else-if="applyError" class="selection-error" role="alert">{{ applyError }}</p>
       <!-- An entity that already carried every tag asked for is reported `unchanged` by the
            route and written nothing for, which makes a re-press free — and makes a bare "saved"
@@ -302,13 +325,17 @@ const isFiltered = computed(() =>
 );
 
 /**
- * `tags-applied` carries the `updated` array `POST /tags/bulk` answered with —
- * each changed entity as it now is. The layout patches its list from it rather
- * than refetching: the writing tab is left out of its own `entity:updated`
- * frames, so this response is the only account of the write it will get, and a
- * refetch would cost a walk of the workspace to learn what is already in hand.
+ * `tags-applied` and `category-applied` each carry the `updated` array their
+ * route answered with — `POST /tags/bulk` and `POST /entities/bulk-category`
+ * respectively — holding each changed entity as it now is. The layout patches
+ * its list from them rather than refetching: the writing tab is left out of its
+ * own `entity:updated` frames, so these responses are the only account of the
+ * write it will get, and a refetch would cost a walk of the workspace to learn
+ * what is already in hand. Two events and not one, because the layout logs
+ * which write it patched from and "a bulk tag write" is the wrong name for a
+ * re-type.
  */
-const emit = defineEmits(['search', 'set-cat', 'set-tag', 'clear-tag', 'select', 'new-entry', 'logout', 'settings', 'chat', 'graph', 'questions', 'reset-filters', 'generate', 'shortcuts', 'retry-load', 'tags-applied']);
+const emit = defineEmits(['search', 'set-cat', 'set-tag', 'clear-tag', 'select', 'new-entry', 'logout', 'settings', 'chat', 'graph', 'questions', 'reset-filters', 'generate', 'shortcuts', 'retry-load', 'tags-applied', 'category-applied']);
 
 // ─── Tagging several entities at once (KOL-192) ──────────────────────────────
 // The ticks, the tag vocabulary and the write all live in `useSelection`; see
@@ -319,11 +346,27 @@ const emit = defineEmits(['search', 'set-cat', 'set-tag', 'clear-tag', 'select',
 // list is not an extracted component, and extracting it is not this item.
 const {
   selecting, selectedSet, selectedCount, vocabulary, applying, applyError, lastResult,
-  openSelection, closeSelection, toggleSelected, clearSelection, applyTags,
+  openSelection, closeSelection, toggleSelected, clearSelection, applyTags, applyCategory,
 } = useSelection();
 
 const addInput = ref('');
 const removeInput = ref('');
+
+/**
+ * The entity type the picker is on, or '' for its placeholder (KOL-196).
+ * Deliberately not pre-filled with the selection's own category: the ticked
+ * rows can be on several types, and a picker that showed one of them would
+ * read as a statement about all of them.
+ */
+const categoryInput = ref('');
+
+/**
+ * Which of the bar's two forms has a write in flight, or null. `applying` from
+ * the composable says *that* one is — both forms are disabled while either
+ * runs, since they act on the same ticks — and this says *which*, so only the
+ * button that was pressed reads "Saving…".
+ */
+const pending = ref(null);
 
 /** `"a, b , ,c"` → `['a', 'b', 'c']`, trimmed and de-duplicated as the route trims. */
 function parseTags(raw) {
@@ -340,6 +383,10 @@ const removeTags = computed(() => parseTags(removeInput.value));
 
 const canApply = computed(() =>
   Boolean(selectedCount.value) && !applying.value && (addTags.value.length > 0 || removeTags.value.length > 0)
+);
+
+const canApplyCategory = computed(() =>
+  Boolean(selectedCount.value) && !applying.value && Boolean(categoryInput.value)
 );
 
 /**
@@ -359,7 +406,9 @@ const hiddenSelectedCount = computed(() => {
 const resultMessage = computed(() => {
   const r = lastResult.value;
   if (!r) return '';
-  const what = [...r.add.map((t) => `+${t}`), ...r.remove.map((t) => `-${t}`)].join(' ');
+  const what = r.kind === 'category'
+    ? `→ ${r.category}`
+    : [...r.add.map((t) => `+${t}`), ...r.remove.map((t) => `-${t}`)].join(' ');
   const parts = [`${r.changed} ${r.changed === 1 ? 'entity' : 'entities'} updated`];
   if (r.unchanged) parts.push(`${r.unchanged} already as asked`);
   if (r.notFound) parts.push(`${r.notFound} no longer in this workspace`);
@@ -371,6 +420,7 @@ function toggleSelecting() {
     closeSelection("the sidebar's Done");
     addInput.value = '';
     removeInput.value = '';
+    categoryInput.value = '';
   } else {
     openSelection("the sidebar's Select");
   }
@@ -378,10 +428,12 @@ function toggleSelecting() {
 
 async function submitTags() {
   if (!canApply.value) return;
+  pending.value = 'tags';
   const res = await applyTags(
     { add: addTags.value, remove: removeTags.value },
     "the sidebar's bulk tag form",
   );
+  pending.value = null;
   // A refusal keeps both the ticks and what was typed: the next move is either
   // to change the tags or to deselect a few, and both need what is already
   // there. `applyError` is on screen under the form, from the composable.
@@ -389,6 +441,20 @@ async function submitTags() {
   addInput.value = '';
   removeInput.value = '';
   emit('tags-applied', res.updated ?? []);
+}
+
+async function submitCategory() {
+  if (!canApplyCategory.value) return;
+  pending.value = 'category';
+  const res = await applyCategory(categoryInput.value, "the sidebar's bulk category picker");
+  pending.value = null;
+  // A refusal keeps the ticks *and* the type that was chosen, for the reason
+  // the tag form keeps what was typed: a 403 on a read-only role and a 400 on
+  // a type another tab has since renamed are both answered by changing one
+  // thing, not by starting the selection again.
+  if (!res) return;
+  categoryInput.value = '';
+  emit('category-applied', res.updated ?? []);
 }
 
 // The `/` shortcut lives in the layout (one global key listener for the app),
@@ -544,6 +610,12 @@ defineExpose({ focusSearch });
   font-family: inherit;
   box-sizing: border-box;
 }
+/* The picker is an input in the same row, so it takes the input's box; the
+   arrow and the dark popup are the browser's, which is what keeps it usable
+   with a keyboard without a listbox of our own. */
+.selection-select { flex: 1 1 140px; cursor: pointer; color-scheme: dark; }
+.selection-select:disabled { cursor: default; }
+
 .selection-input:focus { outline: none; border-color: #444; }
 .selection-input::placeholder { color: #4a4a4a; }
 .selection-input:disabled { opacity: 0.4; }
