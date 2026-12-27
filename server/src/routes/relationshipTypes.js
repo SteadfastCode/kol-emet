@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import RelationshipType from '../models/RelationshipType.js';
 import { similarity, findSimilar } from '../lib/similarity.js';
+import { searchTerm } from '../lib/searchFilter.js';
 import { broadcast } from '../lib/broadcaster.js';
 
 /**
@@ -58,6 +59,18 @@ import { broadcast } from '../lib/broadcaster.js';
  * `tests/http/relationshipTypes.test.js` now sweeps `src/routes/` for the
  * `?.trim()` guard shape so no required string field drifts back to it.
  *
+ * **`GET`'s `?q=` is typed as well (KOL-195)** — KOL-170's defect in the one
+ * verb that item never covered. It was `req.query.q.toLowerCase()`, and the
+ * extended query parser hands `?q[a]=b` to a route as an object and `?q=a&q=b`
+ * as an array: neither has a `.toLowerCase`, so each threw a `TypeError` and
+ * `errorHandler` answered 500 `INTERNAL` for a caller's query string.
+ * `searchTerm` (lib/searchFilter.js) reads it now, on the rule `GET /entities`
+ * reads every one of its filters by: a non-string, an empty or a
+ * whitespace-only `q` is **no narrowing** — the whole vocabulary, sorted by
+ * name, exactly what the route answers with no `?q=` at all — and a usable one
+ * is trimmed and capped before it is scored against every name. Not a 400:
+ * that is the call `searchTerm` and `enumFilter` already record for a list.
+ *
  * A foreign or malformed id is 404, never 403 or 400, as everywhere else:
  * nothing may confirm that an id exists in another workspace.
  *
@@ -95,7 +108,9 @@ import { broadcast } from '../lib/broadcaster.js';
  *             failure here is a type silently taking the `member` default),
  *             every refusal with its status, and every frame that went out
  *             with the write that caused it (KOL-184)
- *   normal  — light, plus each read and how many rows it answered
+ *   normal  — light, plus each read and how many rows it answered, and a
+ *             `?q=` that was sent and not used, with the value it arrived as
+ *             (KOL-195) — a dropped search answers the whole list with a 200
  *   verbose — normal, plus the names and scopes those rows carry
  */
 
@@ -172,20 +187,29 @@ router.get('/', async (req, res, next) => {
     const filter = { workspaceId: req.workspaceId };
     const types = await RelationshipType.find(filter).sort({ name: 1 });
 
-    // If ?q= provided, fuzzy-filter the results
-    if (req.query.q) {
-      const q = req.query.q.toLowerCase().trim();
+    // `?q=` through `searchTerm`, never read raw: `?q[a]=b` arrives as an object
+    // and `?q=a&q=b` as an array, and `.toLowerCase()` on either was a TypeError
+    // and a 500. Null — a non-string, or nothing searchable — is no narrowing:
+    // the whole vocabulary below, as if no `?q=` had been sent (KOL-195).
+    const term = searchTerm(req.query.q);
+
+    // If a usable ?q= was provided, fuzzy-filter the results
+    if (term) {
+      const q = term.toLowerCase();
       const scored = types
         .map(t => ({ t, score: similarity(q, t.name) }))
         .filter(({ score, t }) =>
           score >= 0.3 || t.name.toLowerCase().includes(q)
         )
         .sort((a, b) => b.score - a.score);
-      log('normal', `GET /relationship-types?q=${req.query.q} -> ${scored.length} of ${types.length} row(s)`);
+      log('normal', `GET /relationship-types?q=${term} -> ${scored.length} of ${types.length} row(s)`);
       log('verbose', `matched: ${scored.map(({ t }) => `${t.name} (${t.scope})`).join(', ') || '(none)'}`);
       return res.json(scored.map(({ t }) => t));
     }
 
+    if (req.query.q !== undefined && req.query.q !== '') {
+      log('normal', `GET /relationship-types: ?q= not applied — not a searchable string, so this answers the whole vocabulary (source: the request's query string, q=${JSON.stringify(req.query.q)})`);
+    }
     log('normal', `GET /relationship-types -> ${types.length} row(s)`);
     log('verbose', `rows: ${types.map(t => `${t.name} (${t.scope})`).join(', ') || '(none)'}`);
     res.json(types);

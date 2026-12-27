@@ -128,7 +128,7 @@ import { logCreate, logUpdate } from '../lib/changeLogger.js';
 import { openQuestionsIn } from '../lib/scopedPopulate.js';
 import { registeredCategories } from '../lib/entityTypeRegistry.js';
 import { objectIdParam } from '../middleware/objectId.js';
-import { boundedInteger, idCursor } from '../lib/searchFilter.js';
+import { boundedInteger, enumFilter, idCursor } from '../lib/searchFilter.js';
 import { DEFAULT_HISTORY_RETENTION_DAYS, retentionDaysFor } from '../lib/historyRetention.js';
 
 const router = Router({ mergeParams: true });
@@ -178,29 +178,14 @@ export const ACTIVITY_HORIZON_DAYS = DEFAULT_HISTORY_RETENTION_DAYS;
  * The two filters, read off the model rather than retyped, so a value the enum
  * gains later is accepted here without a second edit — the same derivation
  * `SCOPES` uses in routes/relationshipTypes.js.
+ *
+ * Each is read through `enumFilter` (lib/searchFilter.js), which was written
+ * here for these two and moved beside `searchTerm` when `GET /open-questions`
+ * needed the same reader for `?status=` (KOL-195): anything that is not one of
+ * these is *no filter* — the unfiltered feed — not a refusal.
  */
 export const ACTOR_TYPES = ChangeLog.schema.path('actorType').enumValues;
 export const CHANGE_TYPES = ChangeLog.schema.path('changeType').enumValues;
-
-/**
- * A caller-supplied query-string value normalized into one of `allowed`, on the
- * typing rule `searchTerm` and `boundedInteger` apply (lib/searchFilter.js,
- * KOL-044/KOL-067): the extended query parser hands `?actorType[$ne]=user` to
- * the route as an object and `?actorType=user&actorType=mcp` as an array, and
- * either reaching the filter is a query the caller wrote rather than the one
- * the route meant. Anything that is not one of `allowed` answers null, and null
- * means *no filter* — the unfiltered feed the caller would have got without the
- * parameter, not a refusal and not a filter nobody asked for.
- *
- * Refusing it with a 400 was the alternative and is the wrong one here: these
- * are a feed's facets, a client builds them from a row it is looking at, and a
- * stale one should show the caller everything rather than an error.
- */
-export function enumFilter(raw, allowed) {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  return allowed.includes(trimmed) ? trimmed : null;
-}
 
 /**
  * The fields a feed row *is* — positive, so `snapshot` (and anything added to
