@@ -83,7 +83,7 @@
     "KOL-198": {
       "order": 5,
       "title": "A workspace can only be read alphabetically: `GET /entities` has one sort, and the sidebar has no other",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-198",

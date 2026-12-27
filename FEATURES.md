@@ -81,33 +81,6 @@ registration, or removes a feature.
 
 
 
-- [x] **(KOL-198) A workspace can only be read alphabetically: `GET /entities` has one sort, and the sidebar has no other**
-  `GET /entities` sorts `{ title: 1, _id: 1 }` unconditionally and its cursor *is* that sort
-  (`server/src/routes/entities.js:145-215`), so the sidebar — the one list of a whole workspace — is alphabetical and nothing
-  else. For a graph this product's own positioning says is *maintained* rather than written once ("the model never goes
-  stale", `docs/roadmap.md` Phase 7), "what did I touch last" has no surface at all: the activity feed is a 30-day trail of
-  changelog rows, not a list of entities, and it cannot be narrowed by category or tag. `updatedAt` is already on every row
-  and already in `LIST_FIELDS` (`entities.js:100`) — the data is there and only the order is missing.
-  Build: `?sort=title|updated` on `GET /entities`, defaulting to `title` so every existing caller (the MCP tools, the chat
-  tool, the graph view, `/export`) is untouched. `updated` sorts `{ updatedAt: -1, _id: -1 }` and pages on the compound cursor
-  `/conversations` already ships for exactly this sort — copy `updatedCursor` (`server/src/routes/conversations.js:179-195`)
-  or lift it into `lib/searchFilter.js`, rather than inventing a second one; `updatedAt` is not unique and `_id` is the
-  tie-break. The sort name goes through the same typing as every other query value (see KOL-195) and an unusable one means
-  the default, not a 400. `nextAfter`'s shape follows the sort, and a cursor whose shape does not match the sort it arrives
-  with is the 400 this route already gives an unusable cursor, so a client that mixes them stops loudly instead of looping on
-  page 1. Client: a two-way control above the sidebar list, kept with the rest of the list state, passed on every page of
-  `useEntities`' walk.
-  Files: `server/src/routes/entities.js`, `server/src/routes/conversations.js` and `server/src/lib/searchFilter.js` (if the
-  cursor moves), `server/tests/http/entityList.test.js`, `client/src/composables/useEntities.js`,
-  `client/src/composables/useEntities.test.js`, `client/src/components/EntitySidebar.vue`,
-  `client/src/components/EntitySidebar.test.js`, `docs/api.md`.
-  Verify: `cd server && yarn test` with cases for `?sort=updated` ordering newest-updated first; a full cursor walk under that
-  sort returning every row exactly once; a title cursor sent with `?sort=updated` (and an updated cursor sent with the
-  default) refused 400; `?sort=` absent, unusable, or an operator object all answering the alphabetical default; and the
-  unpaged bare array unchanged. `cd client && yarn test --run`; `cd client && yarn build`.
-  Out of scope: a `{ workspaceId: 1, updatedAt: -1 }` index — an index build on a live Atlas collection is not this item's to
-  order, and `/conversations` has served its updated-sort unindexed since KOL-185; sorting by created date, category or
-  relationship count; and any per-account memory of which sort was chosen.
 
 - [ ] **(KOL-199) Two assertions the source makes about itself that its own code no longer honours**
   Both were raised by the graders under `ops/routine/reviews/` and neither has been filed since. First,
@@ -142,6 +115,33 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-198) A workspace can only be read alphabetically: `GET /entities` has one sort, and the sidebar has no other** (routine 2026-12-27, e5d4c44)
+  `GET /entities` sorts `{ title: 1, _id: 1 }` unconditionally and its cursor *is* that sort
+  (`server/src/routes/entities.js:145-215`), so the sidebar — the one list of a whole workspace — is alphabetical and nothing
+  else. For a graph this product's own positioning says is *maintained* rather than written once ("the model never goes
+  stale", `docs/roadmap.md` Phase 7), "what did I touch last" has no surface at all: the activity feed is a 30-day trail of
+  changelog rows, not a list of entities, and it cannot be narrowed by category or tag. `updatedAt` is already on every row
+  and already in `LIST_FIELDS` (`entities.js:100`) — the data is there and only the order is missing.
+  Build: `?sort=title|updated` on `GET /entities`, defaulting to `title` so every existing caller (the MCP tools, the chat
+  tool, the graph view, `/export`) is untouched. `updated` sorts `{ updatedAt: -1, _id: -1 }` and pages on the compound cursor
+  `/conversations` already ships for exactly this sort — copy `updatedCursor` (`server/src/routes/conversations.js:179-195`)
+  or lift it into `lib/searchFilter.js`, rather than inventing a second one; `updatedAt` is not unique and `_id` is the
+  tie-break. The sort name goes through the same typing as every other query value (see KOL-195) and an unusable one means
+  the default, not a 400. `nextAfter`'s shape follows the sort, and a cursor whose shape does not match the sort it arrives
+  with is the 400 this route already gives an unusable cursor, so a client that mixes them stops loudly instead of looping on
+  page 1. Client: a two-way control above the sidebar list, kept with the rest of the list state, passed on every page of
+  `useEntities`' walk.
+  Files: `server/src/routes/entities.js`, `server/src/routes/conversations.js` and `server/src/lib/searchFilter.js` (if the
+  cursor moves), `server/tests/http/entityList.test.js`, `client/src/composables/useEntities.js`,
+  `client/src/composables/useEntities.test.js`, `client/src/components/EntitySidebar.vue`,
+  `client/src/components/EntitySidebar.test.js`, `docs/api.md`.
+  Verify: `cd server && yarn test` with cases for `?sort=updated` ordering newest-updated first; a full cursor walk under that
+  sort returning every row exactly once; a title cursor sent with `?sort=updated` (and an updated cursor sent with the
+  default) refused 400; `?sort=` absent, unusable, or an operator object all answering the alphabetical default; and the
+  unpaged bare array unchanged. `cd client && yarn test --run`; `cd client && yarn build`.
+  Out of scope: a `{ workspaceId: 1, updatedAt: -1 }` index — an index build on a live Atlas collection is not this item's to
+  order, and `/conversations` has served its updated-sort unindexed since KOL-185; sorting by created date, category or
+  relationship count; and any per-account memory of which sort was chosen.
 - [x] **(KOL-197) The chat panel is 380px wide on every screen, and nothing can move it** (routine 2026-12-27, 55b4eed)
   KOL-190 gave the list/detail boundary a focusable `role="separator"` moved by a drag, by the arrow keys and by `Home`/`End`,
   with the width a clamped percentage kept per browser (`client/src/composables/useSplitWidth.js`,
