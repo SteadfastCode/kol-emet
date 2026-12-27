@@ -603,7 +603,10 @@
           <!-- The registry's only screen (KOL-158). Mounted only while Settings shows, like the
                groups above, but it fetches nothing: it reads and patches the shared registry
                `useEntityTypes` already holds, which is what repaints the pills behind Settings.
-               `changed` fires for a rename alone — the one write here that moves entities. -->
+               `changed` fires for both writes that retire a name: a rename as `{ from, to }` and a
+               remove as `{ from, to: null }` (KOL-167). Only the rename refetches the entity list
+               — it is the one write here that moves entities — but either leaves a category filter
+               standing on a name that is gone, which `onEntityTypesChanged` repairs for both. -->
           <EntityTypeSettings
             v-if="settingsVisible"
             :can-write="canWrite"
