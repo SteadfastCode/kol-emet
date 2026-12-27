@@ -83,7 +83,7 @@
     "KOL-195": {
       "order": 5,
       "title": "Two list routes take the caller's query-string value raw, which is the one rule their own files state",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-195",

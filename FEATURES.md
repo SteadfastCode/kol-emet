@@ -78,36 +78,6 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [x] **(KOL-195) Two list routes take the caller's query-string value raw, which is the one rule their own files state**
-  `searchTerm`, `boundedInteger` and `idCursor` (`server/src/lib/searchFilter.js`) exist because Express's extended query
-  parser hands `?x[$ne]=y` to a route as an object and `?x=a&x=b` as an array, and "a non-string must be no filter rather
-  than a filter the caller wrote" is stated over every filter the entity list builds (`server/src/routes/entities.js:165-175`).
-  Two list routes skip it. `server/src/routes/openQuestions.js:88` is `if (req.query.status) filter.status = req.query.status;`
-  — two lines above the comment that explains the rule for `?limit=`, in a file that imports `boundedInteger, idCursor` from
-  `searchFilter.js` and not `searchTerm`. So `?status[$regex]=^o` filters a workspace's questions by a regex the caller
-  compiled on the server, `?status[$exists]=false` answers rows the status pills can never ask for, and
-  `?status=open&status=resolved` arrives as an array, which Mongo reads as an exact-array match against a string field and
-  answers zero rows with nothing saying why. `server/src/routes/relationshipTypes.js:176-177` is `req.query.q.toLowerCase()`:
-  a non-string has no `.toLowerCase`, so `?q[a]=b` throws a TypeError that `errorHandler` maps to `500 INTERNAL`, where the
-  sibling registry's identical route does `String(req.query.q)` (`server/src/routes/entityTypes.js:367`) and answers 200.
-  That is KOL-170's defect — a non-string where three places call it a 400 — in the GET that item never covered.
-  Build: move `enumFilter` out of `server/src/routes/changelog.js:183`, where it already is, exported, and doing exactly this
-  job for `?actorType=`/`?changeType=`, into `lib/searchFilter.js` beside `searchTerm`, and have changelog import it. Filter
-  open questions with `enumFilter(req.query.status, OpenQuestion.schema.path('status').enumValues)` — read off the model the
-  way `ACTOR_TYPES` is (`changelog.js:166`), so a status the enum gains later needs no second edit — with an unusable value
-  meaning *no filter*, the unfiltered list, which is the call `enumFilter`'s own doc block records for a list's facets. Give
-  `?q=` on both registries one shape, `searchTerm` (trimmed, capped, non-string → null → no narrowing), so the relationship
-  vocabulary answers the whole list instead of a 500.
-  Files: `server/src/lib/searchFilter.js`, `server/src/routes/changelog.js`, `server/src/routes/openQuestions.js`,
-  `server/src/routes/relationshipTypes.js`, `server/tests/unit/searchFilter.test.js`,
-  `server/tests/http/openQuestionList.test.js`, `server/tests/http/relationshipTypes.test.js`, `docs/api.md`.
-  Verify: `cd server && yarn test` with cases for `?status[$ne]=resolved`, `?status[$regex]=.`, `?status=open&status=resolved`
-  and `?status=nonsense` each answering the unfiltered list rather than a filter the caller wrote; `?status=resolved` still
-  narrowing; `?q[a]=b` and `?q=a&q=b` on `/relationship-types` answering 200 with the whole vocabulary; `?q=owns` still
-  ranking. `cd client && yarn test --run`; `cd client && yarn build`.
-  Out of scope: `?q=` on `/entity-types`, which already goes through `String` and whose fuzzy ranking is its own question;
-  turning any of these into a 400 — every one of them is "no filter", which is the call `enumFilter` already records; and the
-  text index on block data the wishlist wants, which is an Atlas index change.
 
 - [ ] **(KOL-196) Selection mode can tag a dozen entities and re-type none of them**
   KOL-192 built the sidebar's selection mode and `POST /tags/bulk`, and `docs/wishlist.md` records what it left: "Still open
@@ -226,6 +196,36 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-195) Two list routes take the caller's query-string value raw, which is the one rule their own files state** (routine 2026-12-26, 8fc50bd)
+  `searchTerm`, `boundedInteger` and `idCursor` (`server/src/lib/searchFilter.js`) exist because Express's extended query
+  parser hands `?x[$ne]=y` to a route as an object and `?x=a&x=b` as an array, and "a non-string must be no filter rather
+  than a filter the caller wrote" is stated over every filter the entity list builds (`server/src/routes/entities.js:165-175`).
+  Two list routes skip it. `server/src/routes/openQuestions.js:88` is `if (req.query.status) filter.status = req.query.status;`
+  — two lines above the comment that explains the rule for `?limit=`, in a file that imports `boundedInteger, idCursor` from
+  `searchFilter.js` and not `searchTerm`. So `?status[$regex]=^o` filters a workspace's questions by a regex the caller
+  compiled on the server, `?status[$exists]=false` answers rows the status pills can never ask for, and
+  `?status=open&status=resolved` arrives as an array, which Mongo reads as an exact-array match against a string field and
+  answers zero rows with nothing saying why. `server/src/routes/relationshipTypes.js:176-177` is `req.query.q.toLowerCase()`:
+  a non-string has no `.toLowerCase`, so `?q[a]=b` throws a TypeError that `errorHandler` maps to `500 INTERNAL`, where the
+  sibling registry's identical route does `String(req.query.q)` (`server/src/routes/entityTypes.js:367`) and answers 200.
+  That is KOL-170's defect — a non-string where three places call it a 400 — in the GET that item never covered.
+  Build: move `enumFilter` out of `server/src/routes/changelog.js:183`, where it already is, exported, and doing exactly this
+  job for `?actorType=`/`?changeType=`, into `lib/searchFilter.js` beside `searchTerm`, and have changelog import it. Filter
+  open questions with `enumFilter(req.query.status, OpenQuestion.schema.path('status').enumValues)` — read off the model the
+  way `ACTOR_TYPES` is (`changelog.js:166`), so a status the enum gains later needs no second edit — with an unusable value
+  meaning *no filter*, the unfiltered list, which is the call `enumFilter`'s own doc block records for a list's facets. Give
+  `?q=` on both registries one shape, `searchTerm` (trimmed, capped, non-string → null → no narrowing), so the relationship
+  vocabulary answers the whole list instead of a 500.
+  Files: `server/src/lib/searchFilter.js`, `server/src/routes/changelog.js`, `server/src/routes/openQuestions.js`,
+  `server/src/routes/relationshipTypes.js`, `server/tests/unit/searchFilter.test.js`,
+  `server/tests/http/openQuestionList.test.js`, `server/tests/http/relationshipTypes.test.js`, `docs/api.md`.
+  Verify: `cd server && yarn test` with cases for `?status[$ne]=resolved`, `?status[$regex]=.`, `?status=open&status=resolved`
+  and `?status=nonsense` each answering the unfiltered list rather than a filter the caller wrote; `?status=resolved` still
+  narrowing; `?q[a]=b` and `?q=a&q=b` on `/relationship-types` answering 200 with the whole vocabulary; `?q=owns` still
+  ranking. `cd client && yarn test --run`; `cd client && yarn build`.
+  Out of scope: `?q=` on `/entity-types`, which already goes through `String` and whose fuzzy ranking is its own question;
+  turning any of these into a 400 — every one of them is "no filter", which is the call `enumFilter` already records; and the
+  text index on block data the wishlist wants, which is an Atlas index change.
 - [x] **(KOL-019) Lift the ChangeLog 30-day TTL for versioned workspaces** (routine 2026-12-26, fc32882)
   `server/src/models/ChangeLog.js` indexes `createdAt` with `expireAfterSeconds` = 30 days; the Decision Log says history cannot
   expire once versioning is the product. Needs a data decision (per-workspace flag, partial TTL index, or archive collection) — an
