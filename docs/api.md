@@ -310,7 +310,7 @@ re-densified server-side.
 Until KOL-198 this route sorted `{ title: 1, _id: 1 }` unconditionally and its cursor *was* that
 sort, so the sidebar — the one list of a whole workspace — was alphabetical and nothing else. For a
 graph that is *maintained* rather than written once, "what did I touch last" had no surface:
-[`/activity`](#changelog--history) is a 30-day trail of changelog rows rather than a list of
+[`/activity`](#changelog--history) is a trail of changelog rows rather than a list of
 entities, and it narrows by neither category nor tag.
 
 | `?sort=` | Order | Cursor (`nextAfter`, and `?after[…]=`) |
@@ -627,7 +627,7 @@ an open question's history is not recorded and a deleted one cannot be rolled ba
 
 | Method | Route | Description |
 |--------|-------|-------------|
-| GET | `/entities/:id/history` | Recent changes for an entity (newest first, ≤50, ≤30 days; TTL). An entry whose `snapshot.category` names an entity type the workspace no longer has also carries `snapshotCategoryMissing: true` — see below |
+| GET | `/entities/:id/history` | Recent changes for an entity (newest first, ≤50, and as far back as this workspace keeps history — `historyRetentionDays`, 30 days by default and `null` for a workspace that keeps everything; KOL-019). An entry whose `snapshot.category` names an entity type the workspace no longer has also carries `snapshotCategoryMissing: true` — see below |
 | POST | `/entities/:id/rollback/:logId` | Restore the entity from a log entry's snapshot (`requireActor`). Body `{ category? }`. **200** with the entity for a live one; **201** when the entry is a `deleted` one and the entity had to be recreated — see below |
 | GET | `/deleted` | The deleted entities this workspace can still put back — see below |
 | GET | `/activity` | The workspace's whole change trail, newest first, a page at a time. `?limit=`, `?after=`, `?actorType=`, `?changeType=` — see below |
@@ -657,9 +657,11 @@ snapshots — is the KOL-059 Decision Log entry in `kol_emet_spec.md`.
 ### Restoring a deleted entity
 
 `DELETE /entities/:id` removes the document, and `logDelete` keeps the whole
-thing in the `deleted` entry's snapshot for the `ChangeLog` TTL's 30 days. The
-same rollback route puts it back: on a **`deleted`** entry whose entity is gone
-it *recreates* the document rather than updating one.
+thing in the `deleted` entry's snapshot for as long as this workspace keeps
+history — its `historyRetentionDays`, 30 days by default and forever for a
+workspace that has lifted it (KOL-019). The same rollback route puts it back:
+on a **`deleted`** entry whose entity is gone it *recreates* the document
+rather than updating one.
 
 - **201** with the entity. It comes back at its original `_id` (so an open
   question's `entry_ids`, a bookmarked URL and anything else holding that id
