@@ -79,7 +79,7 @@ registration, or removes a feature.
   for `diff-policy`).
 
 
-- [ ] **(KOL-196) Selection mode can tag a dozen entities and re-type none of them**
+- [x] **(KOL-196) Selection mode can tag a dozen entities and re-type none of them**
   KOL-192 built the sidebar's selection mode and `POST /tags/bulk`, and `docs/wishlist.md` records what it left: "Still open
   on the same theme: bulk delete, bulk category change and bulk relationship writes." Bulk *category* is the one Phase 6 made
   unavoidable: entity types are per-workspace now, so adding a type to a workspace that already holds three hundred entities

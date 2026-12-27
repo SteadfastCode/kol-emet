@@ -80,13 +80,13 @@
       "runId": null,
       "lastFail": null
     },
-    "KOL-195": {
+    "KOL-196": {
       "order": 5,
-      "title": "Two list routes take the caller's query-string value raw, which is the one rule their own files state",
-      "status": "done",
+      "title": "Selection mode can tag a dozen entities and re-type none of them",
+      "status": "claimed",
       "attempts": 1,
       "cluster": null,
-      "branch": "routine/item/KOL-195",
+      "branch": "routine/item/KOL-196",
       "dependsOn": [],
       "needsHuman": false,
       "proposed": false,
@@ -94,30 +94,12 @@
       "distribute": null,
       "coldReview": false,
       "notBefore": null,
-      "claimedAtUtc": "2026-12-27T01:12:53.490Z",
+      "claimedAtUtc": "2026-12-27T01:22:09.981Z",
       "runId": "2026-12-27T01:12:25.055Z",
       "lastFail": null
     },
-    "KOL-196": {
-      "order": 6,
-      "title": "Selection mode can tag a dozen entities and re-type none of them",
-      "status": "pending",
-      "attempts": 0,
-      "cluster": null,
-      "branch": null,
-      "dependsOn": [],
-      "needsHuman": false,
-      "proposed": false,
-      "priority": false,
-      "distribute": null,
-      "coldReview": false,
-      "notBefore": null,
-      "claimedAtUtc": null,
-      "runId": null,
-      "lastFail": null
-    },
     "KOL-197": {
-      "order": 7,
+      "order": 6,
       "title": "The chat panel is 380px wide on every screen, and nothing can move it",
       "status": "pending",
       "attempts": 0,
@@ -135,7 +117,7 @@
       "lastFail": null
     },
     "KOL-198": {
-      "order": 8,
+      "order": 7,
       "title": "A workspace can only be read alphabetically: `GET /entities` has one sort, and the sidebar has no other",
       "status": "pending",
       "attempts": 0,
@@ -153,7 +135,7 @@
       "lastFail": null
     },
     "KOL-199": {
-      "order": 9,
+      "order": 8,
       "title": "Two assertions the source makes about itself that its own code no longer honours",
       "status": "pending",
       "attempts": 0,
@@ -168,6 +150,24 @@
       "notBefore": null,
       "claimedAtUtc": null,
       "runId": null,
+      "lastFail": null
+    },
+    "KOL-195": {
+      "order": null,
+      "title": "Two list routes take the caller's query-string value raw, which is the one rule their own files state",
+      "status": "done",
+      "attempts": 1,
+      "cluster": null,
+      "branch": "routine/item/KOL-195",
+      "dependsOn": [],
+      "needsHuman": false,
+      "proposed": false,
+      "priority": false,
+      "distribute": null,
+      "coldReview": false,
+      "notBefore": null,
+      "claimedAtUtc": "2026-12-27T01:12:53.490Z",
+      "runId": "2026-12-27T01:12:25.055Z",
       "lastFail": null
     },
     "KOL-019": {
