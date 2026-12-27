@@ -81,7 +81,7 @@ registration, or removes a feature.
 
 
 
-- [ ] **(KOL-198) A workspace can only be read alphabetically: `GET /entities` has one sort, and the sidebar has no other**
+- [x] **(KOL-198) A workspace can only be read alphabetically: `GET /entities` has one sort, and the sidebar has no other**
   `GET /entities` sorts `{ title: 1, _id: 1 }` unconditionally and its cursor *is* that sort
   (`server/src/routes/entities.js:145-215`), so the sidebar — the one list of a whole workspace — is alphabetical and nothing
   else. For a graph this product's own positioning says is *maintained* rather than written once ("the model never goes
