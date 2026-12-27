@@ -82,7 +82,7 @@ registration, or removes a feature.
 
 
 
-- [ ] **(KOL-199) Two assertions the source makes about itself that its own code no longer honours**
+- [x] **(KOL-199) Two assertions the source makes about itself that its own code no longer honours**
   Both were raised by the graders under `ops/routine/reviews/` and neither has been filed since. First,
   `server/src/routes/changelog.js:159` is `export const ACTIVITY_HORIZON_DAYS = 30;` under a comment reading "It is the
   `ChangeLog` TTL (models/ChangeLog.js) and nothing else", while the TTL is typed independently as

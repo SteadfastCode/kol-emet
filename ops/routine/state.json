@@ -80,8 +80,26 @@
       "runId": null,
       "lastFail": null
     },
-    "KOL-198": {
+    "KOL-199": {
       "order": 5,
+      "title": "Two assertions the source makes about itself that its own code no longer honours",
+      "status": "claimed",
+      "attempts": 1,
+      "cluster": null,
+      "branch": "routine/item/KOL-199",
+      "dependsOn": [],
+      "needsHuman": false,
+      "proposed": false,
+      "priority": false,
+      "distribute": null,
+      "coldReview": false,
+      "notBefore": null,
+      "claimedAtUtc": "2026-12-27T16:02:31.921Z",
+      "runId": "2026-12-27T15:17:43.207Z",
+      "lastFail": null
+    },
+    "KOL-198": {
+      "order": null,
       "title": "A workspace can only be read alphabetically: `GET /entities` has one sort, and the sidebar has no other",
       "status": "done",
       "attempts": 1,
@@ -96,24 +114,6 @@
       "notBefore": null,
       "claimedAtUtc": "2026-12-27T15:44:24.426Z",
       "runId": "2026-12-27T15:17:43.207Z",
-      "lastFail": null
-    },
-    "KOL-199": {
-      "order": 6,
-      "title": "Two assertions the source makes about itself that its own code no longer honours",
-      "status": "pending",
-      "attempts": 0,
-      "cluster": null,
-      "branch": null,
-      "dependsOn": [],
-      "needsHuman": false,
-      "proposed": false,
-      "priority": false,
-      "distribute": null,
-      "coldReview": false,
-      "notBefore": null,
-      "claimedAtUtc": null,
-      "runId": null,
       "lastFail": null
     },
     "KOL-197": {
