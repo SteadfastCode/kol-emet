@@ -46,6 +46,9 @@ import {
   SINGLE_COLUMN_QUERY, SPLIT_DEFAULT_PCT, SPLIT_MAX_PCT, SPLIT_MIN_PCT, SPLIT_STEP_PCT,
   SPLIT_STORAGE_KEY,
 } from '../composables/useSplitWidth.js';
+// The chat panel's key, for the one case that proves the two panes stayed apart when they
+// started sharing an implementation (KOL-197).
+import { CHAT_STORAGE_KEY } from '../composables/useChatWidth.js';
 
 // The layout now holds a window-level keydown listener (KOL-063), so a wrapper
 // left mounted keeps answering keys for the rest of the file. Unmount them all.
@@ -64,6 +67,7 @@ beforeEach(() => {
   // would otherwise hand its width to every mount after it.
   localStorage.setItem('SPLIT_LOG_LEVEL', 'off');
   localStorage.removeItem('SPLIT_WIDTH_PCT');
+  localStorage.removeItem(CHAT_STORAGE_KEY);
 });
 
 const { entities, loadEntities, selectEntity, realEntities, stubbedEntities } = vi.hoisted(() => ({
@@ -3942,6 +3946,20 @@ describe('WikiLayout list/detail split', () => {
 
     expect(splitWidth(wrapper)).toBe(`${SPLIT_DEFAULT_PCT}%`);
     expect(localStorage.getItem(SPLIT_STORAGE_KEY)).toBe(String(SPLIT_MAX_PCT + 20));
+  });
+
+  it('keeps its own stored width now that the chat panel shares the machinery', async () => {
+    // One composable moves both edges since KOL-197, and two storage keys are what keep them
+    // apart: a chat panel someone dragged to 70% must not decide where the split comes up.
+    localStorage.setItem(CHAT_STORAGE_KEY, '70');
+
+    const wrapper = await openSplit();
+    expect(splitWidth(wrapper)).toBe(`${SPLIT_DEFAULT_PCT}%`);
+
+    await dragTo(wrapper, 500);
+
+    expect(localStorage.getItem(SPLIT_STORAGE_KEY)).toBe('50');
+    expect(localStorage.getItem(CHAT_STORAGE_KEY)).toBe('70');
   });
 
   it('is not rendered in the mobile single-column mode, where there is no split', async () => {

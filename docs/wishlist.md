@@ -17,7 +17,15 @@ Unordered backlog of ideas and nice-to-haves. Not committed to, just captured.
 - Resize handle on the list/panel split boundary — ✅ shipped 2026-12-22 (KOL-190): a focusable
   `role="separator"` on the boundary, moved by a drag, by the arrow keys one step per press and by
   `Home`/`End` to each bound, with the width a percentage on the layout root clamped to 15–75% and
-  kept per browser in `localStorage`. **Resizing the chat panel, the generator overlay and the
+  kept per browser in `localStorage`. The chat panel's left edge followed 2026-12-27 (KOL-197):
+  the same three gestures on the same four rules, 20–80% of the window with 30% the default
+  (today's 380px at 1280), stored under `CHAT_WIDTH_PCT`. The machinery was generalized rather
+  than copied — `composables/usePaneWidth.js` is parameterized by the track (an element, or the
+  viewport for a `position: fixed` pane) and the edge the pane grows from, and `useSplitWidth.js`
+  and `useChatWidth.js` are its two configurations, so the clamp-and-store rules exist once. The
+  conversation sidebar is an inset of the panel now (`sidebar-open` adds its 180px to the stored
+  width instead of replacing it with 560px), and the layout's `margin-right` on the detail panel
+  reads the published width instead of a hard 380px. **Resizing the generator overlay and the
   graph is still open**, as is a per-account width (that one needs the user-preferences surface the
   shortcuts half of KOL-072 is still waiting on)
 - Entry detail panel — full styling polish pass (in progress)
