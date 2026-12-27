@@ -765,3 +765,87 @@ describe('EntitySidebar bulk category', () => {
     expect(wrapper.find('.selection-select').exists()).toBe(false);
   });
 });
+
+/**
+ * The list's order control (KOL-198). `GET /entities` served one order until this item, so the
+ * sidebar — the one list of a whole workspace — could be read alphabetically and no other way.
+ *
+ * The press has to re-walk the workspace, which this component does not do: it takes the current
+ * order as a prop and emits the one that was asked for. So what is pinned here is the control's
+ * own contract — both orders offered, the current one marked as pressed for a reader who cannot
+ * see which button is highlighted, the name on the wire emitted verbatim, and the control present
+ * whatever else the sidebar is showing.
+ *
+ * Falsification: derive the active button from a local ref instead of the prop and the "follows
+ * the prop" case fails; emit a label instead of the wire value and the emit case does; drop
+ * `aria-pressed` and the state is visible to nobody using a screen reader, which the third case
+ * is there to notice.
+ */
+describe('EntitySidebar list order', () => {
+  const buttons = (wrapper) => wrapper.findAll('.list-order .order-btn');
+
+  it('offers both orders, alphabetical first', async () => {
+    const wrapper = mountSidebar();
+    await flushPromises();
+
+    expect(buttons(wrapper).map((b) => b.text())).toEqual(['A–Z', 'Recent']);
+  });
+
+  it('marks the order the list is actually in, from the prop', async () => {
+    const alphabetical = mountSidebar({ sort: 'title' });
+    await flushPromises();
+    expect(buttons(alphabetical).map((b) => b.attributes('aria-pressed'))).toEqual(['true', 'false']);
+    expect(buttons(alphabetical)[0].classes()).toContain('active');
+
+    const recent = mountSidebar({ sort: 'updated' });
+    await flushPromises();
+    expect(buttons(recent).map((b) => b.attributes('aria-pressed'))).toEqual(['false', 'true']);
+    expect(buttons(recent)[1].classes()).toContain('active');
+  });
+
+  it('defaults to the alphabetical order the route answers when no prop is given', async () => {
+    const wrapper = mountSidebar();
+    await flushPromises();
+
+    expect(buttons(wrapper)[0].attributes('aria-pressed')).toBe('true');
+  });
+
+  it('emits the wire value of the order that was pressed, not its label', async () => {
+    const wrapper = mountSidebar({ sort: 'title' });
+    await flushPromises();
+
+    await buttons(wrapper)[1].trigger('click');
+
+    // `ENTITY_SORTS` in api/entities.js, which are the values `GET /entities?sort=` takes.
+    expect(wrapper.emitted('set-sort')).toEqual([['updated']]);
+  });
+
+  it('lets the order the list is already in be pressed again — the composable is what no-ops', async () => {
+    const wrapper = mountSidebar({ sort: 'updated' });
+    await flushPromises();
+
+    await buttons(wrapper)[1].trigger('click');
+
+    expect(wrapper.emitted('set-sort')).toEqual([['updated']]);
+  });
+
+  it('names the group and each order, for a reader who cannot see which button is lit', async () => {
+    const wrapper = mountSidebar();
+    await flushPromises();
+
+    expect(wrapper.get('.list-order').attributes('role')).toBe('group');
+    expect(wrapper.get('.list-order').attributes('aria-label')).toMatch(/order/i);
+    for (const button of buttons(wrapper)) expect(button.attributes('title')).toMatch(/order the list/i);
+  });
+
+  it('stays on screen for a viewer, and over an empty workspace', async () => {
+    // Ordering is a read. Nothing here is gated on `canWrite`, unlike `+ New`, `Draft` and Select.
+    const viewer = mountSidebar({ canWrite: false });
+    await flushPromises();
+    expect(buttons(viewer)).toHaveLength(2);
+
+    const empty = mountSidebar({ entities: [] });
+    await flushPromises();
+    expect(buttons(empty)).toHaveLength(2);
+  });
+});

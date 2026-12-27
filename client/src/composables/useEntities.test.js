@@ -24,17 +24,33 @@
  *   awaits is `addEntity`, which would have reported a create that worked as a
  *   failure.
  *
+ *   The order the walk asks for is the composable's, not the call site's
+ *   (KOL-198). `loadEntities` is started from a dozen places in the layout and
+ *   none of them names a sort, so a sort held anywhere but here is a list that
+ *   reverts to alphabetical the next time a draft apply or a live-sync frame
+ *   reloads it. Every page of a walk asks for the same one, because a cursor
+ *   is a position in *an* order and the route refuses one whose shape does not
+ *   match the sort it arrives with.
+ *
  * Falsification: clear `sidebarLoading` after the loop and the first case
  * fails; drop the `token !== loadToken` guard and the overlap case shows five
  * rows; wrap the walk in a `catch` that empties the list and the failure case
  * fails; leave `loadError` unset, or set it from a superseded run, and the
- * last three do.
+ * next three do; re-read the sort ref per page instead of once per walk and
+ * the mid-walk case sends two orders down one cursor chain.
  */
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 
 const { getEntityPage, getEntity } = vi.hoisted(() => ({ getEntityPage: vi.fn(), getEntity: vi.fn() }));
 vi.mock('../api/entities.js', () => ({
   ENTITY_PAGE_SIZE: 200,
+  // The sort names are the wire values (KOL-198), so the mock carries the real
+  // ones rather than placeholders: a composable that sent something else would
+  // be sending it to the route.
+  ENTITY_SORT_TITLE: 'title',
+  ENTITY_SORT_UPDATED: 'updated',
+  ENTITY_SORTS: ['title', 'updated'],
+  ENTITY_SORT_DEFAULT: 'title',
   getEntityPage, getEntity,
   createEntity: vi.fn(), updateEntity: vi.fn(), deleteEntity: vi.fn(),
 }));
@@ -73,8 +89,8 @@ describe('useEntities paged load', () => {
 
     expect(entities.value.map((e) => e.title)).toEqual(['Aqueduct', 'Brakeman', 'Coupling']);
     expect(getEntityPage.mock.calls.map((c) => c[0])).toEqual([
-      { limit: 200, after: null },
-      { limit: 200, after: CURSOR },
+      { limit: 200, after: null, sort: 'title' },
+      { limit: 200, after: CURSOR, sort: 'title' },
     ]);
   });
 
@@ -489,5 +505,147 @@ describe('useEntities patchEntities', () => {
       expect(api.patchEntities(payload, 'a test')).toBe(0);
       expect(api.entities.value).toBe(before);
     }
+  });
+});
+
+/**
+ * The list's order (KOL-198) — `sort` and `setSort`.
+ *
+ * `GET /entities` served one order until this item, so the sidebar could only be read
+ * alphabetically. The sort is the *server's* — a page is a position in the server's order, so the
+ * loaded rows are not a set that can be re-sorted in the browser into the one the reader asked for
+ * (the first 200 rows alphabetically are not the 200 most recently updated). Choosing an order is
+ * therefore a fresh walk, and the thing to pin is that every page of it asks for the same one.
+ *
+ * Falsification: re-sort `entities.value` instead of reloading and the re-walk case fails; pass the
+ * sort per call site instead of holding it here and the "a later load keeps the order" case does;
+ * send a name the route does not serve and the guard case does; re-read the ref inside the loop and
+ * the mid-walk case sends `updated` down a cursor chain that started under `title`.
+ */
+describe('useEntities sort', () => {
+  beforeEach(() => {
+    getEntityPage.mockReset();
+    localStorage.setItem('ENTITY_LOAD_LOG_LEVEL', 'off');
+  });
+
+  afterEach(() => localStorage.clear());
+
+  it('starts alphabetical — the order the route answers when nothing asks', async () => {
+    getEntityPage.mockResolvedValueOnce({ items: PAGE_1, nextAfter: null, total: 2 });
+
+    const { sort, loadEntities } = useEntities();
+    await loadEntities('a test');
+
+    expect(sort.value).toBe('title');
+    expect(getEntityPage.mock.calls[0][0].sort).toBe('title');
+  });
+
+  it('re-walks the workspace when the order changes, rather than re-sorting what is loaded', async () => {
+    getEntityPage
+      .mockResolvedValueOnce({ items: PAGE_1, nextAfter: null, total: 2 })
+      .mockResolvedValueOnce({ items: [...PAGE_2, ...PAGE_1], nextAfter: null, total: 3 });
+
+    const api = useEntities();
+    await api.loadEntities('a test');
+    expect(api.entities.value.map((e) => e.title)).toEqual(['Aqueduct', 'Brakeman']);
+
+    expect(await api.setSort('updated', 'a test')).toBe(true);
+
+    expect(api.sort.value).toBe('updated');
+    expect(getEntityPage).toHaveBeenCalledTimes(2);
+    expect(getEntityPage.mock.calls[1][0]).toEqual({ limit: 200, after: null, sort: 'updated' });
+    // The rows are the server's answer in the server's order, not a browser re-sort of page one.
+    expect(api.entities.value.map((e) => e.title)).toEqual(['Coupling', 'Aqueduct', 'Brakeman']);
+  });
+
+  it('asks every page of the walk for the same order, and sends the cursor back verbatim', async () => {
+    const UPDATED_CURSOR = { updatedAt: '2026-01-01T00:00:03.000Z', _id: 'p3' };
+    getEntityPage
+      .mockResolvedValueOnce({ items: PAGE_1, nextAfter: null, total: 2 })
+      .mockResolvedValueOnce({ items: PAGE_2, nextAfter: UPDATED_CURSOR, total: 3 })
+      .mockResolvedValueOnce({ items: PAGE_1, nextAfter: null, total: 3 });
+
+    const api = useEntities();
+    await api.loadEntities('a test');
+    await api.setSort('updated', 'a test');
+
+    // Pages two and three are the re-walk. A cursor whose shape does not match the sort it arrives
+    // with is a 400 at the route, so both of them have to carry `updated`.
+    expect(getEntityPage.mock.calls.slice(1).map((c) => c[0])).toEqual([
+      { limit: 200, after: null, sort: 'updated' },
+      { limit: 200, after: UPDATED_CURSOR, sort: 'updated' },
+    ]);
+  });
+
+  it('keeps the chosen order for the loads nothing names a sort on', async () => {
+    getEntityPage.mockResolvedValue({ items: PAGE_1, nextAfter: null, total: 2 });
+
+    const api = useEntities();
+    await api.setSort('updated', 'a test');
+    // The layout starts these without a sort — a draft apply, a live-sync frame, a retry.
+    await api.loadEntities('another client applied a generated draft');
+
+    expect(getEntityPage.mock.calls.at(-1)[0].sort).toBe('updated');
+  });
+
+  it('a page in flight when the order changes does not land in the list the new order built', async () => {
+    const slowSecondPage = pending();
+    getEntityPage
+      .mockResolvedValueOnce({ items: PAGE_1, nextAfter: CURSOR, total: 3 })
+      .mockReturnValueOnce(slowSecondPage.promise)
+      .mockResolvedValueOnce({ items: PAGE_2, nextAfter: null, total: 1 });
+
+    const api = useEntities();
+    const alphabetical = api.loadEntities('a test');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const byRecency = api.setSort('updated', 'a test');
+    await byRecency;
+    expect(api.entities.value.map((e) => e.title)).toEqual(['Coupling']);
+
+    // The superseded walk's page finally arrives, in the order nobody is reading.
+    slowSecondPage.resolve({ items: PAGE_1, nextAfter: null, total: 3 });
+    await alphabetical;
+    expect(api.entities.value.map((e) => e.title)).toEqual(['Coupling']);
+  });
+
+  it('the same order twice is a no-op, not a reload', async () => {
+    getEntityPage.mockResolvedValue({ items: PAGE_1, nextAfter: null, total: 2 });
+
+    const api = useEntities();
+    await api.loadEntities('a test');
+
+    expect(await api.setSort('title', 'a test')).toBe(false);
+    expect(getEntityPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('a name the route does not serve is ignored rather than sent', async () => {
+    getEntityPage.mockResolvedValue({ items: PAGE_1, nextAfter: null, total: 2 });
+
+    const api = useEntities();
+    await api.loadEntities('a test');
+
+    for (const bad of ['sideways', 'Updated', '', null, undefined]) {
+      expect(await api.setSort(bad, 'a test')).toBe(false);
+    }
+    // Nothing reloaded, and the control still describes the order the list is in.
+    expect(getEntityPage).toHaveBeenCalledTimes(1);
+    expect(api.sort.value).toBe('title');
+  });
+
+  it('names the order it moved to, and what asked, in the light-tier line', async () => {
+    localStorage.setItem('ENTITY_LOAD_LOG_LEVEL', 'light');
+    getEntityPage.mockResolvedValue({ items: PAGE_1, nextAfter: null, total: 2 });
+    const spy = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    const api = useEntities();
+    await api.setSort('updated', "the sidebar's order control");
+
+    const lines = spy.mock.calls.map((c) => c.join(' '));
+    expect(lines.some((l) => l.includes('sorting the list by updated')
+      && l.includes('was title')
+      && l.includes("the sidebar's order control"))).toBe(true);
+    spy.mockRestore();
   });
 });

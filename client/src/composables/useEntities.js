@@ -1,5 +1,5 @@
 import { ref } from 'vue';
-import { getEntityPage, getEntity, createEntity, updateEntity, deleteEntity, ENTITY_PAGE_SIZE } from '../api/entities.js';
+import { getEntityPage, getEntity, createEntity, updateEntity, deleteEntity, ENTITY_PAGE_SIZE, ENTITY_SORTS, ENTITY_SORT_DEFAULT } from '../api/entities.js';
 
 /**
  * Tiered debug logging: set localStorage.ENTITY_LOAD_LOG_LEVEL to
@@ -8,7 +8,8 @@ import { getEntityPage, getEntity, createEntity, updateEntity, deleteEntity, ENT
  * in the sidebar — a row that should be there and is not looks the same whether
  * a page failed, a page was discarded as stale, or the workspace simply ends
  * there.
- *   light   — every failed page, naming the load's source, which page it was,
+ *   light   — every change of the list's order, naming what asked for it; every
+ *             failed page, naming the load's source, which page it was,
  *             and how much of the workspace was already on screen; and every
  *             failed `selectEntity`, naming where the open came from, the
  *             status, and whether the panel kept what it was showing; and
@@ -63,6 +64,22 @@ export function useEntities() {
   const detailError = ref(null);
 
   /**
+   * The order the workspace is walked in (KOL-198) — one of `ENTITY_SORTS`.
+   *
+   * It lives here, with the list it orders, rather than being a parameter of
+   * `loadEntities`: the layout starts a load from a dozen places (mount, a
+   * draft apply, a tag change, a restore, a create, a live-sync frame) and
+   * every one of them has to walk the list in the order the reader chose, so
+   * an argument at each call site is a list that silently reverts to
+   * alphabetical the next time anything else reloads it.
+   *
+   * Not persisted. Which sort a reader last chose is per-account memory this
+   * composable has nowhere to keep, and guessing at `localStorage` for it
+   * would make the sidebar open in an order nothing on screen explains.
+   */
+  const sort = ref(ENTITY_SORT_DEFAULT);
+
+  /**
    * Which `loadEntities` run owns `entities`. A load is several requests now,
    * and the layout starts one from a handful of places — mount, a draft apply,
    * a tag change, a restore, a create — so two can overlap. Without a token the
@@ -108,10 +125,17 @@ export function useEntities() {
     let after = null;
     let pageNo = 0;
     let total = null;
+    // Read once, for the whole walk: a cursor is a position in *an* order, and
+    // the server refuses one whose shape does not match the sort it arrives
+    // with. A walk that re-read the ref per page could send page 2's cursor
+    // under page 3's sort. (A sort change bumps `loadToken` and starts its own
+    // walk, so this one is already superseded by the time that could happen —
+    // this is what makes that true rather than what relies on it.)
+    const sortBy = sort.value;
 
     try {
       do {
-        const page = await getEntityPage({ limit: ENTITY_PAGE_SIZE, after });
+        const page = await getEntityPage({ limit: ENTITY_PAGE_SIZE, after, sort: sortBy });
         // A newer load has taken over; its pages are the ones that belong in
         // the list, and clearing its loading flag below is its business too.
         if (token !== loadToken) {
@@ -128,11 +152,11 @@ export function useEntities() {
         sidebarLoading.value = false;
 
         after = page.nextAfter;
-        log('normal', `load from ${source}: page ${pageNo} brought ${page.items.length} row(s), ${collected.length} of ${total ?? '?'} on screen`);
+        log('normal', `load from ${source}: page ${pageNo} brought ${page.items.length} row(s) sorted by ${sortBy}, ${collected.length} of ${total ?? '?'} on screen`);
         log('verbose', `load from ${source}: page ${pageNo} titles: ${page.items.map((e) => e.title).join(', ')}`);
       } while (after);
 
-      log('normal', `load from ${source} finished: ${collected.length} row(s) over ${pageNo} page(s)`);
+      log('normal', `load from ${source} finished: ${collected.length} row(s) over ${pageNo} page(s), sorted by ${sortBy}`);
     } catch (err) {
       // A superseded run's failure is not this list's problem: the newer run
       // owns both the rows and the banner over them.
@@ -147,10 +171,45 @@ export function useEntities() {
         total,
         source,
       };
-      log('light', `load from ${source} failed on page ${pageNo + 1} with ${collected.length} of ${total ?? '?'} row(s) on screen: ${err.message}`);
+      log('light', `load from ${source} failed on page ${pageNo + 1} (sorted by ${sortBy}) with ${collected.length} of ${total ?? '?'} row(s) on screen: ${err.message}`);
     } finally {
       if (token === loadToken) sidebarLoading.value = false;
     }
+  }
+
+  /**
+   * Re-reads the workspace in another order (KOL-198).
+   *
+   * The sort is the server's — `GET /entities?sort=` — and not a re-sort of
+   * what is loaded, because what is loaded is not the workspace: the list is
+   * walked a page at a time and a page is a position in *the server's* order,
+   * so ordering the rows in the browser would order the first N rows
+   * alphabetically-selected rather than the N most recently updated. Hence a
+   * fresh walk rather than a `[...entities.value].sort()`.
+   *
+   * A name the route does not serve is ignored here rather than sent: the
+   * server would answer the alphabetical default for it, so sending one would
+   * leave the control claiming an order the list is not in. The same press
+   * twice is a no-op rather than a reload.
+   *
+   * @param {string} next one of `ENTITY_SORTS`
+   * @param {string} source names the caller, for the log
+   * @returns {Promise<boolean>} whether the order changed and a load was run
+   */
+  async function setSort(next, source = 'unknown') {
+    if (!ENTITY_SORTS.includes(next)) {
+      log('light', `ignored a sort this route does not serve: ${JSON.stringify(next)} (source: ${source}; the list stays sorted by ${sort.value})`);
+      return false;
+    }
+    if (next === sort.value) {
+      log('normal', `the list is already sorted by ${next} (source: ${source}); nothing reloaded`);
+      return false;
+    }
+    const from = sort.value;
+    sort.value = next;
+    log('light', `sorting the list by ${next}, was ${from} (source: ${source}; the workspace is re-walked, because a page is a position in the server's order)`);
+    await loadEntities(`the list's order changed to ${next} (${source})`);
+    return true;
   }
 
   /**
@@ -306,6 +365,8 @@ export function useEntities() {
     detailLoading,
     loadError,
     detailError,
+    sort,
+    setSort,
     loadEntities,
     selectEntity,
     patchEntities,

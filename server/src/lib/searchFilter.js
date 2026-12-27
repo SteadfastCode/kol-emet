@@ -38,7 +38,10 @@
  * `?limit=` is the same caller-supplied query-string value arriving through the
  * same parser, and the answer to a value nobody wrote is the same answer.
  * `idCursor` (KOL-092) joined them on the same terms: an `?after=` is read at
- * the edge too, and two routes page over the same `_id` cursor.
+ * the edge too, and two routes page over the same `_id` cursor. `updatedCursor`
+ * (KOL-198) is the compound one beside it, for the routes sorted newest-updated
+ * first — `GET /conversations`, which wrote it, and `GET /entities?sort=updated`,
+ * which is why it is here rather than still in that route.
  *
  * `enumFilter` (KOL-195) is the fourth, and the one that arrived late: it was
  * written for `GET /activity`'s two facets and lived in routes/changelog.js,
@@ -223,4 +226,64 @@ export function idCursor(raw) {
   if (typeof raw !== 'string' || !mongoose.isValidObjectId(raw)) return error;
 
   return { after: raw };
+}
+
+/**
+ * The exact instant `res.json` hands a `Date` over as — `Date.prototype.toJSON`,
+ * which is `toISOString`. Milliseconds are optional only so that a client which
+ * re-serialized the value through something coarser still has a usable cursor;
+ * the value a route issues always carries them.
+ */
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+
+/**
+ * The `?after=` cursor for the routes whose sort is `{ updatedAt: -1, _id: -1 }`
+ * — the previous page's last row's `updatedAt` and `_id`, sent back as
+ * `?after[updatedAt]=<iso>&after[_id]=<id>`, which the extended query parser
+ * delivers as the object the response shape already describes.
+ *
+ * **Compound, where `idCursor` above is a bare id.** `/open-questions` and
+ * `/drafts` sort by `_id` alone, which is already unique, so the previous
+ * page's `_id` *is* the whole position. A newest-*updated*-first list cannot
+ * do that: `updatedAt` is not unique — two rows written in the same
+ * millisecond, or (more ordinarily) two a single `updateMany` touched, share
+ * one — so a cursor on `updatedAt` alone would let such a pair straddle a page
+ * boundary and lose one of them. `_id` rides along as the tie-break and the
+ * sort carries it too.
+ *
+ * Written for `GET /conversations` (KOL-185) and lived in that route until
+ * `GET /entities?sort=updated` (KOL-198) needed the same position. It is here
+ * now for the reason `idCursor` is: a cursor reader that lives in one route is
+ * one the next route re-derives or invents a second, subtly different version
+ * of — and two readers of the same cursor is two chances to disagree about
+ * what a page boundary is.
+ *
+ * A present-but-unusable cursor is refused rather than ignored, exactly as the
+ * id one is: dropping it would answer page 1 to a request for page 2, and a
+ * client that pages until `nextAfter` is null would then never stop. An empty
+ * `?after=` is the exception — that is a client that built a query string
+ * around a value it does not have, which is no cursor.
+ *
+ * @param {unknown} raw whatever the caller sent — an object from the extended
+ *   query parser, a bare string, a repeated parameter's array, or nothing
+ * @returns {{ after: { updatedAt: Date, _id: string }|null } | { error: string }}
+ *   `after` is null when there is no cursor; `error` is the sentence the route
+ *   answers 400 with.
+ */
+export function updatedCursor(raw) {
+  if (raw === undefined || raw === '') return { after: null };
+
+  const error = {
+    error: "after must be the previous page's nextAfter, as after[updatedAt]=<iso>&after[_id]=<id>",
+  };
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return error;
+
+  const { updatedAt, _id: id } = raw;
+  if (typeof updatedAt !== 'string' || !ISO_INSTANT.test(updatedAt)) return error;
+  // The shape above still admits 2026-13-45T99:99:99Z, which is not an instant.
+  const at = Date.parse(updatedAt);
+  if (!Number.isFinite(at)) return error;
+  if (typeof id !== 'string' || !mongoose.isValidObjectId(id)) return error;
+
+  return { after: { updatedAt: new Date(at), _id: id } };
 }
