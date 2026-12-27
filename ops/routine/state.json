@@ -75,13 +75,13 @@
       "priority": false,
       "distribute": null,
       "coldReview": false,
-      "notBefore": "2027-01-02",
+      "notBefore": null,
       "claimedAtUtc": null,
       "runId": null,
       "lastFail": null
     },
     "KOL-199": {
-      "order": 5,
+      "order": null,
       "title": "Two assertions the source makes about itself that its own code no longer honours",
       "status": "done",
       "attempts": 1,
