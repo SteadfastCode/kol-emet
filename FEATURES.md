@@ -80,7 +80,7 @@ registration, or removes a feature.
 
 
 
-- [ ] **(KOL-197) The chat panel is 380px wide on every screen, and nothing can move it**
+- [x] **(KOL-197) The chat panel is 380px wide on every screen, and nothing can move it**
   KOL-190 gave the list/detail boundary a focusable `role="separator"` moved by a drag, by the arrow keys and by `Home`/`End`,
   with the width a clamped percentage kept per browser (`client/src/composables/useSplitWidth.js`,
   `client/src/components/WikiLayout.vue:46-60`). `docs/wishlist.md` records what it left: "**Resizing the chat panel, the
