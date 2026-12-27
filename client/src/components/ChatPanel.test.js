@@ -43,12 +43,29 @@
  * now it says which, and the send button refuses a turn there would be no
  * model for. The empty state's advice changed with it, since "add API keys"
  * is advice for the one provider that has no key to add.
+ *
+ * ─── How wide the panel is, and who decides (KOL-197) ───────────────────────
+ * `.chat-panel` was `position: fixed; right: 0; width: 380px` with one
+ * `.sidebar-open { width: 560px }` step, so the surface that renders markdown,
+ * code blocks and tool output was a narrow column on a 34" monitor and most of
+ * a small laptop's screen — and the only control over it was whether the
+ * conversation list happened to be open. Its left edge is a `role="separator"`
+ * now, on the same four rules the list/detail split ships (KOL-190): a
+ * percentage rather than pixels, both bounds hard, stored per browser, and a
+ * stored value read but not trusted. Both panes share one implementation
+ * (`composables/usePaneWidth.js`), so what is pinned here is this pane's half
+ * of it — the right-hand edge's arithmetic, the sidebar staying an inset, and
+ * the width reaching the layout's margin.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import ChatPanel from './ChatPanel.vue';
 import { getProviders, streamChat } from '../api/chat.js';
 import { listConversations, CONVERSATION_PAGE_SIZE } from '../api/conversations.js';
+import {
+  CHAT_DEFAULT_PCT, CHAT_MAX_PCT, CHAT_MIN_PCT, CHAT_SIDEBAR_PX, CHAT_STEP_PCT,
+  CHAT_STORAGE_KEY, SINGLE_COLUMN_QUERY,
+} from '../composables/useChatWidth.js';
 
 vi.mock('../api/chat.js', () => ({
   getProviders: vi.fn(),
@@ -80,6 +97,11 @@ beforeEach(() => {
   vi.clearAllMocks();
   localStorage.setItem('INLINE_EDIT_LOG_LEVEL', 'off');
   localStorage.setItem('CHAT_PANEL_LOG_LEVEL', 'off');
+  // The panel's left edge logs its moves at light (KOL-197), on the same terms. The stored width
+  // goes with it: `localStorage` lives for the whole file, so a case that drags the edge would
+  // otherwise decide where the next case's panel starts.
+  localStorage.setItem('CHAT_WIDTH_LOG_LEVEL', 'off');
+  localStorage.removeItem(CHAT_STORAGE_KEY);
   getProviders.mockResolvedValue([
     { id: 'anthropic', name: 'Anthropic', defaultModel: 'a-model', models: ['a-model'] },
   ]);
@@ -374,5 +396,285 @@ describe('ChatPanel provider and model pickers', () => {
 
     await wrapper.get('.chat-input').setValue('Hello');
     expect(wrapper.get('.send-btn').attributes('disabled')).toBeUndefined();
+  });
+});
+
+/**
+ * How wide the chat panel is (KOL-197).
+ *
+ * What is pinned here is the control, not the stylesheet: a drag that moves the width and stops
+ * at both bounds, the keys that reach it without a pointer (the rule KOL-187 set for the block
+ * handle), the stored width restored on the next mount, a stored value this version will not
+ * trust, the conversation sidebar adding to that width instead of replacing it, and the one mode
+ * where the separator must not exist at all.
+ *
+ * Two things the environment does not provide, and both matter to what is being asserted:
+ *   - the panel is `position: fixed`, so the track a pointer position is a percentage of is the
+ *     *window* and not an element. jsdom's `innerWidth` is pinned to 1000 below so the arithmetic
+ *     under test is the real one against a round number.
+ *   - jsdom 26 has no `window.matchMedia` at all. Its absence reads as "not single-column", which
+ *     is what every case but the mobile one wants; the mobile case installs a stub and asserts
+ *     the panel asked for the same query the stylesheet switches on.
+ */
+const CHAT_SEPARATOR = '.chat-separator';
+const TRACK_PX = 1000;
+
+/** Mounts an open panel and lets whatever `onMounted` started settle. */
+async function openPanel({ attach = false } = {}) {
+  const wrapper = mount(ChatPanel, { props: { open: true }, ...(attach ? { attachTo: document.body } : {}) });
+  await flushPromises();
+  return wrapper;
+}
+
+/** A whole drag: down on the edge, a move, and up. `toX` is in window pixels. */
+const dragTo = async (wrapper, toX) => {
+  await wrapper.get(CHAT_SEPARATOR).trigger('pointerdown', { clientX: 400 });
+  window.dispatchEvent(new MouseEvent('pointermove', { clientX: toX }));
+  window.dispatchEvent(new MouseEvent('pointerup', { clientX: toX }));
+  await wrapper.vm.$nextTick();
+};
+
+const panelWidth = (wrapper) => wrapper.get('.chat-panel').element.style.width;
+const valueNow = (wrapper) => wrapper.get(CHAT_SEPARATOR).attributes('aria-valuenow');
+/** What `WikiLayout`'s `margin-right` reads, so the wiki is not covered by a widened panel. */
+const publishedWidth = () => document.documentElement.style.getPropertyValue('--chat-panel-width');
+
+describe('ChatPanel width', () => {
+  let realInnerWidth;
+
+  beforeEach(() => {
+    realInnerWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth');
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: TRACK_PX });
+  });
+
+  afterEach(() => {
+    if (realInnerWidth) Object.defineProperty(window, 'innerWidth', realInnerWidth);
+    delete window.matchMedia;
+    document.documentElement.style.removeProperty('--chat-panel-width');
+  });
+
+  it('names what it moves and reports the panel’s share of the window in percent', async () => {
+    const wrapper = await openPanel();
+    const separator = wrapper.get(CHAT_SEPARATOR);
+
+    expect(separator.attributes('role')).toBe('separator');
+    expect(separator.attributes('aria-orientation')).toBe('vertical');
+    // Not "Separator": the role already says that, and the name is the only place a
+    // screen-reader user is told which edge this is.
+    expect(separator.attributes('aria-label')).toMatch(/chat panel/i);
+    expect(separator.attributes('tabindex')).toBe('0');
+    expect(separator.attributes('aria-valuenow')).toBe(String(CHAT_DEFAULT_PCT));
+    expect(separator.attributes('aria-valuemin')).toBe(String(CHAT_MIN_PCT));
+    expect(separator.attributes('aria-valuemax')).toBe(String(CHAT_MAX_PCT));
+    // The announced value and the rendered one are the same number, not two.
+    expect(panelWidth(wrapper)).toBe(`${CHAT_DEFAULT_PCT}%`);
+  });
+
+  it('is absent until the panel is open', async () => {
+    const wrapper = mount(ChatPanel, { props: { open: false } });
+    await flushPromises();
+    expect(wrapper.find(CHAT_SEPARATOR).exists()).toBe(false);
+
+    await wrapper.setProps({ open: true });
+
+    expect(wrapper.find(CHAT_SEPARATOR).exists()).toBe(true);
+  });
+
+  it('a pointer drag moves the width to where the pointer is, measured from the right', async () => {
+    const wrapper = await openPanel();
+
+    // The panel is anchored to the right edge: a pointer 400px into a 1000px window leaves 600px
+    // of panel, not 400. Getting this backwards is the one arithmetic difference from KOL-190.
+    await dragTo(wrapper, 400);
+
+    expect(panelWidth(wrapper)).toBe('60%');
+    expect(valueNow(wrapper)).toBe('60');
+  });
+
+  it('clamps at both ends, so the panel can be neither squeezed shut nor taken over the window', async () => {
+    const wrapper = await openPanel();
+
+    await dragTo(wrapper, TRACK_PX - 4);
+    expect(panelWidth(wrapper)).toBe(`${CHAT_MIN_PCT}%`);
+
+    await dragTo(wrapper, 4);
+    expect(panelWidth(wrapper)).toBe(`${CHAT_MAX_PCT}%`);
+  });
+
+  it('moves one step per arrow press, with focus still on the separator', async () => {
+    const wrapper = await openPanel({ attach: true });
+    const separator = wrapper.get(CHAT_SEPARATOR);
+    separator.element.focus();
+
+    // Left moves the edge left, which on a pane anchored to the right is a *wider* panel.
+    await separator.trigger('keydown', { key: 'ArrowLeft' });
+    expect(valueNow(wrapper)).toBe(String(CHAT_DEFAULT_PCT + CHAT_STEP_PCT));
+    // Without this the second press of a run would have nothing focused to fire from.
+    expect(document.activeElement).toBe(separator.element);
+
+    await separator.trigger('keydown', { key: 'ArrowRight' });
+    await separator.trigger('keydown', { key: 'ArrowRight' });
+    expect(valueNow(wrapper)).toBe(String(CHAT_DEFAULT_PCT - CHAT_STEP_PCT));
+    expect(document.activeElement).toBe(separator.element);
+
+    wrapper.unmount();
+  });
+
+  it('Home and End reach each bound in one press', async () => {
+    const wrapper = await openPanel({ attach: true });
+    const separator = wrapper.get(CHAT_SEPARATOR);
+    separator.element.focus();
+
+    // Home takes the edge as far left as it goes, which is the panel at its widest — the same
+    // direction the Left arrow moves it, so the key and the edge never disagree.
+    await separator.trigger('keydown', { key: 'Home' });
+    expect(valueNow(wrapper)).toBe(String(CHAT_MAX_PCT));
+
+    await separator.trigger('keydown', { key: 'End' });
+    expect(valueNow(wrapper)).toBe(String(CHAT_MIN_PCT));
+    expect(document.activeElement).toBe(separator.element);
+
+    wrapper.unmount();
+  });
+
+  it('announces the same quantity it stores', async () => {
+    const wrapper = await openPanel();
+
+    await dragTo(wrapper, 350);
+
+    // One number, three places: the stored key, `aria-valuenow`, and the rendered width.
+    expect(localStorage.getItem(CHAT_STORAGE_KEY)).toBe('65');
+    expect(valueNow(wrapper)).toBe('65');
+    expect(panelWidth(wrapper)).toBe('65%');
+  });
+
+  it('keeps a moved width for the next mount', async () => {
+    const first = await openPanel();
+    await dragTo(first, 300);
+    expect(localStorage.getItem(CHAT_STORAGE_KEY)).toBe('70');
+    first.unmount();
+
+    const second = await openPanel();
+
+    expect(panelWidth(second)).toBe('70%');
+    expect(valueNow(second)).toBe('70');
+  });
+
+  it('falls back to the default for a stored value it cannot read, and leaves the key alone', async () => {
+    localStorage.setItem(CHAT_STORAGE_KEY, 'half the screen');
+
+    const wrapper = await openPanel();
+
+    expect(panelWidth(wrapper)).toBe(`${CHAT_DEFAULT_PCT}%`);
+    // Nothing is written back: a key this version does not understand is not evidence of what the
+    // reader wanted, and rewriting it would throw away whatever wrote it.
+    expect(localStorage.getItem(CHAT_STORAGE_KEY)).toBe('half the screen');
+  });
+
+  it('falls back to the default for a stored value out of range, and leaves the key alone', async () => {
+    localStorage.setItem(CHAT_STORAGE_KEY, String(CHAT_MAX_PCT + 15));
+
+    const wrapper = await openPanel();
+
+    expect(panelWidth(wrapper)).toBe(`${CHAT_DEFAULT_PCT}%`);
+    expect(valueNow(wrapper)).toBe(String(CHAT_DEFAULT_PCT));
+    expect(localStorage.getItem(CHAT_STORAGE_KEY)).toBe(String(CHAT_MAX_PCT + 15));
+  });
+
+  it('adds the conversation sidebar to the stored width instead of replacing it', async () => {
+    const wrapper = await openPanel();
+    await dragTo(wrapper, 450);
+    expect(panelWidth(wrapper)).toBe('55%');
+
+    await wrapper.get('.sidebar-toggle').trigger('click');
+
+    // 380 → 560 was the old behaviour: a width the reader could not choose overwriting one they
+    // could. The sidebar is an inset of the panel now, so the chat column keeps its 55%.
+    expect(panelWidth(wrapper)).toBe(`calc(55% + ${CHAT_SIDEBAR_PX}px)`);
+    expect(valueNow(wrapper)).toBe('55');
+    expect(localStorage.getItem(CHAT_STORAGE_KEY)).toBe('55');
+
+    await wrapper.get('.sidebar-toggle').trigger('click');
+    expect(panelWidth(wrapper)).toBe('55%');
+  });
+
+  it('publishes the stored width for the layout’s margin, and takes it back on unmount', async () => {
+    const wrapper = await openPanel();
+    expect(publishedWidth()).toBe(`${CHAT_DEFAULT_PCT}%`);
+
+    await dragTo(wrapper, 200);
+
+    // Without this the detail panel would keep a 380px margin under an 80% panel — the entity
+    // the reader widened the chat to ask about, covered by the chat.
+    expect(publishedWidth()).toBe('80%');
+    // The sidebar is not in it: that one slides over the wiki rather than pushing it away, as
+    // the 380px did not follow the 560px before this.
+    await wrapper.get('.sidebar-toggle').trigger('click');
+    expect(publishedWidth()).toBe('80%');
+
+    wrapper.unmount();
+    expect(publishedWidth()).toBe('');
+  });
+
+  it('is not rendered in the mobile single-column mode, where the panel is the whole screen', async () => {
+    const asked = [];
+    window.matchMedia = vi.fn((query) => {
+      asked.push(query);
+      return {
+        media: query, matches: true, onchange: null,
+        addEventListener: vi.fn(), removeEventListener: vi.fn(),
+        addListener: vi.fn(), removeListener: vi.fn(), dispatchEvent: () => true,
+      };
+    });
+
+    const wrapper = await openPanel();
+
+    expect(wrapper.find('.chat-panel').exists()).toBe(true);
+    expect(wrapper.find(CHAT_SEPARATOR).exists()).toBe(false);
+    // The same query the stylesheet switches the full-width panel on; two spellings of "mobile
+    // portrait" is how a separator with nothing to move comes back on a phone.
+    expect(asked).toContain(SINGLE_COLUMN_QUERY);
+  });
+
+  it('names the key as the source of a move at the light tier', async () => {
+    localStorage.setItem('CHAT_WIDTH_LOG_LEVEL', 'light');
+    const wrapper = await openPanel({ attach: true });
+    const separator = wrapper.get(CHAT_SEPARATOR);
+    separator.element.focus();
+    const said = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await separator.trigger('keydown', { key: 'ArrowLeft' });
+
+    const lines = said.mock.calls.map(([line]) => String(line)).filter((l) => l.startsWith('[chat-width:'));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('[chat-width:light]');
+    expect(lines[0]).toContain(`${CHAT_DEFAULT_PCT + CHAT_STEP_PCT}%`);
+    expect(lines[0]).toContain('Left arrow');
+    said.mockRestore();
+    wrapper.unmount();
+  });
+
+  it('names the pointer as the source of a move at the light tier', async () => {
+    localStorage.setItem('CHAT_WIDTH_LOG_LEVEL', 'light');
+    const wrapper = await openPanel();
+    const said = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await dragTo(wrapper, 600);
+
+    const lines = said.mock.calls.map(([line]) => String(line)).filter((l) => l.startsWith('[chat-width:'));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('40%');
+    expect(lines[0]).toMatch(/pointer/i);
+    said.mockRestore();
+  });
+
+  it('stays quiet at the off tier', async () => {
+    const wrapper = await openPanel();
+    const said = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await dragTo(wrapper, 600);
+
+    expect(said.mock.calls.filter(([line]) => String(line).startsWith('[chat-width:'))).toHaveLength(0);
+    said.mockRestore();
   });
 });

@@ -2723,9 +2723,17 @@ provide('openSnapshot', openSnapshot);
 .taskbar-fade-enter-from,
 .taskbar-fade-leave-to { opacity: 0; }
 
-/* When chat panel is open, keep main layout from being hidden under it */
+/* When chat panel is open, keep main layout from being hidden under it.
+   The panel is resizable now (KOL-197), so this cannot be the hard 380px it
+   used to be — a panel the reader widened would have covered the entity they
+   widened it to read about. `ChatPanel` publishes its stored width on the
+   document root, because the two elements are siblings here and a scoped
+   custom property would not reach across; the fallback is the same
+   CHAT_DEFAULT_PCT. It deliberately does not follow the conversation sidebar,
+   which slides over the wiki rather than pushing it further away — as the
+   380px did not follow the 560px before this. */
 .wiki-root.chat-open .detail-panel {
-  margin-right: 380px;
+  margin-right: var(--chat-panel-width, 30%);
   transition: margin-right 0.25s ease;
 }
 

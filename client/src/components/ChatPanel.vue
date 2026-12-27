@@ -1,6 +1,44 @@
 <template>
   <Transition name="chat-slide">
-    <div v-if="open" class="chat-panel" :class="{ 'sidebar-open': sidebarOpen }">
+    <div
+      v-if="open"
+      class="chat-panel"
+      :class="{ 'sidebar-open': sidebarOpen, resizing: chatDragging }"
+      :style="panelStyle"
+    >
+
+      <!-- The panel's left edge (KOL-197). The same control the list/detail boundary carries
+           (KOL-190): a pointer drag, the arrow keys one step per press, and `Home`/`End` to each
+           bound — because a control only a pointer can reach is not shipped (the rule KOL-187 set
+           for the block's move handle).
+
+           `role="separator"` with a `tabindex` is the window-splitter pattern, and the value it
+           reports is the *panel's* share of the window in percent — the same number the inline
+           width is built from and the same one `localStorage` keeps. Left always moves the edge
+           left, which on a pane anchored to the right means a *wider* panel; `Home` and `End` go
+           to the same two places the arrows would, so the edge still follows the key.
+
+           Not rendered in the mobile single-column mode, where the panel is the whole screen and
+           there is no edge to move — the same call the layout's separator makes. -->
+      <div
+        v-if="!chatSingleColumn"
+        ref="separatorEl"
+        class="chat-separator"
+        :class="{ dragging: chatDragging }"
+        role="separator"
+        tabindex="0"
+        aria-orientation="vertical"
+        :aria-label="CHAT_WIDTH_LABEL"
+        :aria-valuenow="chatWidth"
+        :aria-valuemin="CHAT_MIN_PCT"
+        :aria-valuemax="CHAT_MAX_PCT"
+        :title="CHAT_WIDTH_LABEL"
+        @pointerdown="onSeparatorPointerDown"
+        @keydown.left.prevent="nudgeChat(1, 'Left arrow')"
+        @keydown.right.prevent="nudgeChat(-1, 'Right arrow')"
+        @keydown.home.prevent="jumpChat('max', 'Home')"
+        @keydown.end.prevent="jumpChat('min', 'End')"
+      ></div>
 
       <!-- Backdrop: mobile portrait only — tap outside sidebar to close -->
       <div v-if="sidebarOpen" class="sidebar-backdrop" @click="sidebarOpen = false" />
@@ -172,9 +210,12 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, nextTick, onMounted } from 'vue';
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
 import { renderMarkdown } from '../lib/markdown.js';
 import { getProviders, streamChat } from '../api/chat.js';
+import {
+  CHAT_MAX_PCT, CHAT_MIN_PCT, CHAT_SIDEBAR_PX, useChatWidth,
+} from '../composables/useChatWidth.js';
 import {
   listConversations,
   createConversation,
@@ -540,6 +581,83 @@ async function sendMessage() {
   }
 }
 
+// ─── The panel's width (KOL-197) ─────────────────────────────────────────────
+// The width itself, where it is stored and what may move it all live in the
+// composable; what lives here is the edge the reader actually grabs, and the
+// two places the number has to reach.
+const separatorEl = ref(null);
+const {
+  width: chatWidth,
+  dragging: chatDragging,
+  singleColumn: chatSingleColumn,
+  startDrag,
+  nudge: nudgeChat,
+  jumpTo: jumpChat,
+} = useChatWidth();
+
+/**
+ * The separator's accessible name. It says what moves rather than what the
+ * control is: "separator" is already the role, and a name of "Separator" would
+ * tell a screen-reader user nothing about which edge this is.
+ */
+const CHAT_WIDTH_LABEL = 'Resize the chat panel';
+
+/**
+ * The panel's own width, and the sidebar inset it is built from.
+ *
+ * The conversation sidebar *adds* to the stored width instead of replacing it:
+ * before this, opening it took the panel from 380px to 560px, so the one number
+ * a reader could influence was overwritten by a number they could not. The
+ * `calc` keeps the chat column the width they chose and puts the list beside
+ * it, which is what "the sidebar is an inset of the panel" means.
+ *
+ * Inline rather than in the stylesheet so there is one expression to read and
+ * one to test; the mobile portrait rule still wins over it, because a
+ * stylesheet `!important` beats an inline declaration.
+ */
+const panelStyle = computed(() => ({
+  width: sidebarOpen.value
+    ? `calc(${chatWidth.value}% + ${CHAT_SIDEBAR_PX}px)`
+    : `${chatWidth.value}%`,
+  '--chat-sidebar-width': `${CHAT_SIDEBAR_PX}px`,
+}));
+
+/**
+ * The layout keeps the detail panel out from under this one with a
+ * `margin-right`, and that margin was the same hard-coded 380px the panel was
+ * — so a panel the reader widened would have covered the entity they widened
+ * it to read about. The width is published on the document root for
+ * `WikiLayout`'s rule to read, because the two elements are siblings in the
+ * layout and a scoped custom property would not reach across.
+ *
+ * The *stored* width, without the sidebar inset: the margin did not follow the
+ * sidebar before this and does not now — opening the conversation list slides
+ * it over the wiki rather than pushing the wiki further away.
+ */
+const CHAT_WIDTH_PROPERTY = '--chat-panel-width';
+
+watch(chatWidth, (pct) => {
+  document.documentElement?.style?.setProperty(CHAT_WIDTH_PROPERTY, `${pct}%`);
+}, { immediate: true });
+
+/**
+ * Focus is taken explicitly, because the default action is refused. A pointer
+ * going down on a 6px gutter would otherwise start a text selection that runs
+ * across the panel for the length of the drag — and `preventDefault` on
+ * `pointerdown` is also what suppresses the focus the browser would have moved
+ * here on its own, so the two go together: a reader who grabs the edge with the
+ * mouse can carry on with the arrow keys.
+ */
+function onSeparatorPointerDown(event) {
+  event.preventDefault();
+  separatorEl.value?.focus?.();
+  startDrag(event);
+}
+
+onUnmounted(() => {
+  document.documentElement?.style?.removeProperty(CHAT_WIDTH_PROPERTY);
+});
+
 // ─── Debug tiers ──────────────────────────────────────────────────────────────
 // A rename leaves no trace once the input is gone: a title that changed when it should not have,
 // or did not change when it should, looks the same afterwards. The shortcut log cannot fill that
@@ -567,7 +685,12 @@ function chatLog(level, msg) {
   top: 0;
   right: 0;
   bottom: 0;
-  width: 380px;
+  /* Written over inline on every render from the stored width (KOL-197); the
+     value here is the fallback for a panel that somehow renders without one,
+     and is the same CHAT_DEFAULT_PCT the composable falls back to. The
+     conversation sidebar is added to it inline, not substituted for it. */
+  width: 30%;
+  --chat-sidebar-width: 180px;
   z-index: 500;
   display: flex;
   flex-direction: row;
@@ -576,7 +699,49 @@ function chatLog(level, msg) {
   box-shadow: -8px 0 32px rgba(0, 0, 0, 0.6);
   transition: width 0.22s ease;
 }
-.chat-panel.sidebar-open { width: 560px; }
+/* A drag is hundreds of width changes a second. The 0.22s ease above is for
+   the sidebar opening; left on during a drag it makes the edge lag the pointer,
+   which reads as the panel fighting back. */
+.chat-panel.resizing {
+  transition: none;
+  cursor: col-resize;
+  user-select: none;
+}
+
+/* ─── The panel's left edge (KOL-197) ─────────────────────────────── */
+.chat-separator {
+  flex: 0 0 6px;
+  align-self: stretch;
+  position: relative;
+  cursor: col-resize;
+  background: none;
+  border: none;
+  padding: 0;
+  /* The drag is ours: without this a touch drag scrolls the panel instead. */
+  touch-action: none;
+  z-index: 1;
+}
+/* The line is drawn on a pseudo-element so the hit target can be wider than it:
+   6px of grab area, a 1px-ish line to look at. */
+.chat-separator::before {
+  content: '';
+  position: absolute;
+  inset: 0 2px;
+  border-radius: 2px;
+  background: transparent;
+  transition: background 0.12s ease;
+}
+.chat-separator:hover::before,
+.chat-separator.dragging::before {
+  background: #2a2a2a;
+}
+.chat-separator:focus-visible {
+  outline: 2px solid #7ab4f5;
+  outline-offset: -1px;
+}
+.chat-separator:focus-visible::before {
+  background: #2a2a2a;
+}
 
 /* ─── Conversation sidebar ───────────────────────────────────────── */
 .chat-sidebar {
@@ -589,7 +754,10 @@ function chatLog(level, msg) {
   border-right: 1px solid #1a1a1a;
   transition: width 0.22s ease;
 }
-.sidebar-open .chat-sidebar { width: 180px; }
+/* The one 180 in the component is CHAT_SIDEBAR_PX, handed down inline: the
+   panel's width adds the same quantity, and two spellings of it is how the
+   sidebar and the room made for it drift apart. */
+.sidebar-open .chat-sidebar { width: var(--chat-sidebar-width); }
 
 .sidebar-header {
   flex-shrink: 0;
