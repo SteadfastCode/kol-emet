@@ -24,16 +24,25 @@
  * that `?limit=0` returned the whole list, but not that the cap is 200 rather
  * than a number that happens to exceed the fixture.
  *
+ * `enumFilter` is the same rule for a filter over a closed set (KOL-195) — it
+ * moved here from routes/changelog.js when `GET /open-questions` needed it for
+ * `?status=`. What its group pins that an HTTP suite cannot is that the answer
+ * is the *allowed list's own member*: a value that merely resembles one — a
+ * different case, a prefix, an inherited property name — is no filter.
+ *
  * Falsification: drop the `escapeRegex` call in `keywordFilter` and the literal
  * matching group fails; drop the `typeof raw !== 'string'` guard and the typing
  * group fails; drop the `MAX_TERM_LENGTH` slice and the cap test fails; return
- * `value` instead of `Math.min(value, max)` and the clamp test fails.
+ * `value` instead of `Math.min(value, max)` and the clamp test fails; drop
+ * `enumFilter`'s `typeof` guard and its operator-object case throws on `.trim`,
+ * and return `raw` instead of the `allowed.includes` answer and every "not one
+ * of them" case passes the caller's value straight through.
  */
 
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { escapeRegex, searchTerm, keywordFilter, boundedInteger, idCursor, MAX_TERM_LENGTH } from '../../src/lib/searchFilter.js';
+import { escapeRegex, searchTerm, keywordFilter, enumFilter, boundedInteger, idCursor, MAX_TERM_LENGTH } from '../../src/lib/searchFilter.js';
 
 /** The title regex out of a filter, which is what the term compiled to. */
 function titleRegex(term) {
@@ -90,6 +99,60 @@ describe('searchTerm', () => {
   test('a term is still trimmed after the cap', () => {
     const capped = searchTerm(`${'a'.repeat(MAX_TERM_LENGTH - 1)}   tail`);
     assert.equal(capped, 'a'.repeat(MAX_TERM_LENGTH - 1), 'no whitespace tail should survive the cut');
+  });
+});
+
+describe('enumFilter', () => {
+  const STATUSES = ['open', 'resolved'];
+
+  test('reads a value that is one of the allowed ones', () => {
+    assert.equal(enumFilter('open', STATUSES), 'open');
+    assert.equal(enumFilter('resolved', STATUSES), 'resolved');
+    assert.equal(enumFilter('  resolved  ', STATUSES), 'resolved', 'surrounding whitespace is not part of the value');
+  });
+
+  test('a string that is not one of them is no filter', () => {
+    // Exact, on purpose: the filter is compared against stored values, and a
+    // value that only resembles a status would select nothing.
+    for (const raw of ['nonsense', 'OPEN', 'Open', 'ope', 'open,resolved', 'open resolved', '', '   ']) {
+      assert.equal(enumFilter(raw, STATUSES), null, `${JSON.stringify(raw)} should be no filter`);
+    }
+  });
+
+  test('a non-string is no filter — the operator object and the repeated parameter', () => {
+    // `?status[$ne]=resolved`, `?status[$regex]=^o`, `?status[$exists]=false`
+    // and `?status=open&status=resolved` as the extended query parser delivers
+    // them. Each of these reaching a Mongo filter is a query the caller wrote.
+    const shapes = [
+      { $ne: 'resolved' },
+      { $regex: '^o' },
+      { $exists: 'false' },
+      { $in: ['open'] },
+      ['open', 'resolved'],
+      ['open'],
+      undefined,
+      null,
+      7,
+      true,
+      {},
+    ];
+    for (const raw of shapes) {
+      assert.equal(enumFilter(raw, STATUSES), null, `${JSON.stringify(raw) ?? String(raw)} should be no filter`);
+    }
+  });
+
+  test('a name the array inherits is not a member of it', () => {
+    // `allowed.includes`, not `raw in allowed`: `length` and `constructor` are
+    // properties of every array and statuses of none.
+    for (const raw of ['length', 'constructor', '__proto__', '0', '1']) {
+      assert.equal(enumFilter(raw, STATUSES), null, `${JSON.stringify(raw)} should be no filter`);
+    }
+  });
+
+  test('the allowed list is the whole contract, so a value it gains is read without a second edit', () => {
+    assert.equal(enumFilter('parked', STATUSES), null);
+    assert.equal(enumFilter('parked', [...STATUSES, 'parked']), 'parked');
+    assert.equal(enumFilter('open', []), null, 'nothing is allowed by an empty list');
   });
 });
 

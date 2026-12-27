@@ -40,6 +40,15 @@
  * `idCursor` (KOL-092) joined them on the same terms: an `?after=` is read at
  * the edge too, and two routes page over the same `_id` cursor.
  *
+ * `enumFilter` (KOL-195) is the fourth, and the one that arrived late: it was
+ * written for `GET /activity`'s two facets and lived in routes/changelog.js,
+ * exported, while `GET /open-questions` two files over went on assigning
+ * `req.query.status` to its filter raw — in a file that imported `boundedInteger`
+ * and `idCursor` from here and explained this very rule for `?limit=`. A rule
+ * that lives in one route is a rule the next route re-derives or forgets, so
+ * the enum reader is here now, beside the free-text one it is the closed-set
+ * counterpart of.
+ *
  * Pure and synchronous — no logging tier here; what reaches these functions is
  * visible in the request the caller made.
  */
@@ -80,6 +89,41 @@ export function searchTerm(raw) {
   // Trimmed again after the cap so a term cut mid-whitespace has no tail. The
   // slice starts on a non-space (trim ran first), so this cannot empty it.
   return trimmed.slice(0, MAX_TERM_LENGTH).trim();
+}
+
+/**
+ * The closed-set counterpart to `searchTerm`: a caller-supplied query-string
+ * value normalized into one of `allowed`, for a filter over an enum —
+ * `?actorType=`/`?changeType=` on `GET /activity` (KOL-163) and `?status=` on
+ * `GET /open-questions` (KOL-195).
+ *
+ * Same typing rule, same reason. The extended query parser hands
+ * `?status[$ne]=resolved` to the route as an object and
+ * `?status=open&status=resolved` as an array, and either reaching the filter is
+ * a query the caller wrote rather than the one the route meant: the object is a
+ * live operator (`$regex` is one the caller gets compiled on the server), and
+ * the array is an exact-array match against a string field, which answers zero
+ * rows with nothing saying why. Anything that is not one of `allowed` answers
+ * null, and null means *no filter* — the unfiltered list the caller would have
+ * got without the parameter, not a refusal and not a filter nobody asked for.
+ *
+ * Refusing it with a 400 was the alternative and is the wrong one here: these
+ * are a list's facets, a client builds them from a row or a pill it is looking
+ * at, and a stale one should show the caller everything rather than an error.
+ *
+ * Pass `allowed` read off the model (`Model.schema.path('…').enumValues`), not
+ * retyped, so a value the enum gains later is accepted without a second edit.
+ *
+ * @param {unknown} raw whatever the caller sent — a string, an operator object
+ *   from the extended query parser, a repeated parameter's array, or nothing
+ * @param {readonly string[]} allowed the values the filter may take
+ * @returns {string|null} the trimmed value when it is one of `allowed`, else
+ *   null. Callers treat null as "no filter".
+ */
+export function enumFilter(raw, allowed) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return allowed.includes(trimmed) ? trimmed : null;
 }
 
 /**

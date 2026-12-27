@@ -3,7 +3,7 @@ import OpenQuestion from '../models/OpenQuestion.js';
 import Entity from '../models/Entity.js';
 import { entriesIn, ownEntryIds } from '../lib/scopedPopulate.js';
 import { objectIdParam } from '../middleware/objectId.js';
-import { boundedInteger, idCursor } from '../lib/searchFilter.js';
+import { boundedInteger, enumFilter, idCursor } from '../lib/searchFilter.js';
 import {
   broadcastQuestionCreated,
   broadcastQuestionUpdated,
@@ -25,7 +25,10 @@ router.param('id', objectIdParam('id'));
  *             out next, and the query string all of that was read from. A page
  *             boundary that drops or repeats a question leaves no other trace —
  *             a caller concatenates pages and shows a list, so a missing
- *             question looks like a missing question. Also every refused cursor.
+ *             question looks like a missing question. Also every refused cursor,
+ *             and every `?status=` that was sent and not used (KOL-195), with
+ *             the value it arrived as: a dropped filter answers the whole list
+ *             with a 200, so nothing in the response says the filter is gone.
  *   normal  — light, plus the unpaged (bare array) reads, with their row count
  *   verbose — normal, plus the first and last id on each page, which is what a
  *             boundary bug is visible in
@@ -60,6 +63,14 @@ export const QUESTION_LIMIT_MIN = 1;
 export const QUESTION_LIMIT_MAX = 200;
 
 /**
+ * The values `?status=` may filter by, read off the model rather than retyped —
+ * the derivation `ACTOR_TYPES` uses in routes/changelog.js and `SCOPES` in
+ * routes/relationshipTypes.js — so a status the enum gains later is filterable
+ * here without a second edit.
+ */
+export const QUESTION_STATUSES = OpenQuestion.schema.path('status').enumValues;
+
+/**
  * GET /open-questions — the workspace's questions, newest first, optional
  * `?status=open|resolved`, a page at a time when a page is asked for.
  *
@@ -81,11 +92,38 @@ export const QUESTION_LIMIT_MAX = 200;
  *
  * `.lean()` for the same reason the entity list reads lean: nothing here needs a
  * hydrated document, and the page is serialized straight out.
+ *
+ * **`?status=` is typed like everything else on this line (KOL-195).** It was
+ * `if (req.query.status) filter.status = req.query.status` — the one value here
+ * that reached the filter as the parser delivered it, two lines above the
+ * comment explaining why `?limit=` must not. So `?status[$regex]=^o` filtered a
+ * workspace's questions by a regex the caller had compiled on the server,
+ * `?status[$exists]=false` asked for rows the two pills can never ask for, and
+ * `?status=open&status=resolved` arrived as an array, which is not a status at
+ * all. All workspace-scoped — none of them crossed a tenancy boundary — but each
+ * a query assembled from the URL rather than the one this route means.
+ * `enumFilter` reads it now: one of the model's statuses narrows, and anything
+ * else is *no filter*, the whole list, which is what `GET /activity` answers
+ * for its own two facets and for the same reason — a list's facets come from a
+ * pill the caller is looking at, and a stale one should show everything rather
+ * than an error.
  */
 router.get('/', async (req, res, next) => {
   try {
+    const source = req.originalUrl.includes('?') ? `?${req.originalUrl.split('?').slice(1).join('?')}` : '(no query string)';
+
     const filter = { workspaceId: req.workspaceId };
-    if (req.query.status) filter.status = req.query.status;
+    // Through `enumFilter`, never assigned raw: an operator object or a repeated
+    // parameter must be no filter rather than a filter the caller wrote. See the
+    // header, and lib/searchFilter.js.
+    const status = enumFilter(req.query.status, QUESTION_STATUSES);
+    if (status) filter.status = status;
+    // An empty `?status=` is a client that built a query string around a value
+    // it does not have, as an empty `?after=` is — nothing was asked for, so
+    // there is nothing to report as dropped.
+    else if (req.query.status !== undefined && req.query.status !== '') {
+      log('light', `status filter not applied — ?status= must be one of ${QUESTION_STATUSES.join(', ')}, so this answers every status (source: ${source}, status=${JSON.stringify(req.query.status)})`);
+    }
     // `?limit=` through the same typing rule as every other query-string value
     // that becomes a query: `?limit[$gt]=1` arrives as an object and
     // `?limit=1&limit=2` as an array, and either reaching `.limit()` is a 500
@@ -93,7 +131,6 @@ router.get('/', async (req, res, next) => {
     // limit* — today's unpaged bare array, unchanged.
     const limit = boundedInteger(req.query.limit, { min: QUESTION_LIMIT_MIN, max: QUESTION_LIMIT_MAX });
 
-    const source = req.originalUrl.includes('?') ? `?${req.originalUrl.split('?').slice(1).join('?')}` : '(no query string)';
     const cursor = idCursor(req.query.after);
     if (cursor.error) {
       log('light', `refused 400 — ${cursor.error} (source: ${source}, after=${JSON.stringify(req.query.after)})`);
@@ -112,7 +149,7 @@ router.get('/', async (req, res, next) => {
     const rows = await query.populate(entriesIn(req.workspaceId)).lean();
 
     if (!limit) {
-      log('normal', `unpaged list → ${rows.length} question(s), bare array (source: ${source})`);
+      log('normal', `unpaged list → status ${status ?? '(any)'}, ${rows.length} question(s), bare array (source: ${source})`);
       return res.json(rows);
     }
 
@@ -120,7 +157,7 @@ router.get('/', async (req, res, next) => {
     const last = items[items.length - 1];
     const nextAfter = rows.length > limit && last ? String(last._id) : null;
 
-    log('light', `page → limit ${limit}, after ${after ?? '(none)'}, status ${filter.status ?? '(any)'}, ${items.length} question(s), next ${nextAfter ?? '(none)'} (source: ${source})`);
+    log('light', `page → limit ${limit}, after ${after ?? '(none)'}, status ${status ?? '(any)'}, ${items.length} question(s), next ${nextAfter ?? '(none)'} (source: ${source})`);
     log('verbose', `page ids: ${items.length ? `${items[0]._id} … ${last._id}` : '(empty)'}`);
 
     res.json({ items, nextAfter });
