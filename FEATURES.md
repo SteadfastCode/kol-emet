@@ -78,7 +78,7 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [ ] **(KOL-195) Two list routes take the caller's query-string value raw, which is the one rule their own files state**
+- [x] **(KOL-195) Two list routes take the caller's query-string value raw, which is the one rule their own files state**
   `searchTerm`, `boundedInteger` and `idCursor` (`server/src/lib/searchFilter.js`) exist because Express's extended query
   parser hands `?x[$ne]=y` to a route as an object and `?x=a&x=b` as an array, and "a non-string must be no filter rather
   than a filter the caller wrote" is stated over every filter the entity list builds (`server/src/routes/entities.js:165-175`).
