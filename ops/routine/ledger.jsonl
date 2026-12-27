@@ -1009,3 +1009,4 @@
 {"event":"claim","runId":"2026-12-27T15:17:43.207Z","item":"KOL-199","model":"claude-opus-5","effort":"xhigh","attempt":1,"atUtc":"2026-12-27T16:02:31.921Z"}
 {"event":"complete","runId":"2026-12-27T15:17:43.207Z","item":"KOL-199","mergeSha":"e2432d60fe08b6843a6044570bc3195137977d5d","durationMin":9,"costUsd":null,"model":"claude-opus-5","effort":"xhigh","atUtc":"2026-12-27T16:11:16.611Z"}
 {"event":"note","text":"resupply: unparked KOL-200 (was not-before 2027-01-02) so the next fire files new proposals","source":"auto","command":"auto.resupply","item":"KOL-200","atUtc":"2026-12-27T16:39:44.000Z"}
+{"event":"claim","runId":"2026-12-27T17:33:02.947Z","item":"KOL-200","model":"claude-opus-5","effort":"xhigh","attempt":1,"atUtc":"2026-12-27T17:34:37.558Z"}
