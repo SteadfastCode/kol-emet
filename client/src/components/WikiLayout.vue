@@ -20,7 +20,9 @@
         :graph-open="graphOpen"
         :questions-open="questionsOpen"
         :can-write="canWrite"
+        :sort="entitySort"
         @search="searchQuery = $event"
+        @set-sort="setSort($event, 'the sidebar\'s order control')"
         @set-cat="setCat"
         @set-tag="setTag"
         @clear-tag="clearTag"
@@ -36,6 +38,7 @@
         @generate="generatorOpen = true"
         @shortcuts="showShortcuts"
         @tags-applied="onBulkTagsApplied"
+        @category-applied="onBulkCategoryApplied"
       />
     </div>
 
@@ -600,7 +603,10 @@
           <!-- The registry's only screen (KOL-158). Mounted only while Settings shows, like the
                groups above, but it fetches nothing: it reads and patches the shared registry
                `useEntityTypes` already holds, which is what repaints the pills behind Settings.
-               `changed` fires for a rename alone — the one write here that moves entities. -->
+               `changed` fires for both writes that retire a name: a rename as `{ from, to }` and a
+               remove as `{ from, to: null }` (KOL-167). Only the rename refetches the entity list
+               — it is the one write here that moves entities — but either leaves a category filter
+               standing on a name that is gone, which `onEntityTypesChanged` repairs for both. -->
           <EntityTypeSettings
             v-if="settingsVisible"
             :can-write="canWrite"
@@ -745,6 +751,9 @@ const emit = defineEmits(['logout', 'account-deleted']);
 const {
   entities, selectedEntity, sidebarLoading, detailLoading, loadError, detailError,
   loadEntities, selectEntity, addEntity, editEntity, removeEntity, patchEntities,
+  // The list's order (KOL-198). Renamed on the way out because `sort` beside a
+  // hundred other bindings in this file reads as a verb.
+  sort: entitySort, setSort,
 } = useEntities();
 
 // ─── Tagging several entities at once (KOL-192) ──────────────────────────────
@@ -762,6 +771,14 @@ const { resetSelection } = useSelection();
  */
 function onBulkTagsApplied(updated) {
   patchEntities(updated, 'a bulk tag write from the sidebar');
+}
+
+// The same patch for the selection bar's other write (KOL-196). Named apart
+// from the tag one so the log says which write a repaint came from — a bulk
+// re-type moves the category badge on every row it touched, and "a bulk tag
+// write" would be the wrong account of that.
+function onBulkCategoryApplied(updated) {
+  patchEntities(updated, 'a bulk category write from the sidebar');
 }
 
 // The search box asks the server, because block markdown — the one field a
@@ -2714,9 +2731,17 @@ provide('openSnapshot', openSnapshot);
 .taskbar-fade-enter-from,
 .taskbar-fade-leave-to { opacity: 0; }
 
-/* When chat panel is open, keep main layout from being hidden under it */
+/* When chat panel is open, keep main layout from being hidden under it.
+   The panel is resizable now (KOL-197), so this cannot be the hard 380px it
+   used to be — a panel the reader widened would have covered the entity they
+   widened it to read about. `ChatPanel` publishes its stored width on the
+   document root, because the two elements are siblings here and a scoped
+   custom property would not reach across; the fallback is the same
+   CHAT_DEFAULT_PCT. It deliberately does not follow the conversation sidebar,
+   which slides over the wiki rather than pushing it further away — as the
+   380px did not follow the 560px before this. */
 .wiki-root.chat-open .detail-panel {
-  margin-right: 380px;
+  margin-right: var(--chat-panel-width, 30%);
   transition: margin-right 0.25s ease;
 }
 

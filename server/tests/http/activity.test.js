@@ -42,9 +42,20 @@
  *   status equals the owner's; what it does not assert is that a viewer sees the
  *   workspace's *content*, which is the point of the feature for a collaborator.
  *
+ *   **The horizon it publishes is the expiry its rows actually get** (KOL-199).
+ *   `horizonDays` used to be asserted against the route's own constant alone,
+ *   which is the copy that would be wrong: when the route typed its own `30`
+ *   under a comment claiming the number was the `ChangeLog` TTL, moving the TTL
+ *   would have left the route publishing 30 and this suite still green. So the
+ *   case below reads *both* ends — the route's constant against
+ *   `lib/historyRetention.js`, and the published number against the `expiresAt`
+ *   the model's stamping hook put on every row of the workspace.
+ *
  * Falsification: drop `.limit(limit + 1)` and the walk never terminates; sort
- * ascending and the newest-first case fails; use `$gt` for the cursor and the
- * walk does not advance; project `-snapshot` instead of the field list and the
+ * ascending and the newest-first case fails; retype the horizon as a literal in
+ * routes/changelog.js and the horizon case fails even when the literal is still
+ * 30, because it is read against the retention the rows carry; use `$gt` for the
+ * cursor and the walk does not advance; project `-snapshot` instead of the field list and the
  * shape case still passes but the forward-compatibility comment stops being
  * true; drop the `workspaceId` clause and the two-membership case fails; let
  * `enumFilter` pass a non-string through and the typing case becomes a query the
@@ -93,6 +104,9 @@ delete process.env.BEARER_TOKEN;
 process.env.SEED_LOG_LEVEL ??= 'off';
 process.env.CHANGELOG_LOG_LEVEL ??= 'off';
 process.env.WORKSPACE_LOG_LEVEL ??= 'off';
+// Every fixture write below stamps an expiry (models/ChangeLog.js), and the
+// horizon case reads those stamps back.
+process.env.HISTORY_LOG_LEVEL ??= 'off';
 
 const { createApp } = await import('../../src/app.js');
 // The route's own numbers, so the cases cannot drift from them. Imported after
@@ -106,6 +120,10 @@ const {
   ACTOR_TYPES,
   CHANGE_TYPES,
 } = await import('../../src/routes/changelog.js');
+// The *other* end of the horizon: the one value a row's expiry is stamped from
+// (models/ChangeLog.js → lib/historyRetention.js). The case below asserts the
+// route's constant IS this one rather than a second copy of it.
+const { DEFAULT_HISTORY_RETENTION_DAYS } = await import('../../src/lib/historyRetention.js');
 
 const LEVELS = { off: 0, light: 1, normal: 2, verbose: 3 };
 
@@ -116,6 +134,7 @@ function log(level, msg) {
 }
 
 const PASSWORD = 'correct-horse-battery-staple';
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 /** `Worlds` is in the default template's entity-type registry. */
 const entityBody = (title) => ({
@@ -338,6 +357,59 @@ describe('GET /activity', () => {
     }
 
     assert.equal(body.horizonDays, ACTIVITY_HORIZON_DAYS, 'the page states how far back the trail can reach');
+  });
+
+  /**
+   * The horizon the page states and the expiry its rows are given are one
+   * number, read at two ends (KOL-199).
+   *
+   * The assertion above — `horizonDays` equals the route's own constant — is
+   * the one that cannot catch the failure this guards: when that constant was a
+   * literal `30` typed under a comment calling it the `ChangeLog` TTL, moving
+   * the TTL would have left the route publishing 30 and the assertion passing,
+   * because the response and the expectation were the same copy. Since KOL-019
+   * the number has exactly one home, `DEFAULT_HISTORY_RETENTION_DAYS`, which
+   * stamps `Workspace.historyRetentionDays` and, through it, every row's
+   * `expiresAt`.
+   *
+   * So this reads both ends and neither reads the route twice:
+   *   - the constant the route exports is read against the one the retention
+   *     policy defines — a retyped literal that happens to still be 30 passes,
+   *     but the day the retention moves, the stale copy is what fails here
+   *     instead of what ships;
+   *   - the `horizonDays` this workspace is served is the number of days its
+   *     rows are *actually* stamped to live, straight out of the database,
+   *     which fails if the published horizon and the real expiry ever diverge.
+   * Change the retention in its one place and both follow.
+   */
+  test('the horizon it publishes is the expiry its rows are actually stamped with', async () => {
+    assert.equal(
+      ACTIVITY_HORIZON_DAYS,
+      DEFAULT_HISTORY_RETENTION_DAYS,
+      "the route's default horizon must be read off lib/historyRetention.js, not typed again in the route",
+    );
+
+    const body = await pageOf(alice);
+    assert.equal(
+      typeof body.horizonDays,
+      'number',
+      `a workspace that has never set a retention reaches back a number of days, got ${JSON.stringify(body.horizonDays)}`,
+    );
+
+    const rows = await ChangeLog.find({ workspaceId: alice.workspaceId })
+      .select('createdAt expiresAt').lean();
+    assert.ok(rows.length > 0, "premise: alice's workspace should hold the fixture writes");
+
+    for (const row of rows) {
+      assert.ok(row.expiresAt instanceof Date, `row ${row._id} carries no expiry: ${row.expiresAt} — a row that never expires in a workspace told its trail reaches back ${body.horizonDays} days`);
+      const stampedDays = (row.expiresAt.getTime() - row.createdAt.getTime()) / MS_PER_DAY;
+      log('verbose', `row ${row._id} stamped ${stampedDays}d vs published horizon ${body.horizonDays}d (source: the row's own expiresAt and GET /activity)`);
+      assert.ok(
+        Math.abs(stampedDays - body.horizonDays) < 1 / 86400,
+        `the page says the trail reaches back ${body.horizonDays} days, but row ${row._id} expires ${stampedDays} days after it was written`,
+      );
+    }
+    log('normal', `${rows.length} row(s) expire ${body.horizonDays} day(s) after they were written, which is what the page says (source: GET /activity vs models/ChangeLog.js stamping)`);
   });
 
   test('a generated row carries the draft, item and producer it came from', async () => {

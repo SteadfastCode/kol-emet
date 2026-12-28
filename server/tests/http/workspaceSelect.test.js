@@ -279,7 +279,7 @@ describe('GET /workspaces', () => {
     assert.ok(Array.isArray(res.body), 'the body should be an array');
     assert.equal(res.body.length, 2, 'alice is a member of two workspaces');
     for (const entry of res.body) {
-      assert.deepEqual(Object.keys(entry).sort(), ['_id', 'createdAt', 'name', 'role'], 'the same body shape as GET /workspace');
+      assert.deepEqual(Object.keys(entry).sort(), ['_id', 'createdAt', 'historyRetentionDays', 'name', 'role'], 'the same body shape as GET /workspace');
     }
     assert.deepEqual(res.body.map(w => String(w._id)), [shared.workspaceId, alice.workspaceId], 'oldest first — the shared one is backdated');
     assert.deepEqual(res.body.map(w => w.name), [SHARED, HOME]);

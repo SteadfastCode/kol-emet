@@ -43,9 +43,17 @@
  *     against a shared pot is ten runs for a user with ten workspaces.
  *   - **Charges are atomic.** `$inc`, so concurrent calls cannot lose spend
  *     against each other.
+ *   - **There are two pots, and they are separate money (KOL-018).** Cloud
+ *     spend and self-hosted spend are metered into different fields and
+ *     refused independently: a used-up trial must not close a box the
+ *     operator already owns and is already paying to idle, and a self-hosted
+ *     lane must not become a way to spend the cloud pot twice. The lane is
+ *     read from the provider's own rate class, never from a request.
  *
- * Falsification: put `aiBudget` back on `Workspace` and the ten-workspace case
- * reports ten allowances; charge `recordSpend` to the acting member instead of
+ * Falsification: make `laneFor` answer `cloud` for `steadfast` and the
+ * post-trial cases below report an exhausted self-hosted lane; charge both
+ * lanes to `spentMicros` and the isolation cases double-count; put `aiBudget`
+ * back on `Workspace` and the ten-workspace case reports ten allowances; charge `recordSpend` to the acting member instead of
  * `ownerId` and the collaborator case double-grants; drop the
  * `Number.isFinite` fallback in `getAccountBudget` and the two
  * no-stored-grant cases come back exhausted; move the lock back onto the
@@ -73,12 +81,18 @@ import * as db from '../helpers/db.js';
 const TRIAL = 1_000_000;
 process.env.AI_TRIAL_GRANT_MICROS = String(TRIAL);
 
+// The second pot (KOL-018). A different distinctive number from TRIAL, so a
+// test that reads the wrong lane reports the wrong figure rather than passing.
+const SELF_HOSTED_GRANT = 400_000;
+process.env.AI_SELF_HOSTED_GRANT_MICROS = String(SELF_HOSTED_GRANT);
+
 const { default: User } = await import('../../src/models/User.js');
 const { default: Workspace } = await import('../../src/models/Workspace.js');
 const {
-  getBudget, getAccountBudget, checkBudget, recordSpend,
+  getBudget, getBudgets, getAccountBudget, checkBudget, recordSpend,
   ownerOf, reserveGeneration, releaseGeneration,
 } = await import('../../src/lib/usageMeter.js');
+const { LANE_CLOUD, LANE_SELF_HOSTED } = await import('../../src/config/pricing.js');
 
 const LEVELS = { off: 0, light: 1, normal: 2, verbose: 3 };
 function log(level, msg) {
@@ -114,15 +128,25 @@ async function stored(userId) {
 }
 
 /**
- * A charge of a known size. `steadfast` is priced from electricity and is the
- * cheapest thing in the table, so the token counts are picked to land a
- * recognisable number of micros rather than to be realistic.
+ * One provider per lane. Which pot a charge lands in is decided by the
+ * provider alone (`laneFor`), so a test that wants to move a particular pot
+ * has to name a provider that bills to it — and naming it here once is what
+ * keeps the cases below readable as statements about allowances rather than
+ * about provider ids.
  */
-async function charge(workspaceId, { promptTokens = 0, completionTokens = 1_000_000, reason = 'test' } = {}) {
-  const result = await recordSpend(workspaceId, {
-    provider: 'steadfast', model: 'local', promptTokens, completionTokens, reason,
-  });
-  log('normal', `charged ${result.micros} micros to workspace ${workspaceId} (charged: ${result.charged})`);
+const ROUTES = {
+  [LANE_CLOUD]:       { provider: 'claude',    model: 'claude-haiku-4-5' }, // $1/$5 per million
+  [LANE_SELF_HOSTED]: { provider: 'steadfast', model: 'local' },            // priced from electricity
+};
+
+/**
+ * A charge of a known size, on a named lane. The token counts are picked to
+ * land a recognisable number of micros rather than to be realistic: 100k
+ * completion tokens is $0.50 on the cloud route, half of TRIAL.
+ */
+async function charge(workspaceId, { lane = LANE_CLOUD, promptTokens = 0, completionTokens = 100_000, reason = 'test' } = {}) {
+  const result = await recordSpend(workspaceId, { ...ROUTES[lane], promptTokens, completionTokens, reason });
+  log('normal', `charged ${result.micros} micros to the ${result.lane} lane of workspace ${workspaceId} (charged: ${result.charged}; asked for ${lane} via ${ROUTES[lane].provider})`);
   return result;
 }
 
@@ -331,6 +355,7 @@ describe('an unresolvable account is exhausted, never unlimited', () => {
     });
     assert.equal(result.micros, 0);
     assert.equal(result.charged, false);
+    assert.equal(result.lane, LANE_SELF_HOSTED, 'a zero charge still reports the lane it would have landed in');
   });
 });
 
@@ -340,7 +365,7 @@ describe('charges are atomic', () => {
     const ws = await workspaceOf(user);
 
     const results = await Promise.all(
-      Array.from({ length: 12 }, (_, i) => charge(ws._id, { completionTokens: 100_000, reason: `parallel ${i}` }))
+      Array.from({ length: 12 }, (_, i) => charge(ws._id, { completionTokens: 10_000, reason: `parallel ${i}` }))
     );
     const expected = results.reduce((sum, r) => sum + r.micros, 0);
 
@@ -405,5 +430,185 @@ describe('the generation lock is per account', () => {
 
   test('a workspace with no account cannot claim it', async () => {
     assert.equal(await reserveGeneration(oid()), false);
+  });
+});
+
+/**
+ * KOL-018. Before this, one exhausted pot stopped everything: `checkBudget`
+ * read a single `spentMicros` against a single `grantedMicros`, so an account
+ * that had used its $3.50 of cloud inference could no longer reach a model
+ * running on the operator's own hardware either — inference whose real cost
+ * is a fraction of a cent of electricity, on a box that is powered on anyway.
+ *
+ * The two pots are therefore separate money and are refused separately. What
+ * is asserted here is both halves of that: the cloud trial stops closing the
+ * self-hosted lane, AND the self-hosted lane does not become a second way to
+ * spend the cloud one.
+ */
+describe('the self-hosted lane is its own allowance', () => {
+  test('a new account holds both grants and has spent neither', async () => {
+    const user = await account('two-pots@example.test');
+    const ws = await workspaceOf(user);
+
+    const lanes = await getBudgets(ws._id);
+    assert.equal(lanes[LANE_CLOUD].grantedMicros, TRIAL);
+    assert.equal(lanes[LANE_SELF_HOSTED].grantedMicros, SELF_HOSTED_GRANT);
+    assert.equal(lanes[LANE_CLOUD].spentMicros, 0);
+    assert.equal(lanes[LANE_SELF_HOSTED].spentMicros, 0);
+    assert.equal(lanes[LANE_CLOUD].lane, LANE_CLOUD, 'each body says which pot it reports');
+    assert.equal(lanes[LANE_SELF_HOSTED].lane, LANE_SELF_HOSTED);
+  });
+
+  test('a self-hosted charge moves only the self-hosted pot', async () => {
+    const user = await account('local-spend@example.test');
+    const ws = await workspaceOf(user);
+
+    const { micros, lane } = await charge(ws._id, { lane: LANE_SELF_HOSTED, completionTokens: 100_000 });
+    assert.ok(micros > 0, 'self-hosted is cheap, not free');
+    assert.equal(lane, LANE_SELF_HOSTED, 'the lane is reported, and comes from the provider');
+
+    const lanes = await getBudgets(ws._id);
+    assert.equal(lanes[LANE_SELF_HOSTED].spentMicros, micros);
+    assert.equal(lanes[LANE_CLOUD].spentMicros, 0, 'electricity is not billed to the provider invoice');
+    assert.equal((await stored(user._id)).selfHostedSpentMicros, micros, 'and it is a different stored field');
+  });
+
+  test('a cloud charge moves only the cloud pot', async () => {
+    const user = await account('cloud-spend@example.test');
+    const ws = await workspaceOf(user);
+
+    const { micros, lane } = await charge(ws._id);
+    assert.equal(lane, LANE_CLOUD);
+
+    const lanes = await getBudgets(ws._id);
+    assert.equal(lanes[LANE_CLOUD].spentMicros, micros);
+    assert.equal(
+      lanes[LANE_SELF_HOSTED].spentMicros, 0,
+      'a self-hosted lane that drained on cloud spend would be no fallback at all'
+    );
+  });
+
+  test('ollama bills to the same pot as steadfast', async () => {
+    // The pair is one fact — hardware someone owns, drawing power while it
+    // answers — and `laneFor` derives it from SELF_HOSTED_PROVIDERS so that a
+    // provider added there cannot get the rate without the lane.
+    const user = await account('ollama@example.test');
+    const ws = await workspaceOf(user);
+
+    const result = await recordSpend(ws._id, {
+      provider: 'ollama', model: 'llama3.2:3b', promptTokens: 0, completionTokens: 100_000, reason: 'local',
+    });
+    assert.equal(result.lane, LANE_SELF_HOSTED);
+    assert.equal((await getBudgets(ws._id))[LANE_SELF_HOSTED].spentMicros, result.micros);
+  });
+
+  test('an exhausted trial no longer blocks a self-hosted run — the whole item', async () => {
+    const user = await account('post-trial@example.test');
+    const ws = await workspaceOf(user);
+    await User.updateOne({ _id: user._id }, { $set: { 'aiBudget.spentMicros': TRIAL } });
+
+    const cloud = await checkBudget(ws._id);
+    assert.equal(cloud.exhausted, true);
+    assert.equal(cloud.allowed, false, 'the paid providers are still closed, which is what the trial is for');
+
+    const local = await checkBudget(ws._id, 0, 'steadfast');
+    assert.equal(local.lane, LANE_SELF_HOSTED);
+    assert.equal(local.exhausted, false);
+    assert.equal(local.allowed, true, 'the operator\'s own box is not billed to the trial');
+    assert.equal(local.remainingMicros, SELF_HOSTED_GRANT);
+  });
+
+  test('an exhausted self-hosted lane is refused on its own, and leaves the trial alone', async () => {
+    const user = await account('local-exhausted@example.test');
+    const ws = await workspaceOf(user);
+    await User.updateOne({ _id: user._id }, { $set: { 'aiBudget.selfHostedSpentMicros': SELF_HOSTED_GRANT } });
+
+    const local = await checkBudget(ws._id, 0, 'ollama');
+    assert.equal(local.allowed, false, 'bounded, because registration is open and the GPU is the operator\'s');
+    assert.equal((await checkBudget(ws._id)).allowed, true, 'and the trial is untouched by it');
+  });
+
+  test('a refusal reports both lanes, so the caller can say what is still open', async () => {
+    const user = await account('both-lanes@example.test');
+    const ws = await workspaceOf(user);
+    await User.updateOne({ _id: user._id }, { $set: { 'aiBudget.spentMicros': TRIAL } });
+
+    const check = await checkBudget(ws._id, 15_000);
+    assert.equal(check.allowed, false);
+    assert.equal(check.lanes[LANE_CLOUD].exhausted, true);
+    assert.equal(check.lanes[LANE_SELF_HOSTED].remainingMicros, SELF_HOSTED_GRANT);
+  });
+
+  test('an unknown provider is gated on the cloud lane, never on the cheap one', async () => {
+    // The conservative direction, and the same one `FALLBACK_PRICE` takes: a
+    // provider nobody listed is assumed to cost real money.
+    const user = await account('unknown-provider@example.test');
+    const ws = await workspaceOf(user);
+    await User.updateOne({ _id: user._id }, { $set: { 'aiBudget.spentMicros': TRIAL } });
+
+    assert.equal((await checkBudget(ws._id, 0, 'some-new-gateway')).allowed, false);
+    assert.equal((await checkBudget(ws._id, 0, undefined)).lane, LANE_CLOUD, 'and so is a caller that names none');
+  });
+
+  test('the floor is read against the lane it was asked about', async () => {
+    const user = await account('lane-floor@example.test');
+    const ws = await workspaceOf(user);
+    await User.updateOne({ _id: user._id }, {
+      $set: { 'aiBudget.spentMicros': TRIAL - 10, 'aiBudget.selfHostedSpentMicros': 0 },
+    });
+
+    assert.equal((await checkBudget(ws._id, 1_000)).allowed, false, '10 micros of trial left');
+    assert.equal((await checkBudget(ws._id, 1_000, 'steadfast')).allowed, true, 'but a full self-hosted pot');
+  });
+
+  test('an account from before the field reads the configured grant, not zero', async () => {
+    // Every account that exists when this ships. The fallback in
+    // getAccountBudgets is the migration: backfilling a grant instead would
+    // freeze it at today's number and ignore AI_SELF_HOSTED_GRANT_MICROS ever
+    // after.
+    const user = await account('pre-lane@example.test');
+    const ws = await workspaceOf(user);
+    await User.collection.updateOne({ _id: user._id }, {
+      $unset: { 'aiBudget.selfHostedGrantedMicros': '', 'aiBudget.selfHostedSpentMicros': '' },
+    });
+
+    const raw = await stored(user._id);
+    assert.equal(raw.selfHostedGrantedMicros, undefined, 'the fixture must actually lack the field');
+
+    const lanes = await getBudgets(ws._id);
+    assert.equal(lanes[LANE_SELF_HOSTED].grantedMicros, SELF_HOSTED_GRANT);
+    assert.equal(lanes[LANE_SELF_HOSTED].spentMicros, 0);
+    assert.equal((await checkBudget(ws._id, 0, 'steadfast')).allowed, true);
+  });
+
+  test('an unresolvable account is exhausted in BOTH lanes', async () => {
+    const lanes = await getBudgets(oid());
+    for (const lane of [LANE_CLOUD, LANE_SELF_HOSTED]) {
+      assert.equal(lanes[lane].grantedMicros, 0, `${lane} must not read as unlimited`);
+      assert.equal(lanes[lane].exhausted, true);
+    }
+    assert.equal((await checkBudget(oid(), 0, 'steadfast')).allowed, false);
+  });
+
+  test('the two pots are per account, like the one they came from', async () => {
+    const mine = await account('local-mine@example.test');
+    const theirs = await account('local-theirs@example.test');
+    const myWs = await workspaceOf(mine);
+    const theirWs = await workspaceOf(theirs);
+
+    await charge(myWs._id, { lane: LANE_SELF_HOSTED });
+
+    assert.ok((await getBudget(myWs._id, LANE_SELF_HOSTED)).spentMicros > 0);
+    assert.equal((await getBudget(theirWs._id, LANE_SELF_HOSTED)).spentMicros, 0);
+  });
+
+  test('the generation lock is one lock, not one per lane', async () => {
+    // The lane split is about money, not about concurrency: the lock also
+    // caps how much of a shared GPU one open registration can hold.
+    const user = await account('one-lock@example.test');
+    const ws = await workspaceOf(user);
+
+    assert.equal(await reserveGeneration(ws._id), true);
+    assert.equal(await reserveGeneration(ws._id), false, 'a self-hosted run is still a run');
   });
 });

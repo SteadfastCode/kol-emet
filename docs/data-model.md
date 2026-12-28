@@ -294,9 +294,23 @@ that is unique and already indexed, unlike `createdAt`), paged on a bare `_id` c
 **projected without `snapshot`** — a snapshot is a whole entity, so a page of 50 would otherwise
 carry 50 of them. `actorLabel`, `actorType`, `changes` and `origin` are what make such a row
 readable without one: who, how, what moved, and for a generated write, which draft and producer it
-came from. The **30-day TTL is therefore also the feed's horizon**, which the route states on every
-page (`horizonDays`) rather than leaving it to be discovered; lifting it is its own decision
-(KOL-019).
+came from. **Retention is therefore also the feed's horizon**, which the route states on every page
+(`horizonDays`) rather than leaving it to be discovered — the workspace's own
+`historyRetentionDays`, and `null` for one that keeps everything.
+
+**Expiry is per row, not per collection (KOL-019).** Each entry carries `expiresAt`, a date or
+null, and the collection has one TTL index — `{ expiresAt: 1 }` with `expireAfterSeconds: 0`, which
+deletes a row when its own date passes and skips a row whose `expiresAt` is null. The date is
+stamped at write time by a `pre('validate')` hook on the schema (so no writer can forget it) from
+`Workspace.historyRetentionDays`: a whole number of days, **default 30**, or `null` to keep history
+forever. The Decision Log's git-native entry is why — once versioning is the product, history is
+the product and cannot expire — and a collection-wide TTL had no way to exempt one tenant. An
+owner changes it with `PATCH /workspace`, which also re-stamps the rows already written, so lifting
+the limit keeps the history it was lifted for. A workspace created before the field exists has no
+value at all, and an **absent** field reads as the default while an explicit **null** means forever
+(`lib/historyRetention.js`). A deployment that ran before KOL-019 still has the old collection-wide
+index until `scripts/migrate-changelog-retention.js --apply` drops it; the API logs a warning at
+boot while it is there.
 
 Relationship-group and open-question writes have **no `ChangeLog` row at all**, so neither appears
 in either read. That is recorded rather than fixed here: see the out-of-scope notes on KOL-149 and
@@ -592,8 +606,9 @@ to the product reaches both paths — plus the `Workspace` row itself, run as th
 either side of it for the race guarantee described below. The other members' `members` entries go
 with the row they live in, so a collaborator loses access on their next request and keeps their own
 workspaces; their `User`, and the owner's AI allowance (on `User` since KOL-132), are untouched.
-There is no soft-delete store to undo from, and the [`ChangeLog`](#changelog) TTL cannot carry one
-(KOL-019). Its floor is the mirror of `LAST_OWNER` above: an account keeps **one workspace**, since
+There is no soft-delete store to undo from, and the [`ChangeLog`](#changelog) expiry cannot carry
+one — even for a workspace that keeps its history forever (KOL-019), since the sweep deletes the
+rows along with everything else. Its floor is the mirror of `LAST_OWNER` above: an account keeps **one workspace**, since
 `resolveWorkspace` refuses an account with no membership at all (409 `LAST_WORKSPACE`).
 
 **Account deletion** is a hard delete, drafts included
@@ -634,6 +649,15 @@ inserted under a `workspaceId` that has no workspace behind it.
   // an enum: a retired key must read as unknown, not make the document
   // unsaveable. No backfill.
   template: String | null,
+
+  // How long this workspace's change log is kept (KOL-019): a whole number of
+  // days (1-3650), or `null` to keep it forever. Default 30 — the TTL that
+  // used to belong to the `ChangeLog` collection. **Absent is the default, an
+  // explicit `null` is forever**: every workspace created before the field
+  // exists has no value, and reading that absence as forever would have lifted
+  // the TTL for the whole product silently. Owner-only, through
+  // `PATCH /workspace`, which also re-stamps the rows already written.
+  historyRetentionDays: Number | null,
 
   // NO aiBudget. The AI allowance is on `User` and every workspace meters
   // against its owner's (KOL-132) — see below.
@@ -728,12 +752,15 @@ test between two stored primitives rather than a regex built from a request.
   credentialsChangedAt: Date,   // "everything signed in before now is signed out" (KOL-076)
 
   // AI allowance in MICRO-DOLLARS (1_000_000 = $1.00). Integers, because this
-  // is compared and decremented on every AI call and float cents drift. ONE
-  // pot per account, shared by every workspace the account owns (KOL-132).
+  // is compared and decremented on every AI call and float cents drift. Per
+  // account, shared by every workspace the account owns (KOL-132), in TWO
+  // lanes that are refused independently (KOL-018).
   aiBudget: {
-    grantedMicros:   Number,      // default AI_TRIAL_GRANT_MICROS ($3.50)
-    spentMicros:     Number,
-    generatingSince: Date | null, // concurrency lock; stale after 10 min
+    grantedMicros:           Number,      // cloud lane; default AI_TRIAL_GRANT_MICROS ($3.50)
+    spentMicros:             Number,
+    selfHostedGrantedMicros: Number,      // steadfast/ollama; default AI_SELF_HOSTED_GRANT_MICROS ($1.00)
+    selfHostedSpentMicros:   Number,
+    generatingSince:         Date | null, // concurrency lock, both lanes; stale after 10 min
   },
   createdAt:    Date,
   updatedAt:    Date,
@@ -752,6 +779,21 @@ chat, memory extraction, and self-hosted inference (cheap, but electricity is no
 deliberately does **not** cover MCP: Claude.ai runs that inference on the user's own subscription, so
 it costs nothing here and stays free.
 
+**Two lanes, refused independently** (KOL-018). `grantedMicros`/`spentMicros` is the cloud trial;
+`selfHostedGrantedMicros`/`selfHostedSpentMicros` is a second pot that only the self-hosted
+providers (`steadfast`, `ollama` — `SELF_HOSTED_PROVIDERS`) draw on. They are different money: the
+first caps a provider invoice somebody receives, the second caps electricity on a box the operator
+already owns and is already paying to idle, about $0.0008 a generation run. So an exhausted trial no
+longer closes the local model with it, and self-hosted spend never draws the trial down either. The
+lane is read from the provider's own rate class (`laneFor` in
+[`config/pricing.js`](../server/src/config/pricing.js)) and never from anything a request asks for,
+so the pot that is checked and the pot that is charged cannot disagree; an unknown provider reads as
+cloud, the direction that assumes real money. The self-hosted pot is **bounded, not unlimited**,
+because registration is open and a free lane with no ceiling is a stranger's workload on the
+operator's GPU; `AI_SELF_HOSTED_GRANT_MICROS=0` is "stay blocked" and a large value is "effectively
+open". `generatingSince` is ONE lock across both lanes — the lane split is about money, and the lock
+is also what caps how much of a shared GPU one open registration can hold.
+
 **On the account, not the workspace** (KOL-132 — see [Workspace](#workspace) for what a per-workspace
 pot cost). Every workspace meters against its **owner's** budget, resolved from `Workspace.ownerId`
 by [`lib/usageMeter.js`](../server/src/lib/usageMeter.js), which is why each of its functions still
@@ -763,7 +805,10 @@ Every failure to resolve an account (no workspace, no `ownerId`, a deleted owner
 
 A **missing** `grantedMicros` reads as `AI_TRIAL_GRANT_MICROS`, not as zero: accounts created before
 the field have no `aiBudget`, and `recordSpend`'s `$inc` creates the subdocument holding nothing but
-`spentMicros`. Both are read with `.lean()`, which applies no schema default.
+`spentMicros`. Both are read with `.lean()`, which applies no schema default. The same rule covers
+`selfHostedGrantedMicros`, which every account predating KOL-018 lacks — that fallback **is** the
+migration for it, and there is no backfill script: a written-in grant would freeze at today's number
+and ignore `AI_SELF_HOSTED_GRANT_MICROS` ever after.
 `scripts/migrate-ai-budget.js` folds pre-KOL-132 per-workspace spend into the owning accounts and
 fills the stored grants in; it is dry-run by default and safe to re-run.
 

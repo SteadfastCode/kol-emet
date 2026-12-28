@@ -8,7 +8,8 @@
     "seed": "node scripts/seed.js",
     "test": "node --test \"tests/**/*.test.js\"",
     "migrate:blocks": "node scripts/migrate-blocks.js",
-    "migrate:ai-budget": "node --env-file=.env scripts/migrate-ai-budget.js"
+    "migrate:ai-budget": "node --env-file=.env scripts/migrate-ai-budget.js",
+    "migrate:changelog-retention": "node --env-file=.env scripts/migrate-changelog-retention.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",

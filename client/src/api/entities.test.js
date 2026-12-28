@@ -13,7 +13,7 @@
  * concatenation of a raw term and the punctuation case sends a `+` the server reads as a space.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getEntityPage, searchEntities, SEARCH_RESULT_LIMIT } from './entities.js';
+import { getEntityPage, searchEntities, SEARCH_RESULT_LIMIT, ENTITY_SORTS, ENTITY_SORT_DEFAULT } from './entities.js';
 
 /** The envelope `?limit=` opts into, as the route answers it. */
 const ENVELOPE = { items: [{ _id: 'e1', title: 'Boiler Room' }], nextAfter: null, total: 1 };
@@ -83,5 +83,33 @@ describe('getEntityPage', () => {
     expect(params.get('limit')).toBe('50');
     expect(params.get('after[title]')).toBe('Boiler Room');
     expect(params.get('after[_id]')).toBe('e1');
+  });
+
+  it('asks for the alphabetical order when the caller names none', async () => {
+    await getEntityPage({});
+
+    expect(sentParams().get('sort')).toBe(ENTITY_SORT_DEFAULT);
+    expect(ENTITY_SORT_DEFAULT).toBe('title');
+  });
+
+  it('names the order it was asked for, and sends that sort\'s cursor back as its own fields', async () => {
+    // The whole point of KOL-198: a cursor's shape follows its sort, and this function sends the
+    // server's `nextAfter` back field by field rather than from a shape it has hard-coded — a
+    // mismatched cursor is a 400 at the route, not a quiet first page.
+    await getEntityPage({ limit: 50, sort: 'updated', after: { updatedAt: '2026-01-01T00:00:03.000Z', _id: 'e1' } });
+
+    const params = sentParams();
+    expect(params.get('sort')).toBe('updated');
+    expect(params.get('after[updatedAt]')).toBe('2026-01-01T00:00:03.000Z');
+    expect(params.get('after[_id]')).toBe('e1');
+    expect(params.get('after[title]')).toBeNull();
+  });
+
+  it('offers exactly the orders the route serves', () => {
+    // `ENTITY_SORTS` in server/src/routes/entities.js. A name this list has and the route does not
+    // is answered with the alphabetical default there, so the control would claim an order the
+    // list is not in.
+    expect(ENTITY_SORTS).toEqual(['title', 'updated']);
+    expect(ENTITY_SORTS).toContain(ENTITY_SORT_DEFAULT);
   });
 });

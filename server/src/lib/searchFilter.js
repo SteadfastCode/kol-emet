@@ -38,7 +38,19 @@
  * `?limit=` is the same caller-supplied query-string value arriving through the
  * same parser, and the answer to a value nobody wrote is the same answer.
  * `idCursor` (KOL-092) joined them on the same terms: an `?after=` is read at
- * the edge too, and two routes page over the same `_id` cursor.
+ * the edge too, and two routes page over the same `_id` cursor. `updatedCursor`
+ * (KOL-198) is the compound one beside it, for the routes sorted newest-updated
+ * first — `GET /conversations`, which wrote it, and `GET /entities?sort=updated`,
+ * which is why it is here rather than still in that route.
+ *
+ * `enumFilter` (KOL-195) is the fourth, and the one that arrived late: it was
+ * written for `GET /activity`'s two facets and lived in routes/changelog.js,
+ * exported, while `GET /open-questions` two files over went on assigning
+ * `req.query.status` to its filter raw — in a file that imported `boundedInteger`
+ * and `idCursor` from here and explained this very rule for `?limit=`. A rule
+ * that lives in one route is a rule the next route re-derives or forgets, so
+ * the enum reader is here now, beside the free-text one it is the closed-set
+ * counterpart of.
  *
  * Pure and synchronous — no logging tier here; what reaches these functions is
  * visible in the request the caller made.
@@ -80,6 +92,41 @@ export function searchTerm(raw) {
   // Trimmed again after the cap so a term cut mid-whitespace has no tail. The
   // slice starts on a non-space (trim ran first), so this cannot empty it.
   return trimmed.slice(0, MAX_TERM_LENGTH).trim();
+}
+
+/**
+ * The closed-set counterpart to `searchTerm`: a caller-supplied query-string
+ * value normalized into one of `allowed`, for a filter over an enum —
+ * `?actorType=`/`?changeType=` on `GET /activity` (KOL-163) and `?status=` on
+ * `GET /open-questions` (KOL-195).
+ *
+ * Same typing rule, same reason. The extended query parser hands
+ * `?status[$ne]=resolved` to the route as an object and
+ * `?status=open&status=resolved` as an array, and either reaching the filter is
+ * a query the caller wrote rather than the one the route meant: the object is a
+ * live operator (`$regex` is one the caller gets compiled on the server), and
+ * the array is an exact-array match against a string field, which answers zero
+ * rows with nothing saying why. Anything that is not one of `allowed` answers
+ * null, and null means *no filter* — the unfiltered list the caller would have
+ * got without the parameter, not a refusal and not a filter nobody asked for.
+ *
+ * Refusing it with a 400 was the alternative and is the wrong one here: these
+ * are a list's facets, a client builds them from a row or a pill it is looking
+ * at, and a stale one should show the caller everything rather than an error.
+ *
+ * Pass `allowed` read off the model (`Model.schema.path('…').enumValues`), not
+ * retyped, so a value the enum gains later is accepted without a second edit.
+ *
+ * @param {unknown} raw whatever the caller sent — a string, an operator object
+ *   from the extended query parser, a repeated parameter's array, or nothing
+ * @param {readonly string[]} allowed the values the filter may take
+ * @returns {string|null} the trimmed value when it is one of `allowed`, else
+ *   null. Callers treat null as "no filter".
+ */
+export function enumFilter(raw, allowed) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return allowed.includes(trimmed) ? trimmed : null;
 }
 
 /**
@@ -179,4 +226,64 @@ export function idCursor(raw) {
   if (typeof raw !== 'string' || !mongoose.isValidObjectId(raw)) return error;
 
   return { after: raw };
+}
+
+/**
+ * The exact instant `res.json` hands a `Date` over as — `Date.prototype.toJSON`,
+ * which is `toISOString`. Milliseconds are optional only so that a client which
+ * re-serialized the value through something coarser still has a usable cursor;
+ * the value a route issues always carries them.
+ */
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+
+/**
+ * The `?after=` cursor for the routes whose sort is `{ updatedAt: -1, _id: -1 }`
+ * — the previous page's last row's `updatedAt` and `_id`, sent back as
+ * `?after[updatedAt]=<iso>&after[_id]=<id>`, which the extended query parser
+ * delivers as the object the response shape already describes.
+ *
+ * **Compound, where `idCursor` above is a bare id.** `/open-questions` and
+ * `/drafts` sort by `_id` alone, which is already unique, so the previous
+ * page's `_id` *is* the whole position. A newest-*updated*-first list cannot
+ * do that: `updatedAt` is not unique — two rows written in the same
+ * millisecond, or (more ordinarily) two a single `updateMany` touched, share
+ * one — so a cursor on `updatedAt` alone would let such a pair straddle a page
+ * boundary and lose one of them. `_id` rides along as the tie-break and the
+ * sort carries it too.
+ *
+ * Written for `GET /conversations` (KOL-185) and lived in that route until
+ * `GET /entities?sort=updated` (KOL-198) needed the same position. It is here
+ * now for the reason `idCursor` is: a cursor reader that lives in one route is
+ * one the next route re-derives or invents a second, subtly different version
+ * of — and two readers of the same cursor is two chances to disagree about
+ * what a page boundary is.
+ *
+ * A present-but-unusable cursor is refused rather than ignored, exactly as the
+ * id one is: dropping it would answer page 1 to a request for page 2, and a
+ * client that pages until `nextAfter` is null would then never stop. An empty
+ * `?after=` is the exception — that is a client that built a query string
+ * around a value it does not have, which is no cursor.
+ *
+ * @param {unknown} raw whatever the caller sent — an object from the extended
+ *   query parser, a bare string, a repeated parameter's array, or nothing
+ * @returns {{ after: { updatedAt: Date, _id: string }|null } | { error: string }}
+ *   `after` is null when there is no cursor; `error` is the sentence the route
+ *   answers 400 with.
+ */
+export function updatedCursor(raw) {
+  if (raw === undefined || raw === '') return { after: null };
+
+  const error = {
+    error: "after must be the previous page's nextAfter, as after[updatedAt]=<iso>&after[_id]=<id>",
+  };
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return error;
+
+  const { updatedAt, _id: id } = raw;
+  if (typeof updatedAt !== 'string' || !ISO_INSTANT.test(updatedAt)) return error;
+  // The shape above still admits 2026-13-45T99:99:99Z, which is not an instant.
+  const at = Date.parse(updatedAt);
+  if (!Number.isFinite(at)) return error;
+  if (typeof id !== 'string' || !mongoose.isValidObjectId(id)) return error;
+
+  return { after: { updatedAt: new Date(at), _id: id } };
 }

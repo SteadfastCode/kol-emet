@@ -36,7 +36,14 @@
  * while the route's own header and both of `docs/api.md`'s rows said it was
  * the same 400 `PUT` gives.
  *
- * Eight properties:
+ * KOL-195 is that defect once more, in the one verb KOL-170 never covered:
+ * `GET`'s `?q=` was `req.query.q.toLowerCase()`, and Express's extended query
+ * parser hands `?q[a]=b` to a route as an object and `?q=a&q=b` as an array —
+ * neither has a `.toLowerCase`, so a caller's query string was a `TypeError`
+ * and a 500 `INTERNAL`, where the entity-type registry's identical route one
+ * file over answers 200.
+ *
+ * Ten properties:
  *
  *   - `POST` **stores** the scope it was given, in the response *and* in the
  *     collection, and a body with no scope still gets the 'member' default.
@@ -76,6 +83,12 @@
  *     because the old one is what another tab has on screen. And every refusal
  *     — the two 400s, the exact-name 409 — broadcasts nothing at all, which is
  *     what putting each frame after its write buys.
+ *   - `GET`'s **`?q=` is a search term or it is no narrowing** (KOL-195): an
+ *     operator object, a repeated parameter, an empty or a whitespace-only
+ *     value each answer **200 with the whole vocabulary**, sorted by name as
+ *     the bare list is, and never a 500; a usable term still ranks, is matched
+ *     without regard to case, is trimmed, and is cut to `searchTerm`'s cap
+ *     rather than refused.
  *
  * Falsification: drop `readScope` from `POST` and the first group fails with
  * every type on 'member'; drop it from `PUT` and the scope never moves; return
@@ -91,7 +104,10 @@
  * refusal cases see a frame for something that never happened; drop
  * `excludeClientId` and the writing tab receives its own write; drop
  * `workspaceId` and every frame case fails, since `lib/broadcaster.js` then
- * delivers to nobody.
+ * delivers to nobody; read `req.query.q.toLowerCase()` raw again and the
+ * KOL-195 group's operator-object and repeated-parameter cases answer 500,
+ * while `String(req.query.q)` in its place answers them an *empty* list — a
+ * search for `[object Object]` — rather than the vocabulary.
  *
  * ─── Tiered debug logging ────────────────────────────────────────────────────
  * TEST_RELATIONSHIP_TYPES_LOG_LEVEL = off | light | normal | verbose (default light)
@@ -140,6 +156,10 @@ const { SCOPES } = await import('../../src/routes/relationshipTypes.js');
 // The same module instance the app broadcasts through — one process, one client
 // map — so a listener registered here receives what a route sends (KOL-184).
 const { addClient, removeClient } = await import('../../src/lib/broadcaster.js');
+// The route's own scorer and the cap its `?q=` is read under (KOL-195), so the
+// ranking and cap cases cannot drift from either.
+const { similarity } = await import('../../src/lib/similarity.js');
+const { MAX_TERM_LENGTH } = await import('../../src/lib/searchFilter.js');
 
 const LEVELS = { off: 0, light: 1, normal: 2, verbose: 3 };
 
@@ -583,6 +603,121 @@ describe('a name that is not a name, on POST (KOL-170)', () => {
     assert.ok(GUARD_SHAPES.every(shape => !shape.test(shipped)), 'and the typed guard that replaced it must not be');
     assert.ok(GUARD_SHAPES.every(shape => !shape.test(provider)),
       "nor conversations.js's read of a provider's answer, which is not a guard at all");
+  });
+});
+
+/**
+ * `?q=` through the real query parser (KOL-195).
+ *
+ * The queries are written as they travel — percent-encoded, in the URL — rather
+ * than handed to superagent's `.query()`, because what is under test is what
+ * Express's extended parser builds out of the string: `q[a]=b` an object,
+ * `q=a&q=b` an array. Carol is registered for this group alone, so the
+ * vocabulary it ranks over is the default template's plus the three names
+ * below and nothing another group renamed or deleted on the way here.
+ */
+describe('?q= on the list is a search term or no narrowing (KOL-195)', () => {
+  let carol;
+  /** Carol's whole vocabulary as the bare list answers it: sorted by name. */
+  let whole;
+
+  /** GETs `/relationship-types<query>` as carol, raw, and returns the response. */
+  async function search(query) {
+    const res = await carol.agent.get(`/relationship-types${query}`);
+    log('normal', `GET /relationship-types${query} as ${carol.email} → ${res.status}, ${Array.isArray(res.body) ? `${res.body.length} row(s)` : JSON.stringify(res.body)}`);
+    return res;
+  }
+
+  const names = (rows) => rows.map(t => t.name);
+
+  before(async () => {
+    carol = await registerUser('carol@example.test');
+    // One exact match, one that only contains the term, and one that shares a
+    // single trigram with it and so must be left out.
+    await createType(carol, { name: 'owns', scope: 'member' });
+    await createType(carol, { name: 'Co-owns', scope: 'group' });
+    await createType(carol, { name: 'Owner of', scope: 'member' });
+    whole = await listTypes(carol);
+    assert.ok(whole.length > 3, `premise: carol's vocabulary is the seeded one plus three, has ${whole.length}`);
+  });
+
+  test('a value that is not a string answers 200 with the whole vocabulary, never a 500', async () => {
+    const queries = [
+      ['?q%5Ba%5D=b', 'q[a]=b — an object'],
+      ['?q=a&q=b', 'a repeated parameter, which arrives as an array'],
+      ['?q%5B%5D=owns', 'q[]=owns — an array of one'],
+      ['?q%5B%24regex%5D=.', 'q[$regex]=. — an operator object'],
+      ['?q%5B%24ne%5D=owns', 'q[$ne]=owns — another'],
+    ];
+
+    for (const [query, what] of queries) {
+      const res = await search(query);
+      assert.equal(res.status, 200, `${what} (${query}) answered ${res.status} ${JSON.stringify(res.body)}`);
+      assert.deepEqual(res.body, whole, `${what} (${query}) should be the whole vocabulary, in the bare list's order`);
+    }
+  });
+
+  test('an empty or whitespace-only q is no narrowing either', async () => {
+    for (const query of ['?q=', '?q=%20%20', '?q=%09']) {
+      const res = await search(query);
+      assert.equal(res.status, 200, `${query} answered ${res.status}`);
+      assert.deepEqual(res.body, whole, `${query} should be the whole vocabulary`);
+    }
+  });
+
+  test('a usable q still ranks: the exact name first, then what contains it, and nothing else', async () => {
+    const res = await search('?q=owns');
+    assert.equal(res.status, 200);
+
+    assert.deepEqual(names(res.body), ['owns', 'Co-owns'], `?q=owns answered ${names(res.body).join(', ')}`);
+    assert.ok(res.body.length < whole.length, 'a usable term narrows the list');
+
+    // Best match first, by the route's own scorer.
+    const scores = res.body.map(t => similarity('owns', t.name));
+    assert.equal(scores[0], 1, 'the exact name scores 1');
+    for (let i = 1; i < scores.length; i++) {
+      assert.ok(scores[i] <= scores[i - 1], `the ranking is not descending: ${scores.join(', ')}`);
+    }
+    // Every row is carol's own, exactly as it is on the bare list.
+    for (const row of res.body) assert.equal(String(row.workspaceId), carol.workspaceId);
+  });
+
+  test('it is matched without regard to case, and trimmed', async () => {
+    const lower = (await search('?q=owns')).body;
+
+    for (const query of ['?q=OWNS', '?q=Owns', '?q=%20%20owns%20']) {
+      const res = await search(query);
+      assert.equal(res.status, 200, `${query} answered ${res.status}`);
+      assert.deepEqual(res.body, lower, `${query} should answer what ?q=owns answers`);
+    }
+  });
+
+  test('a q with nothing like it in the vocabulary is an empty list, not the whole one', async () => {
+    // "No narrowing" is for a value nobody could have meant as a term. A term
+    // that simply matches nothing is still a search, and its answer is nothing.
+    const res = await search('?q=zzzzqqqq');
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body, []);
+  });
+
+  test("a q past searchTerm's cap is cut to it, not refused", async () => {
+    // The term, then padding out past the cap, then a tail: cut at the cap and
+    // trimmed again, what is left is the term. Uncapped, the whole string is
+    // the term and matches nothing.
+    const padded = `owns${' '.repeat(MAX_TERM_LENGTH + 100)}zzz`;
+    const res = await search(`?q=${encodeURIComponent(padded)}`);
+
+    assert.equal(res.status, 200, `a long q answered ${res.status}`);
+    assert.deepEqual(names(res.body), ['owns', 'Co-owns'], `the capped term answered ${names(res.body).join(', ')}`);
+  });
+
+  test("an unusable q answers the caller's own vocabulary and nobody else's", async () => {
+    // "No narrowing" drops the search, never the workspace clause.
+    const res = await search('?q%5Ba%5D=b');
+    assert.equal(res.status, 200);
+
+    for (const row of res.body) assert.equal(String(row.workspaceId), carol.workspaceId);
+    assert.ok(!res.body.some(t => String(t._id) === String(aliceSecret._id)), "alice's type is not in carol's list");
   });
 });
 

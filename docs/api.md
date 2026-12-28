@@ -295,14 +295,107 @@ healthcheck setting at `/health` is a dashboard change, not a repo one.
 
 | Method | Route | Description |
 |--------|-------|-------------|
-| GET | `/entities` | List, **without `blocks`**. Each entity carries `_id`, `title`, `category`, `summary`, `tags`, `open_questions`, `relationships`, `createdAt`, `updatedAt` — everything the list path reads; block content comes from `GET /entities/:id`. `?include=blocks` returns the unprojected documents instead (comma-separated, so later opt-ins join it). Query params: `category`, `tag`, `q` (case-insensitive **literal** substring over title/summary/block markdown — the term is regex-escaped, so punctuation searches instead of compiling). Each of these and `include` is trimmed, and ignored unless it is a non-empty string, so a repeated parameter or a bracketed operator (`?category[$ne]=X`) is no filter rather than one the caller wrote; `q` is capped at 200 characters. Note that `q` still searches block markdown — the projection governs the response, not the query. Populates `open_questions`. **Pagination (opt-in):** with `?limit=` (an integer 1–200; clamped to 200 above it, and *no limit* for anything else — `0`, `-1`, `abc`, a repeated parameter or `?limit[$gt]=1`) the response is an envelope `{ items, nextAfter: { title, _id } | null, total }` instead of a bare array, `total` counting the whole filtered set rather than the page. Without `limit` the response is the unbounded bare array it has always been, so existing callers are unaffected. Pages are keyset, not offset: send the previous page's `nextAfter` back as `?after[title]=<title>&after[_id]=<id>` (titles are not unique, hence both; the sort is `title` then `_id`). `nextAfter` is `null` on the last page. A present but unusable `after` is **400** rather than a silent first page. |
+| GET | `/entities` | List, **without `blocks`**. Each entity carries `_id`, `title`, `category`, `summary`, `tags`, `open_questions`, `relationships`, `createdAt`, `updatedAt` — everything the list path reads; block content comes from `GET /entities/:id`. `?include=blocks` returns the unprojected documents instead (comma-separated, so later opt-ins join it). Query params: `category`, `tag`, `q` (case-insensitive **literal** substring over title/summary/block markdown — the term is regex-escaped, so punctuation searches instead of compiling). Each of these and `include` is trimmed, and ignored unless it is a non-empty string, so a repeated parameter or a bracketed operator (`?category[$ne]=X`) is no filter rather than one the caller wrote; `q` is capped at 200 characters. Note that `q` still searches block markdown — the projection governs the response, not the query. Populates `open_questions`. **Pagination (opt-in):** with `?limit=` (an integer 1–200; clamped to 200 above it, and *no limit* for anything else — `0`, `-1`, `abc`, a repeated parameter or `?limit[$gt]=1`) the response is an envelope `{ items, nextAfter: { title, _id } | null, total }` instead of a bare array, `total` counting the whole filtered set rather than the page. Without `limit` the response is the unbounded bare array it has always been, so existing callers are unaffected. Pages are keyset, not offset: send the previous page's `nextAfter` back **verbatim**, as the fields it is made of. `nextAfter` is `null` on the last page. A present but unusable `after` is **400** rather than a silent first page. **Order (opt-in):** `?sort=title` (the default — alphabetical, `title` then `_id`) or `?sort=updated` (newest *updated* first, `updatedAt` then `_id`). Anything else — a name the route does not serve, a different case, an operator object, a repeated parameter — is the alphabetical default, not a refusal. The cursor's shape follows the sort: `{ title, _id }` under `title`, `{ updatedAt, _id }` under `updated`. See below. |
 | GET | `/entities/:id` | Single entity, with `relationships` resolved live from `RelationshipGroup` (not the back-reference). |
 | POST | `/entities` | Create. Validates block types; normalizes block `order`. 400 if `category` is not a type in the workspace's [registry](#entity-types). Ignores `workspaceId`, `open_questions` and `relationships` in the body (server-maintained). Logs to ChangeLog. |
 | PUT | `/entities/:id` | Replace/update. Same validation, ignored fields + ChangeLog. |
 | DELETE | `/entities/:id` | Delete and prune the entity from all relationship groups. Logs to ChangeLog. |
+| POST | `/entities/bulk-category` | Move a **named set of entities** onto one entity type → `{ category, updated, unchanged, notFound }`. Body `{ entityIds, category }`. See below. |
 
 Block payloads must be `{ type, order, data }` with `type` in the `BLOCK_TYPES` enum; `order` is
 re-densified server-side.
+
+### `?sort=` — the two orders a workspace reads in
+
+Until KOL-198 this route sorted `{ title: 1, _id: 1 }` unconditionally and its cursor *was* that
+sort, so the sidebar — the one list of a whole workspace — was alphabetical and nothing else. For a
+graph that is *maintained* rather than written once, "what did I touch last" had no surface:
+[`/activity`](#changelog--history) is a trail of changelog rows rather than a list of
+entities, and it narrows by neither category nor tag.
+
+| `?sort=` | Order | Cursor (`nextAfter`, and `?after[…]=`) |
+|----------|-------|----------------------------------------|
+| absent, or `title` | `title` ascending, then `_id` | `after[title]=<title>&after[_id]=<id>` |
+| `updated` | `updatedAt` **descending**, then `_id` | `after[updatedAt]=<iso>&after[_id]=<id>` |
+
+`_id` rides along in both because neither field is unique — two entities can share a title, and two
+a single bulk write touched share an `updatedAt` to the millisecond. A cursor on the sort field
+alone would let such a pair straddle a page boundary and lose one of them.
+
+The sort name is read with the same rule as [`?status=` on `/open-questions`](#open-questions): a
+name this route does not serve, a different case, a bracketed operator (`?sort[$ne]=title`) or a
+repeated parameter is **no sort**, which means the alphabetical default — not a 400. A list's order
+is a facet a client builds from something it is looking at, and a stale one should show the caller
+the list rather than an error.
+
+**A cursor's shape follows the sort it was issued under, and a mismatch is a 400.** Sending
+`?after[title]=…` with `?sort=updated`, or `?after[updatedAt]=…` under the default, is refused with
+the same message an unusable cursor gets, before anything is read. Reading it as *no cursor*
+instead would answer page 1 to a request for page 2, and a client that pages until `nextAfter` is
+null would then never stop — so a client that mixes them stops loudly on page 2 rather than looping
+on page 1 forever. Send `nextAfter` back exactly as it arrived and this cannot happen;
+`client/src/api/entities.js` sends it field by field without knowing which fields they are.
+
+`updated` is **unindexed**, as `/conversations`' identical sort has been since KOL-185. A
+`{ workspaceId: 1, updatedAt: -1 }` index is the right next step and is an index build on a live
+collection, which is not something a query parameter gets to schedule.
+
+Unchanged by all of this: no `?limit=` is still the unbounded bare array, under either sort, so the
+MCP tools, the chat tool, the graph view and `/export` are untouched. The keyword search
+(`searchEntities` in the client) sends no `?sort=` and so answers in title order.
+
+### `POST /entities/bulk-category` — re-typing several entities at once
+
+Entity types are per-workspace ([registry](#entity-types)), so adding a type to a workspace that
+already holds three hundred entities leaves every one of them on the type it was created with, and
+until this route the only way to move them was to open each detail panel and change its category one
+at a time. The entity-first companion of [`POST /tags/bulk`](#post-tagsbulk--tagging-several-entities-at-once),
+one field over (KOL-196).
+
+```jsonc
+// → POST /entities/bulk-category
+{ "entityIds": ["6711…a1", "6711…a2", "6711…a3"], "category": "Organizations" }
+
+// ← 200
+{
+  "category": "Organizations",
+  "updated":   [ /* each moved entity, as it now is */ ],
+  "unchanged": ["6711…a2"],   // already on that type
+  "notFound":  ["6711…a3"]    // not in this workspace
+}
+```
+
+- **`entityIds`** is required, non-empty, and capped at **200** — past it the refusal is **400**
+  `{ error, named, limit }` naming both the count and the cap, on the same reasoning as the tag
+  route's cap. Ids are de-duplicated, so an id sent twice is one entity, one `ChangeLog` entry and
+  one frame. A malformed id is **400** `{ error: "INVALID_ID", param: "entityIds" }`.
+- **`category`** is required and trimmed, and must name a type in the **caller's own**
+  [registry](#entity-types) — checked with `isRegisteredCategory`, the same gate
+  `Entity.category`'s validator applies to a single `POST`/`PUT`, so a bulk write cannot do what a
+  single write refuses. A name the workspace has no type for is **400** `{ error, category }`,
+  before anything is written; a name only *another* workspace has a type for is the same 400,
+  because a registry is per tenant. It is checked once for the whole batch, not once per entity.
+- **An entity already on that type writes nothing**: no `updatedAt` bump, no `ChangeLog` row and no
+  `entity:updated` frame. It is reported in `unchanged`, which is what makes the action idempotent
+  and a re-press free.
+- **`notFound`** holds every named id that is not an entity in the caller's workspace — another
+  tenant's row included, which is never touched and never confirmed to exist. The rest of the batch
+  still lands.
+- **One `ChangeLog` row and one `entity:updated` frame per moved entity**, written before the
+  response — so a bulk re-type rolls back one entity at a time through
+  [`/entities/:id/rollback/:logId`](#changelog--history) exactly as twenty single edits do, rather
+  than needing a rollback of its own. That per-entity cost is what the id cap bounds.
+- **`updated`** carries each moved entity as it now is. The writing client is excluded from its own
+  frames (`X-SSE-Client-Id`), so this response is its only account of the write — the browser
+  patches its loaded rows from it rather than refetching.
+- One `updateMany` for the whole batch, scoped to the entities that will actually change. It skips
+  the schema validators deliberately: the category has already been checked against the registry,
+  which is all `categoryValidator` would check, and running it would re-read the registry once per
+  document — the same choice the [rename cascade](#a-rename-leaves-a-trail-and-it-is-bounded) makes.
+- The browser's client is [`client/src/api/entities.js`](../client/src/api/entities.js)
+  (`bulkCategoryEntities`); the picker that calls it sits in the sidebar's selection bar beside the
+  tag fields, over the registry
+  [`useEntityTypes.js`](../client/src/composables/useEntityTypes.js) already holds.
 
 ## Relationship groups
 
@@ -344,7 +437,7 @@ Labels stored on groups and members are plain strings: renaming or deleting a ty
 
 | Method | Route | Description |
 |--------|-------|-------------|
-| GET | `/relationship-types` | List the label vocabulary, sorted by `name`. `?q=` fuzzy-filters by name (trigram similarity ≥ 0.3, or a substring match). |
+| GET | `/relationship-types` | List the label vocabulary, sorted by `name`. `?q=` fuzzy-filters by name (trigram similarity ≥ 0.3, or a substring match), best match first, case-insensitively. The term is read through `searchTerm` ([`lib/searchFilter.js`](../server/src/lib/searchFilter.js)) like every other query-string value: trimmed, cut to 200 characters, and **no narrowing** when it is not a usable string — an empty or whitespace-only `q`, a repeated parameter or `?q[a]=b` answers the whole vocabulary, as if no `?q=` had been sent. Until KOL-195 the last two were a `500 INTERNAL`. A term that simply matches nothing is still `[]`. |
 | POST | `/relationship-types` | Create `{ name, scope?, sourceCategory?, targetCategory? }`. A blank or non-string `name` is `400 Name is required` and nothing is written; a valid one is trimmed. **`scope` must be `group` or `member`** — anything else is 400 and nothing is written; omitted leaves the model's `member` default. 409 on an existing name (case-insensitive, **across scopes**: one workspace cannot hold a name as both a group label and a member role), with the row that holds it as `existing`. A near-duplicate name still creates, with a `warning`. 400 if a non-null `sourceCategory`/`targetCategory` is not an entity type in the workspace. Broadcasts [`relationship-type:created`](#the-frames). |
 | PUT | `/relationship-types/:id` | Update any of `name`, `scope`, `sourceCategory`, `targetCategory`. Same refusals as `POST`: a blank or non-string `name` is `400 Name is required`, a `scope` outside the enum is 400, and a `name` another type in the workspace already holds is **409** with that row as `existing` (case-insensitive, **across scopes**, and excluding the row being renamed — so a change of case alone on its own name saves). All three are answered before the query, so a refused body writes nothing: not the scope, and not a name or category sent with it. The row is read first, so a foreign id is 404 before any name is compared. Unlike `POST`, a near-duplicate name is **not** warned about here. Nothing cascades onto stored labels. Broadcasts [`relationship-type:updated`](#the-frames). |
 | DELETE | `/relationship-types/:id` | Delete a type. Broadcasts [`relationship-type:deleted`](#the-frames). |
@@ -503,7 +596,7 @@ complement (KOL-192).
 
 | Method | Route | Description |
 |--------|-------|-------------|
-| GET | `/open-questions` | List, newest first (ordered by `_id` descending, which is creation order and, unlike `createdAt`, unique). Supports `?status=open|resolved`. Populates `entry_ids`. **Pagination (opt-in):** with `?limit=` (an integer 1–200; clamped to 200 above it, and *no limit* for anything else — `0`, `-1`, `abc`, a repeated parameter or `?limit[$gt]=1`) the response is an envelope `{ items, nextAfter: <id> | null }` instead of a bare array. Without `limit` the response is the unbounded bare array it has always been, so existing callers are unaffected. Pages are keyset, not offset: send the previous page's `nextAfter` back as `?after=<id>`. `nextAfter` is `null` on the last page, and a present but unusable `after` is **400** rather than a silent first page. There is no `total`: nothing pages this route for a "page 2 of 7", and a count per page is a second query. |
+| GET | `/open-questions` | List, newest first (ordered by `_id` descending, which is creation order and, unlike `createdAt`, unique). Supports `?status=open|resolved`, typed against the model's own enum (KOL-195): anything else — a name the enum does not have, a status in another case, an operator object such as `?status[$ne]=resolved` or `?status[$regex]=^o`, a repeated parameter — is **no filter**, the list in every status, not a refusal and never a filter the caller wrote. Same rule, and same reader (`enumFilter` in [`lib/searchFilter.js`](../server/src/lib/searchFilter.js)), as `?actorType=`/`?changeType=` on [`/activity`](#changelog--history). Populates `entry_ids`. **Pagination (opt-in):** with `?limit=` (an integer 1–200; clamped to 200 above it, and *no limit* for anything else — `0`, `-1`, `abc`, a repeated parameter or `?limit[$gt]=1`) the response is an envelope `{ items, nextAfter: <id> | null }` instead of a bare array. Without `limit` the response is the unbounded bare array it has always been, so existing callers are unaffected. Pages are keyset, not offset: send the previous page's `nextAfter` back as `?after=<id>`. `nextAfter` is `null` on the last page, and a present but unusable `after` is **400** rather than a silent first page. There is no `total`: nothing pages this route for a "page 2 of 7", and a count per page is a second query. |
 | GET | `/open-questions/:id` | Single question, with `entry_ids` populated (`title`, `category`). 404 for a question outside the workspace. |
 | POST | `/open-questions` | Create `{ question, entry_ids?: ObjectId[] }` → **201** with the created document (not populated). A missing or blank `question` is **400** `{ error: "VALIDATION_FAILED", fields }`. `status` is always `open` on a new question; it is not taken from the body. Each kept `entry_ids` entry gets the question `$addToSet`-ed onto its `open_questions`, so the link exists on both sides. `entry_ids` naming entities outside the caller's workspace are **dropped, not refused** — they are never stored and their entities are never back-linked — so the response is the only account of what was actually linked. Broadcasts [`question:created`](#the-frames) to the workspace's other tabs. |
 | PUT | `/open-questions/:id` | Update `{ question?, status?, entry_ids? }` → 200 with the question, `entry_ids` populated. **Only the fields the body names are written**, so a `{ status }` write cannot rewrite the text and a `{ question }` write cannot change the status; a body naming none is a 200 no-op. `status` must be `open` or `resolved` and `question` must be non-blank — the update runs the schema's validators, so another value is **400** `{ error: "VALIDATION_FAILED", fields }` and nothing is written (only the paths the body names are validated). `entry_ids` **replaces** the list and syncs the back-links on both sides — removed entities are `$pull`-ed, added ones `$addToSet`-ed — under the same workspace rule as POST. 404 for a question outside the workspace. A write that happened broadcasts [`question:updated`](#the-frames); a refused one broadcasts nothing. |
@@ -534,7 +627,7 @@ an open question's history is not recorded and a deleted one cannot be rolled ba
 
 | Method | Route | Description |
 |--------|-------|-------------|
-| GET | `/entities/:id/history` | Recent changes for an entity (newest first, ≤50, ≤30 days; TTL). An entry whose `snapshot.category` names an entity type the workspace no longer has also carries `snapshotCategoryMissing: true` — see below |
+| GET | `/entities/:id/history` | Recent changes for an entity (newest first, ≤50, and as far back as this workspace keeps history — `historyRetentionDays`, 30 days by default and `null` for a workspace that keeps everything; KOL-019). An entry whose `snapshot.category` names an entity type the workspace no longer has also carries `snapshotCategoryMissing: true` — see below |
 | POST | `/entities/:id/rollback/:logId` | Restore the entity from a log entry's snapshot (`requireActor`). Body `{ category? }`. **200** with the entity for a live one; **201** when the entry is a `deleted` one and the entity had to be recreated — see below |
 | GET | `/deleted` | The deleted entities this workspace can still put back — see below |
 | GET | `/activity` | The workspace's whole change trail, newest first, a page at a time. `?limit=`, `?after=`, `?actorType=`, `?changeType=` — see below |
@@ -564,9 +657,11 @@ snapshots — is the KOL-059 Decision Log entry in `kol_emet_spec.md`.
 ### Restoring a deleted entity
 
 `DELETE /entities/:id` removes the document, and `logDelete` keeps the whole
-thing in the `deleted` entry's snapshot for the `ChangeLog` TTL's 30 days. The
-same rollback route puts it back: on a **`deleted`** entry whose entity is gone
-it *recreates* the document rather than updating one.
+thing in the `deleted` entry's snapshot for as long as this workspace keeps
+history — its `historyRetentionDays`, 30 days by default and forever for a
+workspace that has lifted it (KOL-019). The same rollback route puts it back:
+on a **`deleted`** entry whose entity is gone it *recreates* the document
+rather than updating one.
 
 - **201** with the entity. It comes back at its original `_id` (so an open
   question's `entry_ids`, a bookmarked URL and anything else holding that id
@@ -616,10 +711,11 @@ a time and guessing which ones.
 | `changeType` | One of `created`, `updated`, `deleted`, on the same terms. Both filters together intersect |
 
 The response is always the envelope `{ items, nextAfter, horizonDays }` — this route has no unpaged
-bare-array shape to preserve, and a 30-day trail of a busy workspace is not something to serve
-unbounded. `horizonDays` is the `ChangeLog` TTL (30), so a client can *state* how far back the trail
-reaches instead of leaving an empty feed to be read as a quiet workspace; lifting the TTL is its own
-decision (KOL-019).
+bare-array shape to preserve, and the trail of a busy workspace is not something to serve unbounded.
+`horizonDays` is **this workspace's** `historyRetentionDays` (KOL-019): a number of days, or `null`
+when the workspace keeps its whole history. A client can then *state* how far back the trail reaches
+instead of leaving an empty feed to be read as a quiet workspace — and a workspace that lifted the
+limit is told its history is permanent rather than told it reaches back 30 days.
 
 Each row is `{ _id, entityId, entityTitle, changeType, actorId, actorType, actorLabel, origin,
 changes, createdAt }` — **no `snapshot`**, because a snapshot is a whole entity and a page of 50
@@ -819,8 +915,11 @@ an ObjectId is unique. This list is ordered by **`updatedAt`** — a chat that w
 renamed belongs at the top, which is the whole point of it — and `updatedAt` is not unique: two chats
 written in the same millisecond share one. A cursor on `updatedAt` alone would let such a pair
 straddle a page boundary and lose one of them, so `_id` rides along as the tie-break and the sort
-carries it too. Same shape, and same reason, as [`GET /entities`](#entities), whose sort is by a
-non-unique `title`.
+carries it too. Same shape, and same reason, as [`GET /entities`](#entities), whose default sort is
+by a non-unique `title` — and since KOL-198 the *same reader*: `updatedCursor` in
+[`lib/searchFilter.js`](../server/src/lib/searchFilter.js) is what both this route and
+`GET /entities?sort=updated` read `?after=` with, so there is one answer to what this page boundary
+is rather than two that can drift.
 
 Send the pair back exactly as `nextAfter` handed it over — `after[updatedAt]` is the ISO-8601 instant
 from the response, milliseconds included. Anything else (a bare string, one half of the pair, a date
@@ -849,7 +948,7 @@ the graph. Nothing here writes to `entities` or `relationshipgroups` except `POS
 | Method | Route | Description |
 |--------|-------|-------------|
 | GET | `/drafts` | List, newest first (`_id: -1`), `discarded` excluded. `?limit=` (1–50) opts into `{ items, nextAfter }`; `?after=<id>` is the previous page's `nextAfter` verbatim; no `?limit=` is the bare array, still capped at 50. Omits `items`, `source.text`, `diagnostics.rawOutput` and `grounding.systemPrompt` — the list view only needs counts. Lazily ages out runs stuck on `generating` for >10 min, on the **first** page only. 400 `after must be the previous page's nextAfter, as after=<id>` for a cursor the server did not issue. |
-| GET | `/drafts/quota` | Remaining AI allowance for the **account** that owns this workspace — one pot, shared by every workspace it owns (KOL-132): `{ granted, spent, remaining, exhausted }` in micro-dollars plus display strings. |
+| GET | `/drafts/quota` | Remaining AI allowance for the **account** that owns this workspace — shared by every workspace it owns (KOL-132): `{ lane, granted, spent, remaining, exhausted }` in micro-dollars plus display strings. The top level is the **cloud** lane, unchanged; `lanes.cloud` and `lanes.selfHosted` carry both pots, which are granted and refused independently (KOL-018). |
 | POST | `/drafts` | Generate, streaming progress over **SSE**. Body: `{ text, provider?, roleStyle? }`. |
 | POST | `/drafts/compose` | Build a draft from a docker-compose file — no model, no allowance. Body: `{ text, filename? }`. Returns **201** with the full draft, already `ready`. See below. |
 | POST | `/drafts/openapi` | Build a draft from an OpenAPI 3.x or Swagger 2.0 document (JSON or YAML) — no model, no allowance. Body: `{ text, filename? }`. Returns **201** with the full draft, already `ready`. See below. |
@@ -942,7 +1041,7 @@ Pre-stream failures are ordinary JSON errors, not SSE frames:
 | Status | Meaning |
 |--------|---------|
 | 400 | Empty text, or longer than `GENERATOR_MAX_CHARS` (25,000) |
-| 402 | Not enough AI allowance to start a run (`GENERATOR_MIN_RUN_MICROS`, default $0.015) |
+| 402 | Not enough AI allowance to start a run, **in the lane the resolved route bills to** (`GENERATOR_MIN_RUN_MICROS`, default $0.015, or `GENERATOR_MIN_SELF_HOSTED_RUN_MICROS`, default $0.001). The route is picked *before* the gate, so a request that asked for a local model on a server with nothing pulled is gated on the cloud provider it will actually use. The body carries both lanes under `lanes`, and when the cloud lane is the one refused and a self-hosted provider is configured with allowance left, the message names it (KOL-018) |
 | 409 | A generation is already running on your account — one at a time, since cost is only known after a run finishes, and the allowance is the account's (KOL-132) |
 
 **An item the graph already satisfies is dropped — its passage is not.** An entity update left
@@ -1310,8 +1409,8 @@ record is worse than a failure. The bulk equivalent is
 
 | Method | Route | Description |
 |--------|-------|-------------|
-| GET | `/workspace` | The caller's workspace: `{ _id, name, role, createdAt }`. `role` is the caller's own membership role (`owner` \| `editor` \| `viewer`), read from the `members` array by `resolveWorkspace` and never from a request, so a client can hide what an editor or a viewer may not do |
-| PATCH | `/workspace` | Rename it. Body `{ name }`, trimmed, 1–80 characters. **Owners only**: 403 `{ error: 'NOT_WORKSPACE_OWNER' }` for any other role. 400 `{ error: 'INVALID_WORKSPACE_NAME' }` for an empty, whitespace-only, over-long or non-string name, changing nothing. Answers the same shape as `GET` |
+| GET | `/workspace` | The caller's workspace: `{ _id, name, role, createdAt, historyRetentionDays }`. `role` is the caller's own membership role (`owner` \| `editor` \| `viewer`), read from the `members` array by `resolveWorkspace` and never from a request, so a client can hide what an editor or a viewer may not do. `historyRetentionDays` is how long the change log is kept — a whole number of days, or `null` for "forever" — and is **normalized**, so a workspace created before KOL-019 (no stored value) answers the default `30` rather than an absence the client has to interpret |
+| PATCH | `/workspace` | Rename it, and set how long its change log is kept. **Owners only**: 403 `{ error: 'NOT_WORKSPACE_OWNER' }` for any other role. Body `{ name?, historyRetentionDays? }`; a field that is absent is not touched, so a rename cannot reset retention and a retention change needs no name. `name` is trimmed, 1–80 characters; empty, whitespace-only, over-long or non-string is 400 `{ error: 'INVALID_WORKSPACE_NAME' }`, changing nothing — **including a body naming neither field**, which is the refusal it has always been. `historyRetentionDays` (KOL-019) is `null` (keep history forever) or a whole number of days in 1–3650; anything else — `0`, a fraction, `"30"`, an operator object — is 400 `{ error: 'INVALID_HISTORY_RETENTION', detail }`, changing nothing. A change **re-stamps the `expiresAt` of the rows already written** in that workspace and no other, so lifting the limit keeps the history it was lifted for, and the 200 means that is done. Answers the same shape as `GET` |
 | GET | `/workspace/members` | Who is in it: `[{ userId, email, role, isOwner }]` in `members` order. **Any member** — see [Collaborators](#collaborators). `email` is `null` for a member whose account is gone; `isOwner` marks the one `Workspace.ownerId` names |
 | POST | `/workspace/invites` | Invite an address (KOL-124). Body `{ email, role? }`; `role` defaults to `editor`. **Owners only.** 201 with `{ _id, email, role, invitedBy, createdAt }`; **200** with the same row when that address was already invited (the role is updated rather than a second invite written). 400 `INVALID_EMAIL` / `INVALID_ROLE`, 409 `ALREADY_A_MEMBER`. **No mail is sent and no link is minted**, and the answer says nothing about whether the address has an account |
 | GET | `/workspace/invites` | The addresses waiting on this workspace, oldest first, each `{ _id, email, role, invitedBy, createdAt }`. **Any member** |
@@ -1609,7 +1708,9 @@ multipart upload — and the answer is **201** with what it wrote:
   names the document's version, the per-collection counts, the **source**, the frame it broadcast
   and the reason behind every refusal.
 
-Not imported: `ChangeLog` and `Draft` (history waits on KOL-019 settling whether it is permanent),
+Not imported: `ChangeLog` and `Draft` (KOL-019 settled that history is permanent for a workspace
+that keeps it, which makes importing someone else's trail a provenance question of its own rather
+than a thing to do by default),
 and nothing about the account or the workspace itself — an import never renames a workspace. There
 is no transaction (the deployment is a single mongod), so every question that can be settled from the
 document is settled before the first insert; a write failing midway leaves a partial graph whose

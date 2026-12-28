@@ -17,7 +17,15 @@ Unordered backlog of ideas and nice-to-haves. Not committed to, just captured.
 - Resize handle on the list/panel split boundary — ✅ shipped 2026-12-22 (KOL-190): a focusable
   `role="separator"` on the boundary, moved by a drag, by the arrow keys one step per press and by
   `Home`/`End` to each bound, with the width a percentage on the layout root clamped to 15–75% and
-  kept per browser in `localStorage`. **Resizing the chat panel, the generator overlay and the
+  kept per browser in `localStorage`. The chat panel's left edge followed 2026-12-27 (KOL-197):
+  the same three gestures on the same four rules, 20–80% of the window with 30% the default
+  (today's 380px at 1280), stored under `CHAT_WIDTH_PCT`. The machinery was generalized rather
+  than copied — `composables/usePaneWidth.js` is parameterized by the track (an element, or the
+  viewport for a `position: fixed` pane) and the edge the pane grows from, and `useSplitWidth.js`
+  and `useChatWidth.js` are its two configurations, so the clamp-and-store rules exist once. The
+  conversation sidebar is an inset of the panel now (`sidebar-open` adds its 180px to the stored
+  width instead of replacing it with 560px), and the layout's `margin-right` on the detail panel
+  reads the published width instead of a hard 380px. **Resizing the generator overlay and the
   graph is still open**, as is a per-account width (that one needs the user-preferences surface the
   shortcuts half of KOL-072 is still waiting on)
 - Entry detail panel — full styling polish pass (in progress)
@@ -31,8 +39,17 @@ Unordered backlog of ideas and nice-to-haves. Not committed to, just captured.
 - ✅ Bulk tag operations — workspace-wide tag rename, merge and delete, shipped 2026-10-06 (KOL-053);
   tagging several entities at once shipped 2026-12-23 (KOL-192): `POST /tags/bulk { entityIds, add,
   remove }` and a selection mode in the sidebar (a tick per card, a count and Clear above the list,
-  an add/remove form over the `GET /tags` vocabulary). Still open on the same theme: bulk delete,
-  bulk category change and bulk relationship writes
+  an add/remove form over the `GET /tags` vocabulary). Bulk category change shipped 2026-12-27
+  (KOL-196): `POST /entities/bulk-category { entityIds, category }` and a type picker in the same
+  selection bar, over the registry the pills are drawn from. It is the half Phase 6 made
+  unavoidable — entity types are per-workspace, so a type added to a workspace already holding
+  three hundred entities left every one of them on the type it was created with. The target is
+  checked with `isRegisteredCategory`, so a bulk write cannot do what a single write refuses, and
+  each moved entity gets its own `ChangeLog` row and so rolls back on its own. **Still open on the
+  same theme: bulk delete and bulk relationship writes** — delete especially, which needs its own
+  confirmation and Recently-deleted story. Selecting from the graph or the activity feed is open
+  too; "select everything matching this filter" is deliberately not planned, since the selection is
+  of ticked rows on purpose (`useSelection.js`)
 - ✅ Workspace-wide open questions — the panel behind the sidebar's *Questions* button and the `q`
   key, shipped 2026-11-25 (KOL-152): paged from `GET /open-questions`, filtered by status on the
   server, resolve/reopen in place, live on the `question:*` frames. Asking a question from it, and

@@ -42,8 +42,10 @@ import OpenQuestion from '../models/OpenQuestion.js';
  *   workspace's members, `workspaceId` on every document (an export is one workspace, so
  *   the key says nothing and importing it elsewhere would be wrong), `__v`,
  *   `RelationshipGroup.entityId` (a dead legacy field), and ChangeLog and Draft
- *   entirely — history is out of scope until KOL-019 settles whether it is
- *   permanent, and a draft is a review artefact, not graph content.
+ *   entirely — KOL-019 settled that history is permanent for a workspace that
+ *   keeps it, so exporting a trail is its own item (shape, size and the
+ *   snapshots it carries) rather than something that decision unblocks, and a
+ *   draft is a review artefact, not graph content.
  *
  * Array order *within* a document is left exactly as stored wherever position
  * carries meaning — a relationship group's `members` are ordered by a reorder

@@ -38,10 +38,24 @@
  *   never the foreign one — and one positioned below everything the caller has
  *   answers an empty page.
  *
+ *   **`?status=` is one of the model's statuses or it is no filter (KOL-195).**
+ *   The route assigned `req.query.status` to its filter raw — the one
+ *   query-string value on it that skipped the typing rule its own comment
+ *   states for `?limit=`. The extended query parser hands `?status[$ne]=resolved`
+ *   over as an operator object and `?status=open&status=resolved` as an array,
+ *   and only the real parser shows what a route then does with them: an
+ *   operator that selects the rows the caller wrote it to select, and an array
+ *   that is not a status at all. Each is now the unfiltered list — the call
+ *   `enumFilter` records for `GET /activity`'s facets — and `?status=resolved`
+ *   still narrows, unpaged and across a walk.
+ *
  * Falsification: drop `query.limit(limit + 1)` and the cap case serves the whole
  * workspace; sort ascending and the newest-first case fails; use `$gt` instead
  * of `$lt` for the cursor and the walk never advances; ignore an unusable
- * `after` instead of refusing it and the 400 case answers page one.
+ * `after` instead of refusing it and the 400 case answers page one; assign
+ * `req.query.status` to the filter raw again and the KOL-195 group fails case
+ * by case — `[$ne]` and `[$regex]=^o` answer only the open rows, `[$exists]`
+ * and `nonsense` answer none, and the repeated parameter answers a 400.
  *
  * ─── Tiered debug logging ────────────────────────────────────────────────────
  * TEST_QUESTION_LIST_LOG_LEVEL = off | light | normal | verbose (default light)
@@ -88,7 +102,7 @@ const { createApp } = await import('../../src/app.js');
 // the environment above and from the cache app.js has already filled: a static
 // import would evaluate the auth middleware's module-level token gate before
 // the `delete process.env.BEARER_TOKEN` above had run.
-const { QUESTION_LIMIT_MAX } = await import('../../src/routes/openQuestions.js');
+const { QUESTION_LIMIT_MAX, QUESTION_STATUSES } = await import('../../src/routes/openQuestions.js');
 
 const LEVELS = { off: 0, light: 1, normal: 2, verbose: 3 };
 
@@ -283,6 +297,105 @@ describe('GET /open-questions without a limit', () => {
     for (const query of ['', '?limit=2']) {
       const res = await request(app).get(`/open-questions${query}`);
       assert.equal(res.status, 401, `GET /open-questions${query} with no session answered ${res.status}`);
+    }
+  });
+});
+
+/**
+ * `?status=` through the real query parser (KOL-195).
+ *
+ * Every query below is percent-encoded the way a browser or curl sends it, so
+ * what reaches the route is what Express's extended parser actually builds —
+ * `status[$ne]=resolved` an object, `status=open&status=resolved` an array —
+ * rather than a hand-built stand-in for it. The unit suite pins `enumFilter`'s
+ * own answers; this pins that the route asks it.
+ *
+ * The premise each case leans on is asserted first: alice holds open questions
+ * *and* a resolved one, so the unfiltered list is a different answer from every
+ * filter a caller could write, and "it returned everything" cannot be a
+ * coincidence of the fixture.
+ */
+describe('GET /open-questions ?status= is a status or no filter (KOL-195)', () => {
+  /** Alice's whole set plus each half of it, straight from the collection. */
+  async function premise() {
+    const all = await allQuestionIds(alice);
+    const open = await allQuestionIds(alice, { status: 'open' });
+    const resolved = await allQuestionIds(alice, { status: 'resolved' });
+
+    assert.ok(open.length >= 1, `premise: alice should hold an open question, holds ${open.length}`);
+    assert.ok(resolved.length >= 1, `premise: alice should hold a resolved question, holds ${resolved.length}`);
+    assert.equal(open.length + resolved.length, all.length, 'premise: every question is open or resolved');
+    return { all, open, resolved };
+  }
+
+  /** What a caller wrote, and the filter the old route built out of it. */
+  const NOT_A_STATUS = [
+    ['?status%5B%24ne%5D=resolved', 'status[$ne]=resolved — an operator object'],
+    ['?status%5B%24regex%5D=.', 'status[$regex]=. — a regex the caller would have had compiled'],
+    ['?status%5B%24regex%5D=%5Eo', 'status[$regex]=^o — the same, selecting only the open rows'],
+    ['?status%5B%24exists%5D=false', 'status[$exists]=false — rows the pills can never ask for'],
+    ['?status%5B%24in%5D%5B%5D=open', 'status[$in][]=open — an operator holding an array'],
+    ['?status=open&status=resolved', 'a repeated parameter, which arrives as an array'],
+    ['?status%5B%5D=resolved', 'status[]=resolved — an array of one'],
+    ['?status=nonsense', 'a name the enum does not have'],
+    ['?status=RESOLVED', 'a status in the wrong case, which matches no stored row'],
+    ['?status=open,resolved', 'two statuses in one value'],
+    ['?status=', 'an empty value'],
+  ];
+
+  test("the statuses the route filters by are the model's own", () => {
+    assert.deepEqual([...QUESTION_STATUSES], [...OpenQuestion.schema.path('status').enumValues]);
+    assert.deepEqual([...QUESTION_STATUSES].sort(), ['open', 'resolved']);
+  });
+
+  test('a value that is not a status answers the unfiltered list, never a filter the caller wrote', async () => {
+    const { all } = await premise();
+
+    for (const [query, what] of NOT_A_STATUS) {
+      // `list` asserts the 200 and the bare array, so a 400 or a 500 fails here
+      // with the query that caused it.
+      assert.deepEqual(ids(await list(alice, query)), all, `${what} (${query}) was not read as "no filter"`);
+    }
+  });
+
+  test('and the same holds on a page: the walk is the whole workspace', async () => {
+    const { all } = await premise();
+
+    for (const [query, what] of NOT_A_STATUS) {
+      const { rows } = await walk(alice, 2, { prefix: query });
+      assert.deepEqual(ids(rows), all, `${what} (${query}) narrowed a paged walk`);
+    }
+  });
+
+  test('a real status still narrows, unpaged', async () => {
+    const { all, open, resolved } = await premise();
+
+    assert.deepEqual(ids(await list(alice, '?status=resolved')), resolved);
+    assert.deepEqual(ids(await list(alice, '?status=open')), open);
+    assert.notDeepEqual(resolved, all, 'premise: the resolved filter is a narrowing, not the whole list');
+
+    for (const row of await list(alice, '?status=resolved')) assert.equal(row.status, 'resolved');
+  });
+
+  test('and across a walk, with the value trimmed rather than refused', async () => {
+    const { resolved } = await premise();
+
+    const { rows } = await walk(alice, 1, { prefix: '?status=resolved' });
+    assert.deepEqual(ids(rows), resolved, `the paged filter returned ${ids(rows).join(', ')}`);
+
+    // `?status=%20resolved%20` — whitespace around a status is not part of it.
+    assert.deepEqual(ids(await list(alice, '?status=%20resolved%20')), resolved);
+  });
+
+  test("a dropped filter is still the caller's own workspace and nobody else's", async () => {
+    // "No filter" means no *status* filter. The workspace clause is not the
+    // caller's to drop, whatever shape the query string takes.
+    const bobIds = new Set(await allQuestionIds(bob));
+    assert.ok(bobIds.size >= 1, 'premise: bob should hold a question of his own');
+
+    for (const [query] of NOT_A_STATUS) {
+      const served = ids(await list(alice, query));
+      assert.ok(!served.some(id => bobIds.has(id)), `${query} served bob's question to alice: ${served.join(', ')}`);
     }
   });
 });

@@ -46,6 +46,9 @@ import {
   SINGLE_COLUMN_QUERY, SPLIT_DEFAULT_PCT, SPLIT_MAX_PCT, SPLIT_MIN_PCT, SPLIT_STEP_PCT,
   SPLIT_STORAGE_KEY,
 } from '../composables/useSplitWidth.js';
+// The chat panel's key, for the one case that proves the two panes stayed apart when they
+// started sharing an implementation (KOL-197).
+import { CHAT_STORAGE_KEY } from '../composables/useChatWidth.js';
 
 // The layout now holds a window-level keydown listener (KOL-063), so a wrapper
 // left mounted keeps answering keys for the rest of the file. Unmount them all.
@@ -64,6 +67,7 @@ beforeEach(() => {
   // would otherwise hand its width to every mount after it.
   localStorage.setItem('SPLIT_LOG_LEVEL', 'off');
   localStorage.removeItem('SPLIT_WIDTH_PCT');
+  localStorage.removeItem(CHAT_STORAGE_KEY);
 });
 
 const { entities, loadEntities, selectEntity, realEntities, stubbedEntities } = vi.hoisted(() => ({
@@ -103,6 +107,12 @@ const { getEntityPage, getEntity, searchEntities } = vi.hoisted(() => ({
 }));
 vi.mock('../api/entities.js', () => ({
   ENTITY_PAGE_SIZE: 200,
+  // The wire values of the list's two orders (KOL-198) — the sidebar reads them for its order
+  // control and `useEntities` for the sort it sends, so the mock carries the real ones.
+  ENTITY_SORT_TITLE: 'title',
+  ENTITY_SORT_UPDATED: 'updated',
+  ENTITY_SORTS: ['title', 'updated'],
+  ENTITY_SORT_DEFAULT: 'title',
   getEntityPage, getEntity, searchEntities,
   getEntities: vi.fn(), createEntity: vi.fn(),
   updateEntity: vi.fn(), deleteEntity: vi.fn(),
@@ -2673,6 +2683,30 @@ describe('WikiLayout paged entity load', () => {
     realEntities.value = false;
   });
 
+  it("the sidebar's order control re-walks the workspace in the order it asked for", async () => {
+    // KOL-198's wiring, which is only real here: the sidebar takes the order as a prop and emits
+    // the one that was pressed, `useEntities` holds it and walks, and the layout is the only
+    // thing that joins them. The rows come back in the server's order — a page is a position in
+    // that order, so there is nothing for the browser to re-sort.
+    getEntityPage
+      .mockResolvedValueOnce({ items: PAGE_1, nextAfter: null, total: 2 })
+      .mockResolvedValueOnce({ items: [...PAGE_2, ...PAGE_1], nextAfter: null, total: 3 });
+
+    const wrapper = mountList();
+    await flushPromises();
+    expect(cards(wrapper)).toEqual(['Aqueduct', 'Brakeman']);
+
+    const recent = wrapper.findAll('.list-order .order-btn')[1];
+    expect(recent.attributes('aria-pressed')).toBe('false');
+    await recent.trigger('click');
+    await flushPromises();
+
+    expect(getEntityPage.mock.calls[1][0]).toEqual({ limit: 200, after: null, sort: 'updated' });
+    expect(cards(wrapper)).toEqual(['Coupling', 'Aqueduct', 'Brakeman']);
+    // And the control now describes the order the list is actually in.
+    expect(wrapper.findAll('.list-order .order-btn')[1].attributes('aria-pressed')).toBe('true');
+  });
+
   it('ends a two-page load with every entity listed, once each', async () => {
     getEntityPage
       .mockResolvedValueOnce({ items: PAGE_1, nextAfter: { title: 'Brakeman', _id: 'p2' }, total: 3 })
@@ -2683,9 +2717,11 @@ describe('WikiLayout paged entity load', () => {
 
     expect(cards(wrapper)).toEqual(['Aqueduct', 'Brakeman', 'Coupling']);
     expect(getEntityPage).toHaveBeenCalledTimes(2);
-    // The second request is the first page's cursor, sent back as it was handed over.
-    expect(getEntityPage.mock.calls[0][0]).toEqual({ limit: 200, after: null });
-    expect(getEntityPage.mock.calls[1][0]).toEqual({ limit: 200, after: { title: 'Brakeman', _id: 'p2' } });
+    // The second request is the first page's cursor, sent back as it was handed over — under the
+    // same sort, because a cursor is a position in *an* order and the route refuses one whose
+    // shape does not match the sort it arrives with (KOL-198).
+    expect(getEntityPage.mock.calls[0][0]).toEqual({ limit: 200, after: null, sort: 'title' });
+    expect(getEntityPage.mock.calls[1][0]).toEqual({ limit: 200, after: { title: 'Brakeman', _id: 'p2' }, sort: 'title' });
   });
 
   it('paints the first page while the rest of the workspace is still arriving', async () => {
@@ -3942,6 +3978,20 @@ describe('WikiLayout list/detail split', () => {
 
     expect(splitWidth(wrapper)).toBe(`${SPLIT_DEFAULT_PCT}%`);
     expect(localStorage.getItem(SPLIT_STORAGE_KEY)).toBe(String(SPLIT_MAX_PCT + 20));
+  });
+
+  it('keeps its own stored width now that the chat panel shares the machinery', async () => {
+    // One composable moves both edges since KOL-197, and two storage keys are what keep them
+    // apart: a chat panel someone dragged to 70% must not decide where the split comes up.
+    localStorage.setItem(CHAT_STORAGE_KEY, '70');
+
+    const wrapper = await openSplit();
+    expect(splitWidth(wrapper)).toBe(`${SPLIT_DEFAULT_PCT}%`);
+
+    await dragTo(wrapper, 500);
+
+    expect(localStorage.getItem(SPLIT_STORAGE_KEY)).toBe('50');
+    expect(localStorage.getItem(CHAT_STORAGE_KEY)).toBe('70');
   });
 
   it('is not rendered in the mobile single-column mode, where there is no split', async () => {

@@ -21,18 +21,30 @@
  *     A workspace with no document, or one whose owner's account is gone, gets
  *     a zero budget and is refused — the direction that cannot spend money on
  *     behalf of nobody.
+ *  4. There are TWO pots, not one (KOL-018). Cloud spend and self-hosted spend
+ *     are metered into separate fields and refused separately, because they
+ *     are separate money: the first is a provider invoice the operator pays,
+ *     the second is electricity on a box that is already powered on. A used-up
+ *     cloud trial therefore no longer blocks `steadfast` or `ollama`. The lane
+ *     is read from the PROVIDER's rate class (`laneFor` in config/pricing.js),
+ *     never from anything a request asks for, so the pot that is checked and
+ *     the pot that is charged cannot disagree.
  *
  * ─── Tiered debug logging ────────────────────────────────────────────────────
  * USAGE_LOG_LEVEL = off | light | normal (default light)
  *   light  — every charge and every refusal, each naming the workspace it came
- *            from AND the account it landed on, since those are now two
- *            different ids and "the budget moved" is the bug class to catch.
+ *            from, the account it landed on AND the lane it landed in, since
+ *            those are three different things now and "the budget moved" is
+ *            the bug class to catch.
  *   normal — light, plus free-at-point-of-use calls and lock traffic.
  */
 
 import Workspace from '../models/Workspace.js';
 import User from '../models/User.js';
-import { costMicros, isEstimatedPrice, formatMicros, trialGrantMicros } from '../config/pricing.js';
+import {
+  costMicros, isEstimatedPrice, formatMicros,
+  trialGrantMicros, selfHostedGrantMicros, laneFor, LANE_CLOUD, LANE_SELF_HOSTED,
+} from '../config/pricing.js';
 
 const LEVELS = { off: 0, light: 1, normal: 2 };
 function log(level, msg) {
@@ -68,10 +80,43 @@ export async function ownerOf(workspaceId) {
   return ws.ownerId;
 }
 
-/** The read shape every budget function answers in. Unchanged since KOL-098. */
-function budgetBody(grantedMicros, spentMicros) {
+/**
+ * The two lanes, as the `aiBudget` fields that hold them and the function that
+ * answers for a missing grant.
+ *
+ * One table rather than four literals spread over the file: the pair of field
+ * names, the default and the variable that sets it belong together, and the
+ * failure of having them apart is silent — a read that falls back to the
+ * trial grant while writing the self-hosted field reports an allowance nobody
+ * has.
+ */
+const LANES = {
+  [LANE_CLOUD]: {
+    granted: 'grantedMicros',
+    spent:   'spentMicros',
+    grant:   trialGrantMicros,
+    envKey:  'AI_TRIAL_GRANT_MICROS',
+    label:   'cloud',
+  },
+  [LANE_SELF_HOSTED]: {
+    granted: 'selfHostedGrantedMicros',
+    spent:   'selfHostedSpentMicros',
+    grant:   selfHostedGrantMicros,
+    envKey:  'AI_SELF_HOSTED_GRANT_MICROS',
+    label:   'self-hosted',
+  },
+};
+
+/**
+ * The read shape every budget function answers in. Unchanged since KOL-098
+ * except for `lane`, which says WHICH pot is being reported — the field exists
+ * because the same shape is now returned for two of them and a caller holding
+ * one has no other way to tell.
+ */
+function budgetBody(lane, grantedMicros, spentMicros) {
   const remainingMicros = Math.max(0, grantedMicros - spentMicros);
   return {
+    lane,
     grantedMicros,
     spentMicros,
     remainingMicros,
@@ -93,19 +138,34 @@ function budgetBody(grantedMicros, spentMicros) {
  *
  * A missing *account* is a different thing and reads as exhausted.
  */
-export async function getAccountBudget(ownerId, source = 'unspecified caller') {
+export async function getAccountBudgets(ownerId, source = 'unspecified caller') {
   const user = ownerId ? await User.findById(ownerId).select('aiBudget').lean() : null;
   if (!user) {
-    log('light', `account ${ownerId ?? 'unresolved'} has no budget — treating as exhausted (source: ${source}; an account that does not exist cannot be spent on)`);
-    return budgetBody(0, 0);
+    log('light', `account ${ownerId ?? 'unresolved'} has no budget in either lane — treating both as exhausted (source: ${source}; an account that does not exist cannot be spent on)`);
+    return {
+      [LANE_CLOUD]:       budgetBody(LANE_CLOUD, 0, 0),
+      [LANE_SELF_HOSTED]: budgetBody(LANE_SELF_HOSTED, 0, 0),
+    };
   }
 
-  const stored = user.aiBudget?.grantedMicros;
-  const granted = Number.isFinite(stored) ? stored : trialGrantMicros();
-  if (!Number.isFinite(stored)) {
-    log('light', `account ${ownerId} has no stored grant — reading it as the trial ${formatMicros(granted)} (source: ${source}; AI_TRIAL_GRANT_MICROS, for an account that predates the field or whose subdocument was made by a spend)`);
+  const budgets = {};
+  for (const [lane, fields] of Object.entries(LANES)) {
+    const stored = user.aiBudget?.[fields.granted];
+    const granted = Number.isFinite(stored) ? stored : fields.grant();
+    if (!Number.isFinite(stored)) {
+      log('light', `account ${ownerId} has no stored ${fields.label} grant — reading it as ${formatMicros(granted)} (source: ${source}; ${fields.envKey}, for an account that predates the field or whose subdocument was made by a spend)`);
+    }
+    budgets[lane] = budgetBody(lane, granted, user.aiBudget?.[fields.spent] ?? 0);
   }
-  return budgetBody(granted, user.aiBudget?.spentMicros ?? 0);
+  return budgets;
+}
+
+/**
+ * One lane of the above. The cloud trial unless asked otherwise, because that
+ * is what every caller written before KOL-018 meant.
+ */
+export async function getAccountBudget(ownerId, source = 'unspecified caller', lane = LANE_CLOUD) {
+  return (await getAccountBudgets(ownerId, source))[lane];
 }
 
 /**
@@ -114,49 +174,75 @@ export async function getAccountBudget(ownerId, source = 'unspecified caller') {
  * Shared across every workspace that account owns, which is the point: this is
  * one pot, read through whichever workspace the caller happens to be acting in.
  */
-export async function getBudget(workspaceId) {
+export async function getBudgets(workspaceId) {
   const ownerId = await ownerOf(workspaceId);
-  return getAccountBudget(ownerId, `workspace ${workspaceId}`);
+  return getAccountBudgets(ownerId, `workspace ${workspaceId}`);
+}
+
+/** One lane of the above; the cloud trial unless asked otherwise. */
+export async function getBudget(workspaceId, lane = LANE_CLOUD) {
+  return (await getBudgets(workspaceId))[lane];
 }
 
 /**
  * Records spend. Always charges, even past the limit — the call already
  * happened and the money is already gone; hiding that would make the ledger
  * lie. Enforcement is the caller's job, before the call.
+ *
+ * The lane comes from `provider`, the same input `costMicros` prices the call
+ * from, so the pot charged is always the one whose rate was applied. No call
+ * site passes a lane and none should: a run that was cleared against the
+ * self-hosted allowance and then billed to the cloud one is the exact bug this
+ * arrangement exists to make unexpressible.
  */
 export async function recordSpend(workspaceId, { provider, model, promptTokens, completionTokens, reason }) {
   const micros = costMicros({ provider, model, promptTokens, completionTokens });
+  const lane = laneFor(provider);
   if (micros <= 0) {
     log('normal', `${reason}: ${provider}/${model} is free at point of use — not charged`);
-    return { micros: 0, charged: false };
+    return { micros: 0, charged: false, lane };
   }
 
   const ownerId = await ownerOf(workspaceId);
   if (!ownerId) {
     // Nothing to charge and nothing to be done about it — but it must be
     // visible, because it means real money was spent against no ledger.
-    log('light', `${reason}: ${formatMicros(micros)} NOT charged — workspace ${workspaceId} resolves to no account (source: ${provider}/${model}; the spend happened and is unrecorded)`);
-    return { micros, charged: false, unattributed: true };
+    log('light', `${reason}: ${formatMicros(micros)} NOT charged — workspace ${workspaceId} resolves to no account (source: ${provider}/${model}, ${LANES[lane].label} lane; the spend happened and is unrecorded)`);
+    return { micros, charged: false, unattributed: true, lane };
   }
 
-  await User.updateOne({ _id: ownerId }, { $inc: { 'aiBudget.spentMicros': micros } });
+  await User.updateOne({ _id: ownerId }, { $inc: { [`aiBudget.${LANES[lane].spent}`]: micros } });
 
   const estimated = isEstimatedPrice(provider, model) ? ' (estimated — model not in price table)' : '';
-  log('light', `${reason}: ${formatMicros(micros)} charged to account ${ownerId} (source: workspace ${workspaceId} via ${provider}/${model})${estimated}`);
-  return { micros, charged: true, estimated: isEstimatedPrice(provider, model) };
+  log('light', `${reason}: ${formatMicros(micros)} charged to the ${LANES[lane].label} allowance of account ${ownerId} (source: workspace ${workspaceId} via ${provider}/${model}, lane from the provider's rate class)${estimated}`);
+  return { micros, charged: true, lane, estimated: isEstimatedPrice(provider, model) };
 }
 
 /**
  * Gate before a paid call. `minimumMicros` is a floor, not a prediction: a
  * workspace with a fraction of a cent left should not be allowed to start a
  * run that certainly costs more.
+ *
+ * `provider` chooses the lane and defaults to the cloud trial, so a caller
+ * that does not know its provider yet is gated exactly as it was before
+ * KOL-018 — the conservative direction, since the cloud pot is the smaller
+ * one in runs and the one that costs real money to overshoot.
+ *
+ * Both lanes come back under `lanes` whichever one was asked about: a refusal
+ * is only actionable if the caller can say what is still open, and reading the
+ * other pot afterwards would be a second round trip for a sentence.
+ *
+ * @param {string} [provider] the provider the call will actually go to —
+ *   the route that was resolved, not the one that was requested
  */
-export async function checkBudget(workspaceId, minimumMicros = 0) {
-  const budget = await getBudget(workspaceId);
-  return {
-    ...budget,
-    allowed: budget.remainingMicros > 0 && budget.remainingMicros >= minimumMicros,
-  };
+export async function checkBudget(workspaceId, minimumMicros = 0, provider = undefined) {
+  const lanes = await getBudgets(workspaceId);
+  const budget = lanes[laneFor(provider)];
+  const allowed = budget.remainingMicros > 0 && budget.remainingMicros >= minimumMicros;
+  if (!allowed) {
+    log('light', `refused a call on the ${LANES[budget.lane].label} allowance of workspace ${workspaceId}: ${budget.remaining} left against a ${formatMicros(minimumMicros)} floor (source: provider ${provider ?? 'unspecified, so the cloud lane'})`);
+  }
+  return { ...budget, allowed, lanes };
 }
 
 /**
@@ -173,6 +259,12 @@ export async function checkBudget(workspaceId, minimumMicros = 0) {
  * workspace the owner has, which for ten workspaces is ten runs. The visible
  * consequence is that one account runs one generation at a time across all of
  * its workspaces, which is what a single allowance means.
+ *
+ * ONE lock across both lanes (KOL-018), not one per lane. The reason the lane
+ * split exists — electricity is nearly free — is not a reason to let an
+ * account run two generations at once: the second thing this lock does is cap
+ * how much of a shared GPU one open registration can hold, and a self-hosted
+ * lane with its own lock would double that for every account on the box.
  */
 export async function reserveGeneration(workspaceId) {
   const STALE_MS = 10 * 60 * 1000; // matches the stuck-generation sweep

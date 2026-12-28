@@ -70,8 +70,10 @@ import { EXPORT_VERSION, EXPORT_COLLECTIONS } from './graphExporter.js';
  * be addressed.
  *
  * Out of scope, deliberately: merging into a non-empty workspace and the
- * id-collision policy that needs; `ChangeLog` and `Draft` (KOL-019 has to
- * settle whether history is permanent first); YAML or Markdown input; the Git
+ * id-collision policy that needs; `ChangeLog` and `Draft` — KOL-019 settled
+ * that history is permanent for a workspace that keeps it, which makes
+ * importing another workspace's trail a provenance question of its own rather
+ * than a gap waiting on that decision; YAML or Markdown input; the Git
  * connector itself; and streaming, so a document is parsed in one go.
  *
  * ─── Tiered debug logging ────────────────────────────────────────────────────

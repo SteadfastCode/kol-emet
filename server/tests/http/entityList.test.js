@@ -80,7 +80,7 @@ const { createApp } = await import('../../src/app.js');
 // the environment above and from the cache app.js has already filled: a static
 // import would evaluate the auth middleware's module-level token gate before
 // the `delete process.env.BEARER_TOKEN` above had run.
-const { LIST_LIMIT_MAX } = await import('../../src/routes/entities.js');
+const { LIST_LIMIT_MAX, ENTITY_SORTS, DEFAULT_SORT } = await import('../../src/routes/entities.js');
 
 const LEVELS = { off: 0, light: 1, normal: 2, verbose: 3 };
 
@@ -411,12 +411,19 @@ async function pageOf(who, query) {
   return body;
 }
 
-/** The query string for one page: `prefix` (if any) plus limit and cursor. */
+/**
+ * The query string for one page: `prefix` (if any) plus limit and cursor.
+ *
+ * The cursor is sent back field by field, whatever its fields are, because its
+ * shape follows the sort — `{ title, _id }` alphabetically, `{ updatedAt, _id }`
+ * under `?sort=updated` (KOL-198). A helper that named the fields would be a
+ * second copy of the contract, and the one case worth having is a *mismatched*
+ * cursor, which the group below sends by hand.
+ */
 function pageQuery(prefix, limit, cursor) {
   const params = new URLSearchParams({ limit: String(limit) });
   if (cursor) {
-    params.set('after[title]', cursor.title);
-    params.set('after[_id]', cursor._id);
+    for (const [field, value] of Object.entries(cursor)) params.set(`after[${field}]`, String(value));
   }
   return `${prefix ? `${prefix}&` : '?'}${params}`;
 }
@@ -621,5 +628,253 @@ describe('GET /entities pagination', () => {
   test('an unauthenticated caller gets nothing from a page either', async () => {
     const res = await request(app).get('/entities?limit=2');
     assert.equal(res.status, 401, `GET /entities?limit=2 with no session answered ${res.status}`);
+  });
+});
+
+/**
+ * ─── `?sort=` (KOL-198) ──────────────────────────────────────────────────────
+ *
+ * `GET /entities` sorted `{ title: 1, _id: 1 }` unconditionally, and its cursor
+ * *was* that sort — so the sidebar, the one list of a whole workspace, could be
+ * read alphabetically and no other way. "What did I touch last" had no surface:
+ * `/activity` is a 30-day trail of changelog rows rather than a list of
+ * entities, and it narrows by neither category nor tag.
+ *
+ * What can only be asserted over real requests, and is asserted below:
+ *
+ *   `?sort=updated` really orders by `updatedAt` descending. The fixture's
+ *   alphabetical order is deliberately the *reverse* of its recency order, so a
+ *   sort that silently did not apply is a failure rather than a coincidence.
+ *
+ *   `updatedAt` is not unique and the tie-break is `_id`. Two fixture rows
+ *   share an `updatedAt` to the millisecond — the pair that straddles a page
+ *   boundary and loses one of itself under a cursor keyed on `updatedAt` alone.
+ *
+ *   A full walk under the new sort serves every row exactly once. Same property
+ *   the title walk above pins, and a different cursor, boundary clause and
+ *   `nextAfter` — three things that have to agree with each other and with the
+ *   sort, which is why they live in one object per sort in the route.
+ *
+ *   A cursor's shape follows its sort, so a client that mixes them is refused
+ *   400 rather than quietly served page 1 forever.
+ *
+ *   An unusable `?sort=` is the alphabetical default, not a refusal — the same
+ *   typing rule `?status=` on /open-questions goes through (KOL-195).
+ *
+ *   The unpaged bare array is untouched, which is what keeps the MCP tools, the
+ *   chat tool, the graph view and `/export` out of this change.
+ *
+ * Falsification: drop `sort.order` back to a literal `{ title: 1, _id: 1 }` and
+ * the ordering cases fail; drop `_id` from the updated sort or its cursor and
+ * the tie-break walk loses a row; read `?after=` with one reader for both sorts
+ * and the mismatch cases stop being 400; refuse an unusable `?sort=` with a 400
+ * and the default-ing case fails; shape `nextAfter` the same way under both
+ * sorts and the cursor-shape case does.
+ */
+
+/** The tag every fixture row below carries, so the seeded examples are not in the way. */
+const ORDER_TAG = 'ordering';
+
+/**
+ * Alphabetical order is A, B, C, D; recency order is B, then D and C tied, then
+ * A. Nothing can satisfy both, so a response can only be in one of them.
+ */
+const ORDER_BASE = Date.parse('2026-01-01T00:00:00.000Z');
+const ORDER_ROWS = [
+  { title: 'Alpha Siding',   at: ORDER_BASE + 1000 },
+  { title: 'Bravo Siding',   at: ORDER_BASE + 3000 },
+  { title: 'Charlie Siding', at: ORDER_BASE + 2000 },
+  { title: 'Delta Siding',   at: ORDER_BASE + 2000 },  // ties with Charlie
+];
+
+let dave;
+/** Dave's fixture rows, newest-updated first with `_id` descending inside the tie. */
+let expectedByRecency;
+
+/** The rows of `?tag=ORDER_TAG`, unpaged, in the order the route served them. */
+async function orderedTitles(who, query) {
+  const res = await who.agent.get(`/entities${query}`);
+  assert.equal(res.status, 200, `GET /entities${query} answered ${res.status}: ${JSON.stringify(res.body).slice(0, 200)}`);
+  assert.ok(Array.isArray(res.body), `GET /entities${query} should still be a bare array: ${JSON.stringify(res.body).slice(0, 200)}`);
+  log('normal', `GET /entities${query} → ${res.body.map(e => e.title).join(' | ')}`);
+  return res.body.map(e => e.title);
+}
+
+describe('GET /entities?sort=', () => {
+  before(async () => {
+    dave = await registerUser('list-dave@example.test');
+
+    // Inserted through the model so the ids ascend in fixture order, then the
+    // timestamps are set through the raw driver: Mongoose's own timestamps
+    // would overwrite an `updatedAt` passed to a write, and what is being
+    // pinned here is the order of rows with *known* `updatedAt`s — including
+    // two that are equal, which no sequence of real writes can be relied on to
+    // produce.
+    const inserted = await Entity.insertMany(ORDER_ROWS.map(({ title }) => ({
+      title,
+      category: 'Worlds',
+      summary: `${title} — a fixture for the order of the list.`,
+      tags: [ORDER_TAG],
+      workspaceId: dave.workspaceId,
+    })));
+
+    const byTitle = new Map(inserted.map(d => [d.title, d]));
+    for (const { title, at } of ORDER_ROWS) {
+      await Entity.collection.updateOne({ _id: byTitle.get(title)._id }, { $set: { updatedAt: new Date(at) } });
+    }
+
+    expectedByRecency = [...ORDER_ROWS]
+      .map(({ title, at }) => ({ title, at, id: String(byTitle.get(title)._id) }))
+      // Newest first; inside a tie, the larger `_id` first — the sort's own
+      // tie-break, written out rather than assumed.
+      .sort((a, b) => (b.at - a.at) || (a.id < b.id ? 1 : -1))
+      .map(r => r.title);
+
+    log('light', `seeded ${inserted.length} ordering fixtures in dave's workspace ${dave.workspaceId} (source: Entity.insertMany + collection.updateOne on updatedAt); by recency: ${expectedByRecency.join(' | ')}`);
+    assert.notDeepEqual(
+      expectedByRecency,
+      ORDER_ROWS.map(r => r.title),
+      'premise: the fixture must not be in the same order alphabetically and by recency',
+    );
+  });
+
+  test('?sort=updated answers newest-updated first, breaking a tie on _id', async () => {
+    assert.deepEqual(await orderedTitles(dave, `?tag=${ORDER_TAG}&sort=updated`), expectedByRecency);
+  });
+
+  test('the default is still alphabetical, and ?sort=title names it', async () => {
+    const alphabetical = ORDER_ROWS.map(r => r.title).sort();
+
+    assert.deepEqual(await orderedTitles(dave, `?tag=${ORDER_TAG}`), alphabetical, 'no ?sort= is the order this route always had');
+    assert.deepEqual(await orderedTitles(dave, `?tag=${ORDER_TAG}&sort=title`), alphabetical, '?sort=title is that same order, named');
+    assert.equal(DEFAULT_SORT, 'title', 'the route exports the default it documents');
+  });
+
+  test('?sort= absent, unusable, or an operator object all answer the alphabetical default', async () => {
+    const alphabetical = ORDER_ROWS.map(r => r.title).sort();
+
+    // `?sort[$ne]=title` percent-encoded, as the extended query parser gets it.
+    for (const sort of ['', 'sideways', 'Updated', 'updated,title', 'UPDATED', '%5B%24ne%5D=title']) {
+      const query = sort.startsWith('%5B')
+        ? `?tag=${ORDER_TAG}&sort${sort}`
+        : `?tag=${ORDER_TAG}&sort=${sort}`;
+      assert.deepEqual(await orderedTitles(dave, query), alphabetical, `${query} was read as a sort`);
+    }
+    // A repeated parameter arrives as an array, which is no sort either.
+    assert.deepEqual(
+      await orderedTitles(dave, `?tag=${ORDER_TAG}&sort=updated&sort=updated`),
+      alphabetical,
+      'a repeated ?sort= was read as a sort',
+    );
+  });
+
+  test('the unpaged bare array is unchanged under either sort', async () => {
+    const whole = await allTitles(dave);
+
+    for (const query of ['', '?sort=title', '?sort=updated']) {
+      const body = await list(dave, query);
+      assert.deepEqual(titles(body), whole, `GET /entities${query} is not the whole workspace`);
+      for (const row of body) assert.ok(!('blocks' in row), `${row.title} shipped blocks under ${query || 'no sort'}`);
+    }
+  });
+
+  test("nextAfter's shape follows the sort it was issued under", async () => {
+    const alphabetical = await pageOf(dave, `?tag=${ORDER_TAG}&limit=1`);
+    assert.deepEqual(Object.keys(alphabetical.nextAfter).sort(), ['_id', 'title'], `${JSON.stringify(alphabetical.nextAfter)}`);
+
+    const recent = await pageOf(dave, `?tag=${ORDER_TAG}&limit=1&sort=updated`);
+    assert.deepEqual(Object.keys(recent.nextAfter).sort(), ['_id', 'updatedAt'], `${JSON.stringify(recent.nextAfter)}`);
+    // The ISO instant `res.json` would have serialized the Date as — the exact
+    // string the client has to send back, milliseconds included.
+    assert.match(recent.nextAfter.updatedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    assert.equal(recent.items[0].title, expectedByRecency[0], 'the first page under ?sort=updated is the newest row');
+  });
+
+  test('a walk under ?sort=updated serves every row exactly once, ties and all', async () => {
+    const { rows, requests } = await walk(dave, 1, '?sort=updated');
+
+    assert.deepEqual(rows.map(e => e.title).sort(), await allTitles(dave), 'the walk is the workspace, no row dropped or repeated');
+    const ids = rows.map(e => String(e._id));
+    assert.equal(new Set(ids).size, ids.length, `a row was served twice: ${ids.join(', ')}`);
+    assert.equal(requests, rows.length, `${rows.length} rows at limit 1 took ${requests} requests`);
+
+    // And in order: the fixture rows, in recency order, as a subsequence of the
+    // walk. (The workspace also holds the two seeded examples, whose own
+    // `updatedAt` is whenever registration ran.)
+    const fixtureOrder = rows.map(e => e.title).filter(t => expectedByRecency.includes(t));
+    assert.deepEqual(fixtureOrder, expectedByRecency, 'the walk crossed a page boundary out of order');
+  });
+
+  test('a paged ?sort=updated keeps its filter and its total', async () => {
+    const { rows } = await walk(dave, 2, `?tag=${ORDER_TAG}&sort=updated`);
+    assert.deepEqual(rows.map(e => e.title), expectedByRecency, 'the filtered walk is the fixture, in recency order');
+
+    const first = await pageOf(dave, `?tag=${ORDER_TAG}&limit=2&sort=updated`);
+    assert.equal(first.total, ORDER_ROWS.length, 'total counts the filtered set, not the page');
+  });
+
+  test('a cursor whose shape does not match the sort it arrives with is refused', async () => {
+    const alphabetical = (await pageOf(dave, `?tag=${ORDER_TAG}&limit=1`)).nextAfter;
+    const recent = (await pageOf(dave, `?tag=${ORDER_TAG}&limit=1&sort=updated`)).nextAfter;
+
+    // Each is a cursor this route issued moments ago — under the other sort.
+    const mismatched = [
+      `?tag=${ORDER_TAG}&limit=2&sort=updated&${new URLSearchParams({ 'after[title]': alphabetical.title, 'after[_id]': alphabetical._id })}`,
+      `?tag=${ORDER_TAG}&limit=2&${new URLSearchParams({ 'after[updatedAt]': recent.updatedAt, 'after[_id]': recent._id })}`,
+      `?tag=${ORDER_TAG}&limit=2&sort=title&${new URLSearchParams({ 'after[updatedAt]': recent.updatedAt, 'after[_id]': recent._id })}`,
+    ];
+
+    for (const query of mismatched) {
+      const res = await dave.agent.get(`/entities${query}`);
+      assert.equal(res.status, 400, `GET /entities${query} answered ${res.status}: ${JSON.stringify(res.body).slice(0, 200)}`);
+      assert.match(res.body.error ?? '', /after/, `the refusal should name the parameter: ${JSON.stringify(res.body)}`);
+    }
+
+    // Each cursor under its own sort is fine, which is what makes the three
+    // above a refusal of the *mismatch* rather than of the cursor.
+    await pageOf(dave, `?tag=${ORDER_TAG}&limit=2&${new URLSearchParams({ 'after[title]': alphabetical.title, 'after[_id]': alphabetical._id })}`);
+    await pageOf(dave, `?tag=${ORDER_TAG}&limit=2&sort=updated&${new URLSearchParams({ 'after[updatedAt]': recent.updatedAt, 'after[_id]': recent._id })}`);
+  });
+
+  test('an unusable updated cursor is refused the same way the title one is', async () => {
+    const queries = [
+      '?limit=2&sort=updated&after=nonsense',
+      '?limit=2&sort=updated&after%5BupdatedAt%5D=2026-01-01T00%3A00%3A00.000Z',
+      '?limit=2&sort=updated&after%5B_id%5D=000000000000000000000000',
+      '?limit=2&sort=updated&after%5BupdatedAt%5D=yesterday&after%5B_id%5D=000000000000000000000000',
+      '?limit=2&sort=updated&after%5BupdatedAt%5D=2026-13-45T99%3A99%3A99Z&after%5B_id%5D=000000000000000000000000',
+      '?limit=2&sort=updated&after%5BupdatedAt%5D=2026-01-01T00%3A00%3A00.000Z&after%5B_id%5D=not-an-id',
+    ];
+
+    for (const query of queries) {
+      const res = await dave.agent.get(`/entities${query}`);
+      assert.equal(res.status, 400, `GET /entities${query} answered ${res.status}: ${JSON.stringify(res.body).slice(0, 200)}`);
+      assert.match(res.body.error ?? '', /after\[updatedAt\]/, `the refusal should name the shape it wanted: ${JSON.stringify(res.body)}`);
+    }
+
+    // An empty `?after=` is a client that built a query string around a value
+    // it does not have, which is no cursor — page one, not a refusal.
+    const body = await pageOf(dave, `?tag=${ORDER_TAG}&limit=2&sort=updated&after=`);
+    assert.deepEqual(body.items.map(e => e.title), expectedByRecency.slice(0, 2));
+  });
+
+  test("another workspace's rows never appear under the new sort either", async () => {
+    const { rows } = await walk(dave, 1, '?sort=updated');
+    const seen = rows.map(e => e.title);
+
+    assert.ok(!seen.includes(BIG.title), `alice's row leaked into dave's pages: ${seen.join(', ')}`);
+    assert.ok(!seen.includes(BOB_ENTITY.title), `bob's row leaked into dave's pages: ${seen.join(', ')}`);
+    assert.ok(!seen.some(t => t.startsWith(BULK_PREFIX)), `carol's rows leaked into dave's pages: ${seen.join(', ')}`);
+
+    // And dave's fixtures are nowhere in alice's list, sorted either way.
+    for (const query of ['?sort=updated', '']) {
+      const mine = titles(await list(alice, query));
+      assert.ok(!mine.some(t => expectedByRecency.includes(t)), `dave's rows reached alice under "${query || 'no sort'}"`);
+    }
+  });
+
+  test('the route serves exactly the sorts it exports, and the default is one of them', () => {
+    assert.deepEqual(Object.keys(ENTITY_SORTS).sort(), ['title', 'updated']);
+    assert.ok(ENTITY_SORTS[DEFAULT_SORT], `the default sort ${DEFAULT_SORT} is not one the route serves`);
   });
 });

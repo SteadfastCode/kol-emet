@@ -2,14 +2,19 @@
   <div class="activity-settings">
     <p class="activity-note">
       Every change anyone made in this workspace, newest first — who made it, what moved and when.
-      The trail reaches back {{ horizonDays }} days; an entry older than that has expired out of the
-      change log, so it is gone rather than hidden.
+      <template v-if="horizonDays === null">This workspace keeps its whole history: nothing expires out
+      of the change log.</template>
+      <template v-else>The trail reaches back {{ horizonDays }} days; an entry older than that has
+      expired out of the change log, so it is gone rather than hidden.</template>
     </p>
 
     <p v-if="loading" class="activity-note">Loading…</p>
     <p v-else-if="loadError" class="activity-error" role="alert">{{ loadError }}</p>
     <template v-else>
-      <p v-if="!entries.length" class="activity-note">Nothing has changed here in the last {{ horizonDays }} days.</p>
+      <p v-if="!entries.length" class="activity-note">
+        <template v-if="horizonDays === null">Nothing has changed here yet.</template>
+        <template v-else>Nothing has changed here in the last {{ horizonDays }} days.</template>
+      </p>
       <ul v-else class="activity-list">
         <li v-for="entry in entries" :key="entry._id" class="activity-item">
           <div class="activity-line">
@@ -78,11 +83,14 @@ import { getActivity, ACTIVITY_HORIZON_DAYS } from '../api/activity.js';
  * reason. This is the group KOL-162's sweep would have had the least to say
  * about: there is no control here a role would refuse.
  *
- * **The horizon is stated, not discovered.** The `ChangeLog` TTL is 30 days and
- * the server says so on every page (`horizonDays`); an entry older than that has
- * expired, so an empty feed in a quiet workspace and an empty feed in an old one
- * look identical without the sentence. Lifting the TTL is its own decision
- * (KOL-019).
+ * **The horizon is stated, not discovered.** The server says on every page how
+ * far back this workspace's trail reaches (`horizonDays`); an entry older than
+ * that has expired, so an empty feed in a quiet workspace and an empty feed in
+ * an old one look identical without the sentence. Since KOL-019 the horizon is
+ * the workspace's own retention rather than one number for the product, and
+ * **`null` means it keeps everything** — a workspace that lifted the limit is
+ * told its history is permanent instead of being told it reaches back 30 days,
+ * which would be the opposite of what it set.
  *
  * Mounted only while Settings shows, so the first page is fetched fresh on each
  * open and never on page load. It does not live-update on `entity:*` frames:
@@ -213,7 +221,10 @@ function goneReason(entry) {
 
 function readPage(body) {
   const page = body ?? {};
-  if (typeof page.horizonDays === 'number') horizonDays.value = page.horizonDays;
+  // null is an answer here (KOL-019: this workspace keeps everything), so it is
+  // taken rather than skipped; `undefined` — a deployment that does not send
+  // the field — is what leaves the module default in place.
+  if (typeof page.horizonDays === 'number' || page.horizonDays === null) horizonDays.value = page.horizonDays;
   nextAfter.value = page.nextAfter ?? null;
   return Array.isArray(page.items) ? page.items : [];
 }

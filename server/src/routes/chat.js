@@ -40,6 +40,7 @@ import Workspace from '../models/Workspace.js';
 import { extractAndSaveMemories, loadMemories } from '../lib/memoryExtractor.js';
 import { personalScope } from '../lib/personalScope.js';
 import { checkBudget, recordSpend } from '../lib/usageMeter.js';
+import { LANE_CLOUD, LANE_SELF_HOSTED } from '../config/pricing.js';
 import { searchTerm, keywordFilter } from '../lib/searchFilter.js';
 import { MCP_READ_SCOPE, MCP_READ_TOOLS, MCP_SCOPE_HEADER } from '../lib/mcpScope.js';
 import { mcpWorkspaceId } from '../lib/mcpWorkspace.js';
@@ -659,14 +660,26 @@ router.post('/', requireAuth, resolveWorkspace, async (req, res) => {
     usage: { promptTokens: 0, completionTokens: 0, calls: 0 },
   };
 
-  // Chat draws on the same allowance as generation. Checked before the stream
+  // Chat draws on the same allowances as generation. Checked before the stream
   // opens so an exhausted allowance is an ordinary 402 rather than an SSE frame.
   // No concurrency lock here, unlike generation: a chat turn costs a fraction
   // of a cent, so parallel turns can overshoot only trivially.
-  const budget = await checkBudget(req.workspaceId);
+  //
+  // Which allowance is read comes from `provider`, which is settled by here —
+  // validated, configured, and with a model resolved — so unlike the generator
+  // there is no route to pick first: a turn on `ollama` or `steadfast` is
+  // gated on, and charged to, the self-hosted lane (KOL-018), and a used-up
+  // cloud trial no longer ends chat on a deployment that hosts its own model.
+  const budget = await checkBudget(req.workspaceId, 0, provider);
+  const selfHosted = budget.lanes?.[LANE_SELF_HOSTED];
   if (!budget.allowed) {
+    const fallback = budget.lane === LANE_CLOUD && selfHosted?.remainingMicros > 0
+      ? ' A self-hosted model, where this server offers one, draws on a separate allowance'
+        + ` (${selfHosted.remaining} left).`
+      : '';
     return res.status(402).json({
-      error: `Your AI allowance is used up (${budget.granted} total). Chat and generation both draw on it.`,
+      error: `Your ${budget.lane === LANE_SELF_HOSTED ? 'self-hosted' : 'cloud'} AI allowance is used up`
+        + ` (${budget.granted} total). Chat and generation both draw on it.${fallback}`,
       ...budget,
     });
   }

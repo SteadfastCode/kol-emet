@@ -1,9 +1,16 @@
 import { computed, ref } from 'vue';
 import { getTags, bulkTagEntities } from '../api/tags.js';
+import { bulkCategoryEntities } from '../api/entities.js';
 
 /**
- * Which sidebar rows the reader has ticked, and the one write that acts on them
- * (KOL-192).
+ * Which sidebar rows the reader has ticked, and the writes that act on them
+ * (KOL-192, KOL-196).
+ *
+ * Two writes, not one: `applyTags` over `POST /tags/bulk` (KOL-192) and
+ * `applyCategory` over `POST /entities/bulk-category` (KOL-196). They share
+ * the ticks, the in-flight flag and the one place a refusal is reported,
+ * because they are two halves of the same bar and only one of them can be in
+ * flight at a time — the bar disables both while either is running.
  *
  * The sidebar list is virtualized (`VirtualList.vue`): a row component is
  * created and destroyed as the list scrolls, so selection state cannot live in
@@ -41,9 +48,11 @@ import { getTags, bulkTagEntities } from '../api/tags.js';
  * off | light | normal | verbose (default light). A selection is invisible
  * state — the ticks are on rows that may be scrolled away or filtered out — so
  * a count that looks wrong has no other trace. The server logs its half of the
- * write on its own TAG_LOG_LEVEL.
- *   light   — every write sent from here and how it ended (how many changed,
- *             were already as asked, or were not found), naming the action that
+ * tag write on TAG_LOG_LEVEL and of the category write on
+ * ENTITY_BULK_LOG_LEVEL.
+ *   light   — every write sent from here, naming which of the two it was and
+ *             what it asked for, and how it ended (how many changed, were
+ *             already as asked, or were not found), naming the action that
  *             started it; every refusal with its status; and every reset,
  *             naming what reset it
  *   normal  — light, plus selection mode opening and closing, each clear, and
@@ -60,8 +69,23 @@ function log(level, msg) {
   if ((LEVELS[setting] ?? LEVELS.light) >= LEVELS[level]) console.log(`[selection:${level}] ${msg}`);
 }
 
-const SESSION_EXPIRED = 'Your session has expired. Sign in again to tag these entities.';
-const FORBIDDEN = 'Your role in this workspace is read-only, so these tags were not written.';
+/**
+ * What a refusal says, per write. Two sets and not one sentence with a noun
+ * slotted in: "these tags were not written" and "these entities were not
+ * moved" are different enough that a template would read as neither.
+ */
+const REFUSALS = {
+  tags: {
+    expired: 'Your session has expired. Sign in again to tag these entities.',
+    forbidden: 'Your role in this workspace is read-only, so these tags were not written.',
+    failed: 'These tags could not be saved. Please try again.',
+  },
+  category: {
+    expired: 'Your session has expired. Sign in again to change the type of these entities.',
+    forbidden: 'Your role in this workspace is read-only, so these entities were not moved.',
+    failed: 'These entities could not be moved. Please try again.',
+  },
+};
 
 /** Whether selection mode is on — i.e. whether the rows carry checkboxes. */
 const selecting = ref(false);
@@ -78,7 +102,12 @@ const applying = ref(false);
 /** What the last `applyTags` said when it did not land, or '' . */
 const applyError = ref('');
 
-/** What the last `applyTags` did, for the bar to report: `{ changed, unchanged, notFound, add, remove }`. */
+/**
+ * What the last write did, for the bar to report. `kind` says which write it
+ * was, because the two report different things:
+ *   `{ kind: 'tags',     changed, unchanged, notFound, add, remove }`
+ *   `{ kind: 'category', changed, unchanged, notFound, category }`
+ */
 const lastResult = ref(null);
 
 const selectedCount = computed(() => selectedIds.value.length);
@@ -86,14 +115,16 @@ const selectedCount = computed(() => selectedIds.value.length);
 /** A `Set` for the per-row lookup the list does on every render. */
 const selectedSet = computed(() => new Set(selectedIds.value));
 
-/** What to put on screen for a write that did not land. */
-function messageFor(err) {
-  if (err.status === 401) return SESSION_EXPIRED;
-  if (err.status === 403) return FORBIDDEN;
+/** What to put on screen for a write of `kind` that did not land. */
+function messageFor(err, kind) {
+  const said = REFUSALS[kind] ?? REFUSALS.tags;
+  if (err.status === 401) return said.expired;
+  if (err.status === 403) return said.forbidden;
   // 400 is the route's own sentence — the cap with its count, a tag named in
-  // both halves — and each names what the caller has to change.
+  // both halves, a category the workspace has no type for — and each names
+  // what the caller has to change.
   if (err.status === 400) return err.message;
-  return 'These tags could not be saved. Please try again.';
+  return said.failed;
 }
 
 /** Turns selection mode on, and loads the tag vocabulary the form suggests from. */
@@ -189,6 +220,7 @@ async function applyTags({ add = [], remove = [] } = {}, source = 'unknown') {
   try {
     const res = await bulkTagEntities(ids, { add, remove });
     lastResult.value = {
+      kind: 'tags',
       changed: res.updated?.length ?? 0,
       unchanged: res.unchanged?.length ?? 0,
       notFound: res.notFound?.length ?? 0,
@@ -198,8 +230,56 @@ async function applyTags({ add = [], remove = [] } = {}, source = 'unknown') {
     log('light', `${[...add.map((t) => `+${t}`), ...remove.map((t) => `-${t}`)].join(' ')} on ${ids.length} selected entities: ${lastResult.value.changed} changed, ${lastResult.value.unchanged} already as asked, ${lastResult.value.notFound} not in this workspace (source: ${source})`);
     return res;
   } catch (err) {
-    applyError.value = messageFor(err);
-    log('light', `the write failed with ${err.status ?? 'no status'} "${err.message}", and the ${ids.length} tick(s) are kept (source: ${source})`);
+    applyError.value = messageFor(err, 'tags');
+    log('light', `the tag write failed with ${err.status ?? 'no status'} "${err.message}", and the ${ids.length} tick(s) are kept (source: ${source})`);
+    return null;
+  } finally {
+    applying.value = false;
+  }
+}
+
+/**
+ * Moves the ticked entities onto one entity type.
+ *
+ * `applyTags`'s counterpart, and it keeps every one of that function's
+ * promises for the same reasons: it resolves with the server's response on
+ * success and `null` on a refusal, and a refused write **keeps the
+ * selection** — the reader's next move is either to pick a different type or
+ * to deselect a few, and both need the ticks already made. A write that
+ * landed keeps them too, so the bar's report is about the same set.
+ *
+ * The name is sent as the registry holds it. The browser does not re-check it
+ * against the registry it has loaded: that copy can be a type behind another
+ * tab's rename, and the server's answer is the only one that decides.
+ *
+ * @param {string} category the entity type to move them to
+ * @param {string} source names the control that asked, for the log
+ */
+async function applyCategory(category, source = 'unknown') {
+  const name = String(category ?? '').trim();
+  if (!selectedIds.value.length || !name) {
+    log('light', `refused to send an empty category write: ${selectedIds.value.length} selected, category ${JSON.stringify(name)} (source: ${source})`);
+    return null;
+  }
+
+  applying.value = true;
+  applyError.value = '';
+  lastResult.value = null;
+  const ids = [...selectedIds.value];
+  try {
+    const res = await bulkCategoryEntities(ids, name);
+    lastResult.value = {
+      kind: 'category',
+      changed: res.updated?.length ?? 0,
+      unchanged: res.unchanged?.length ?? 0,
+      notFound: res.notFound?.length ?? 0,
+      category: res.category ?? name,
+    };
+    log('light', `→ ${lastResult.value.category} on ${ids.length} selected entities: ${lastResult.value.changed} moved, ${lastResult.value.unchanged} already there, ${lastResult.value.notFound} not in this workspace (source: ${source})`);
+    return res;
+  } catch (err) {
+    applyError.value = messageFor(err, 'category');
+    log('light', `the category write failed with ${err.status ?? 'no status'} "${err.message}", and the ${ids.length} tick(s) are kept (source: ${source})`);
     return null;
   } finally {
     applying.value = false;
@@ -223,6 +303,7 @@ export function useSelection() {
     resetSelection,
     loadVocabulary,
     applyTags,
+    applyCategory,
   };
 }
 
