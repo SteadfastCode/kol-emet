@@ -12,6 +12,8 @@ import { mcpWorkspaceId, mcpWriteWorkspaceId, resolveMcpActor } from '../lib/mcp
 // One shape, and one JSON log record, for every refused MCP request (KOL-047).
 import { refuseMcp, mcpLogRecord, shortSession } from '../lib/mcpFailure.js';
 import { MCP_READ_SCOPE, MCP_SCOPE_HEADER, isReadScopeRequest } from '../lib/mcpScope.js';
+// Per-authorization connector identity (KOL-014).
+import { isGrantToken, resolveGrant, runWithGrant } from '../lib/mcpGrants.js';
 import EntityType from '../models/EntityType.js';
 import { getCategories } from '../config/categories.js';
 import { logCreate, logUpdate } from '../lib/changeLogger.js';
@@ -70,29 +72,71 @@ if (DISABLED) {
   log('light', 'gate is ENFORCED: bearer token required (source: MCP_BEARER_TOKEN at module load)');
 }
 
-router.use((req, res, next) => {
+/**
+ * ─── Two credentials, one gate (KOL-014) ─────────────────────────────────────
+ * A request may present either:
+ *
+ *   a **grant token** — opaque, `kmg_`-prefixed, minted by one `POST
+ *     /oauth/token` and stored with the account and workspace that approved it
+ *     (lib/mcpGrants.js). This is what the Claude.ai connector gets now, and
+ *     it is the only credential that names *a user*: the grant rides the
+ *     request in an async-local store so every tool below resolves its
+ *     workspace from the identity that authorized, not from a global.
+ *   the **env token** `MCP_BEARER_TOKEN` — one shared secret for the whole
+ *     deployment, which cannot name a user and therefore still falls back to
+ *     `Settings.mcpUserId`. Kept working on purpose: it is what the existing
+ *     connector, the chat relay (KOL-113) and local tooling hold today, and
+ *     rotating every one of them is not a precondition for closing the
+ *     multi-tenant hole.
+ *
+ * `DISABLED` loses its old meaning of "nothing can get in": with grants in the
+ * database a production process with no env token is perfectly able to serve
+ * authorized connectors, so an unset `MCP_BEARER_TOKEN` now only means *that
+ * credential* is unavailable. Unauthenticated access in production is still
+ * refused — the dev-mode open door is still conditioned on NODE_ENV.
+ */
+router.use(async (req, res, next) => {
   log('normal', `${req.method} ${req.path} — session: ${req.headers['mcp-session-id'] ?? 'none'} — auth: ${req.headers['authorization'] ? 'present' : 'missing'}`);
 
-  if (DISABLED) {
+  const auth = req.headers['authorization'];
+  const presented = typeof auth === 'string' && auth.startsWith('Bearer ') ? auth.slice(7) : null;
+
+  // A grant token is tried first and on its own merits: it is recognizable by
+  // its prefix, so this costs a query only for a credential shaped like ours.
+  if (isGrantToken(presented)) {
+    const grant = await resolveGrant(presented, { source: `${req.method} ${ENDPOINT}` });
+    if (!grant) {
+      return refuseMcp(req, res, {
+        endpoint: ENDPOINT, reason: 'unauthorized', log,
+        source: 'the presented connector grant is unknown or revoked — re-authorize the connector',
+      });
+    }
+    req.mcpGrant = grant;
+    log('light', `request authorized as user ${grant.userId} (source: connector grant ${grant.fingerprint}, pinned workspace ${grant.pinnedWorkspaceId ?? 'none'})`);
+    return next();
+  }
+
+  if (MCP_TOKEN && presented === MCP_TOKEN) {
+    log('normal', 'request authorized by the shared MCP_BEARER_TOKEN (source: the environment) — its identity is the global Settings.mcpUserId');
+    return next();
+  }
+
+  if (DISABLED && !presented) {
     return refuseMcp(req, res, {
       endpoint: ENDPOINT, reason: 'not_configured', log,
-      source: 'MCP_BEARER_TOKEN unset while NODE_ENV=production, read at module load',
+      source: 'MCP_BEARER_TOKEN unset while NODE_ENV=production, read at module load, and the request presented no connector grant',
     });
   }
-  if (!MCP_TOKEN) return next(); // dev mode: no token required
+  if (!MCP_TOKEN && !IS_PROD && !presented) return next(); // dev mode: no token required
 
-  const auth = req.headers['authorization'];
-  if (auth !== `Bearer ${MCP_TOKEN}`) {
-    // The rejected header is a credential someone typed; verbose only, so it
-    // never lands in a deployed log by default. The record below says whether
-    // one was presented at all, never its value.
-    log('verbose', `rejected Authorization header: ${auth ?? '(none)'}`);
-    return refuseMcp(req, res, {
-      endpoint: ENDPOINT, reason: 'unauthorized', log,
-      source: `Authorization header ${auth ? 'did not match MCP_BEARER_TOKEN' : 'absent'}`,
-    });
-  }
-  next();
+  // The rejected header is a credential someone typed; verbose only, so it
+  // never lands in a deployed log by default. The record below says whether
+  // one was presented at all, never its value.
+  log('verbose', `rejected Authorization header: ${auth ?? '(none)'}`);
+  return refuseMcp(req, res, {
+    endpoint: ENDPOINT, reason: 'unauthorized', log,
+    source: `Authorization header ${presented ? 'matched neither a connector grant nor MCP_BEARER_TOKEN' : 'absent'}`,
+  });
 });
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
@@ -660,7 +704,21 @@ router.post('/', async (req, res) => {
 
   if (sessionId && sessions.has(sessionId)) {
     console.log('[mcp] existing session:', sessionId);
-    const { transport, readOnly } = sessions.get(sessionId);
+    const { transport, readOnly, grantId } = sessions.get(sessionId);
+
+    // A session is bound to the credential that opened it. Two connectors are
+    // two accounts now (KOL-014), so a session id presented with a different
+    // grant than the one it was initialized under would read and write the
+    // first account's workspace with the second one's token. It cannot happen
+    // legitimately — a session id is a secret handed to one client — so it
+    // fails closed rather than re-resolving.
+    const currentGrantId = req.mcpGrant ? String(req.mcpGrant._id) : null;
+    if (currentGrantId !== (grantId ?? null)) {
+      return refuseMcp(req, res, {
+        endpoint: ENDPOINT, reason: 'session_identity_mismatch', log,
+        source: `session ${shortSession(sessionId)} was initialized by ${grantId ? `connector grant ${grantId}` : 'the shared env token'} and this request presented ${currentGrantId ? `connector grant ${currentGrantId}` : 'the shared env token'}`,
+      });
+    }
 
     // Fails closed on the one mismatch that would be an escalation: a request
     // asking for read scope landing on a session that can write. It cannot
@@ -688,7 +746,7 @@ router.post('/', async (req, res) => {
       return origEnd(chunk, ...args);
     };
 
-    await transport.handleRequest(req, res, req.body);
+    await runWithGrant(req.mcpGrant, () => transport.handleRequest(req, res, req.body));
     return;
   }
 
@@ -704,7 +762,7 @@ router.post('/', async (req, res) => {
       enableJsonResponse: true,
       onsessioninitialized: (id) => {
         console.log('[mcp] session initialized:', id);
-        sessions.set(id, { transport, readOnly });
+        sessions.set(id, { transport, readOnly, grantId: req.mcpGrant ? String(req.mcpGrant._id) : null });
       },
     });
     transport.onclose = () => {
@@ -735,7 +793,7 @@ router.post('/', async (req, res) => {
       });
     }
     await server.connect(transport);
-    await transport.handleRequest(req, res, req.body);
+    await runWithGrant(req.mcpGrant, () => transport.handleRequest(req, res, req.body));
     return;
   }
 

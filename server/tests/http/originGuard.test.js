@@ -224,7 +224,8 @@ describe('the second layer: no app-wide form parser', () => {
       .type('form')
       .send({ grant_type: 'authorization_code', code, code_verifier: verifier }));
     assert.equal(token.status, 200, `POST /oauth/token must still read its form body: ${JSON.stringify(token.body)}`);
-    assert.equal(token.body.access_token, MCP_TOKEN);
+    // A per-authorization grant token since KOL-014, not the shared env token.
+    assert.match(token.body.access_token, /^kmg_/);
   });
 
   test('a JSON POST is parsed as it always was', async () => {

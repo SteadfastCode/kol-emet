@@ -412,7 +412,14 @@ describe('discovery and token issuance', () => {
     const forWiki = codeFrom(await alice.agent.post('/authorize').type('form').send({ redirect_uri: REDIRECT, code_challenge: pkce('v3') }));
     const w = await request(app).post('/oauth/token').type('form').send({ grant_type: 'authorization_code', code: forWiki, code_verifier: 'v3' });
     assert.equal(w.status, 200, w.text);
-    assert.equal(w.body.access_token, MCP_TOKEN, 'the wiki connector must still get its own token');
+    // Since KOL-014 the wiki half mints a per-authorization grant token rather
+    // than handing back the deployment-wide MCP_BEARER_TOKEN; the bridge half
+    // is unchanged, because its token is a relay credential and not a tenant
+    // identity. The property this test is about — the two audiences get
+    // *different* tokens off the same issuer — is asserted either way.
+    assert.notEqual(w.body.access_token, MCP_TOKEN, 'the wiki connector no longer receives the shared env token');
+    assert.notEqual(w.body.access_token, BRIDGE_TOKEN, 'and must not receive the bridge relay token');
+    assert.match(w.body.access_token, /^kmg_/, 'the wiki connector gets a per-authorization grant token');
     assert.equal(w.body.scope, undefined);
   });
 });

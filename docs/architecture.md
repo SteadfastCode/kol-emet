@@ -45,17 +45,23 @@ REST API over MongoDB (Mongoose). Cross-cutting libs in [`server/src/lib/`](../s
   collections with no `ChangeLog` broadcast their own vocabulary (see *Live sync*).
 - `relationshipResolver.js` — resolves group member labels for an entity's relationship view.
 - `aiProviders.js` — provider registry + OpenAI-compatible client factory.
-- `mcpUserStore.js` — reads/writes `Settings.mcpUserId` (the account MCP writes are attributed to).
+- `mcpUserStore.js` — reads/writes `Settings.mcpUserId` (the account the legacy env tokens act as).
+- `mcpGrants.js` — per-authorization connector tokens (KOL-014): minting, resolution, revocation,
+  and the async-local store that carries the acting grant down to the MCP tools.
 
 See [api.md](api.md) for the full route list and [data-model.md](data-model.md) for the schemas.
 
 ### MCP integration
 The MCP server is **not** a standalone stdio process — it is a Streamable-HTTP MCP endpoint mounted at
 `/mcp` inside the Express app, with an OAuth authorization-code (PKCE) flow so the Claude.ai connector
-can authorize. Writes are attributed to `Settings.mcpUserId` and recorded in the changelog with
-`actorType: 'mcp'`.
+can authorize. A token minted by that flow is a **per-authorization grant** (`McpGrant`, KOL-014):
+opaque, `kmg_`-prefixed, stored with the account and workspace that approved it, so two users'
+connectors are two identities. Writes are attributed to that account — or, for the shared env tokens
+`MCP_BEARER_TOKEN` / `BEARER_TOKEN`, which cannot name a user, to `Settings.mcpUserId` — and recorded
+in the changelog with `actorType: 'mcp'`. An MCP session is bound to the credential that opened it:
+presenting a session id with a different grant is a 403.
 
-Approving the connector (`POST /authorize`) is what *binds* `Settings.mcpUserId`, so it requires a
+Approving the connector (`POST /authorize`) is what *mints* a grant, so it requires a
 live, unrevoked login session (`requireLoginSession`, KOL-098) — not a bearer token, and not nothing.
 A device signed out by `POST /auth/sessions/revoke-all` keeps its cookie until a guarded route
 notices, and this route used to read `req.session.userId` itself: the lost laptop could re-point the

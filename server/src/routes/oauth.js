@@ -1,6 +1,11 @@
 import express, { Router } from 'express';
 import { randomUUID, createHash } from 'crypto';
-import { setMcpUser } from '../lib/mcpUserStore.js';
+import { getMcpUser, setMcpUser } from '../lib/mcpUserStore.js';
+// Per-authorization identity (KOL-014): the token this flow hands back is now
+// minted per approval and carries its own account, instead of every connector
+// receiving the one shared MCP_BEARER_TOKEN.
+import { issueGrant } from '../lib/mcpGrants.js';
+import { workspaceForConnector } from '../lib/mcpWorkspace.js';
 // Approving a connector binds the MCP bearer identity to an account, so the
 // approval form is behind a live-session guard rather than reading
 // `req.session.userId` itself (KOL-098). See middleware/auth.js.
@@ -15,7 +20,6 @@ const router = Router();
 // quietly widen it.
 const form = express.urlencoded({ extended: false });
 
-const MCP_TOKEN = process.env.MCP_BEARER_TOKEN;
 // A client that discovers this origin's authorization server but wants the
 // Steadfast bridge (`/bridge/mcp`, routes/bridge.js) says so with an RFC 8707
 // `resource` parameter; the code remembers it and the token endpoint issues the
@@ -236,16 +240,52 @@ router.post('/authorize', form, requireLoginSession, async (req, res) => {
     return res.status(503).send('too many pending authorizations');
   }
 
-  // Associate the MCP connector with the user this request is signed in as.
-  await setMcpUser(req.loginUserId);
-  log('light', `MCP user set to ${req.loginUserId} (source: POST /authorize with a live login session)`);
-
   const forBridge = isBridgeResource(resource);
+
+  // ─── The identity this approval binds (KOL-014) ───────────────────────────
+  // It goes on the *code*, and from there onto the grant the token endpoint
+  // mints — not into a global. `Settings.mcpUserId` used to be written here,
+  // which meant the second account to authorize the Claude.ai connector
+  // re-pointed every connector in the deployment, including the first user's,
+  // at its own workspace. There is exactly one row and there are many users.
+  //
+  // The workspace is pinned too: the one this session has selected if it is
+  // still a membership, else the user's default (KOL-090). A preference, not a
+  // capability — lib/mcpWorkspace.js re-reads the membership on every request.
+  let pinnedWorkspaceId = null;
+  try {
+    const { workspace, reason } = await workspaceForConnector(req.loginUserId, req.session?.workspaceId ?? null);
+    pinnedWorkspaceId = workspace?._id ?? null;
+    log('light', `POST /authorize will bind the grant to user ${req.loginUserId} in workspace ${pinnedWorkspaceId ?? 'none'} (source: ${reason})`);
+  } catch (err) {
+    // A workspace that could not be read is not a reason to refuse the
+    // approval: the grant resolves its workspace per request anyway, and an
+    // unpinned grant simply takes the user's default every time.
+    log('light', `POST /authorize could not pin a workspace for user ${req.loginUserId}: ${err.message} (source: workspaceForConnector) — the grant will take their default per request`);
+  }
+
+  // The env tokens (`MCP_BEARER_TOKEN`, `BEARER_TOKEN`) are one shared secret
+  // and cannot name a user, so they keep reading the global — but it is only
+  // *claimed*, never re-pointed. Written when nothing holds it (the first
+  // authorization on a fresh deployment, which is the migration case) and left
+  // alone after that, so one user approving a connector can no longer move
+  // another user's env-token traffic into their workspace.
+  const existingGlobal = await getMcpUser();
+  if (!existingGlobal) {
+    await setMcpUser(req.loginUserId);
+    log('light', `Settings.mcpUserId claimed by user ${req.loginUserId} (source: POST /authorize — it was unset, so the legacy env-token path had no identity at all)`);
+  } else if (String(existingGlobal) !== String(req.loginUserId)) {
+    log('light', `Settings.mcpUserId left pointing at user ${existingGlobal} (source: POST /authorize by user ${req.loginUserId}, which no longer re-points it — KOL-014) — this approval gets its own token`);
+  }
+
   const code = randomUUID();
   authCodes.set(code, {
     codeChallenge: code_challenge,
     redirectUri: redirect_uri,
     forBridge,
+    userId: req.loginUserId,
+    workspaceId: pinnedWorkspaceId,
+    clientId: typeof req.body.client_id === 'string' ? req.body.client_id : null,
     expiresAt: Date.now() + CODE_TTL_MS,
   });
 
@@ -259,7 +299,7 @@ router.post('/authorize', form, requireLoginSession, async (req, res) => {
 });
 
 // POST /oauth/token — exchange code for access token
-router.post('/oauth/token', form, (req, res) => {
+router.post('/oauth/token', form, async (req, res) => {
   const { grant_type, code, code_verifier, resource } = req.body;
   // The fingerprint, once, so every line below names the same exchange.
   const print = fingerprint(code);
@@ -268,11 +308,6 @@ router.post('/oauth/token', form, (req, res) => {
   if (grant_type !== 'authorization_code') {
     log('light', `POST /oauth/token refused code ${print}: grant_type must be authorization_code (source: the form body, which sent ${brief(grant_type)})`);
     return res.status(400).json({ error: 'unsupported_grant_type' });
-  }
-
-  if (!MCP_TOKEN) {
-    log('light', `POST /oauth/token refused code ${print}: MCP_BEARER_TOKEN is unset (source: the environment, read at module load)`);
-    return res.status(500).json({ error: 'server_misconfigured' });
   }
 
   const stored = typeof code === 'string' ? authCodes.get(code) : undefined;
@@ -298,17 +333,57 @@ router.post('/oauth/token', form, (req, res) => {
   }
 
   authCodes.delete(code);
-  if (stored.forBridge && !BRIDGE_TOKEN) {
-    log('light', `POST /oauth/token refused code ${print}: the code was issued for the bridge but BRIDGE_TOKEN is unset (source: the environment, read at module load)`);
-    return res.status(500).json({ error: 'server_misconfigured' });
+  if (stored.forBridge) {
+    // The bridge is a different product sharing this issuer, and it is a relay
+    // to one box rather than a tenant's content — it keeps its own env token.
+    if (!BRIDGE_TOKEN) {
+      log('light', `POST /oauth/token refused code ${print}: the code was issued for the bridge but BRIDGE_TOKEN is unset (source: the environment, read at module load)`);
+      return res.status(500).json({ error: 'server_misconfigured' });
+    }
+    log('normal', `POST /oauth/token redeemed code ${print} → bridge token issued, ${authCodes.size} outstanding`);
+    return res.json({
+      access_token: BRIDGE_TOKEN,
+      token_type: 'Bearer',
+      expires_in: 315360000,
+      scope: 'bridge',
+    });
   }
-  log('normal', `POST /oauth/token redeemed code ${print} → token issued, ${authCodes.size} outstanding (audience: ${stored.forBridge ? 'bridge' : 'mcp'})`);
+
+  // ─── A token of this authorization's own (KOL-014) ────────────────────────
+  // Not `MCP_BEARER_TOKEN`. That is one string for the whole deployment, so
+  // every connector that ever completed this flow held the same credential and
+  // the server could not tell them apart — which is why the identity had to
+  // live in a global and why the last approval won. A code that remembers who
+  // approved it mints a token that remembers the same thing.
+  //
+  // A code issued before this change has no `userId`; it cannot be turned into
+  // a grant, and handing back the shared token instead would quietly recreate
+  // the bug. Five minutes after the deploy there are none left, so the answer
+  // is "authorize again".
+  if (!stored.userId) {
+    log('light', `POST /oauth/token refused code ${print}: the code carries no account (source: it was issued before per-authorization grants — authorize again)`);
+    return res.status(400).json({ error: 'invalid_grant', detail: 'code predates per-user connector tokens; authorize again' });
+  }
+
+  let issued;
+  try {
+    issued = await issueGrant({
+      userId: stored.userId,
+      workspaceId: stored.workspaceId,
+      clientId: stored.clientId,
+      source: `POST /oauth/token redeeming code ${print}`,
+    });
+  } catch (err) {
+    log('light', `POST /oauth/token could not mint a grant for code ${print}: ${err.message} (source: issueGrant)`);
+    return res.status(500).json({ error: 'server_error' });
+  }
+
+  log('normal', `POST /oauth/token redeemed code ${print} → grant ${issued.grant.fingerprint} for user ${stored.userId}, ${authCodes.size} outstanding (audience: mcp)`);
 
   res.json({
-    access_token: stored.forBridge ? BRIDGE_TOKEN : MCP_TOKEN,
+    access_token: issued.token,
     token_type: 'Bearer',
     expires_in: 315360000,
-    ...(stored.forBridge ? { scope: 'bridge' } : {}),
   });
 });
 
