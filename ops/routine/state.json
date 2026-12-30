@@ -83,7 +83,7 @@
     "KOL-201": {
       "order": 5,
       "title": "The gallery is the one block type you cannot edit where you read it",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-201",

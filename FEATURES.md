@@ -79,42 +79,6 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [x] **(KOL-201) The gallery is the one block type you cannot edit where you read it**
-  Every other block type grew an inline editor in the detail panel: `TextBlock`, `AttributeBlock`, `QuoteBlock` and
-  `TimelineEventBlock` each render a pencil behind `canEdit`, open in place, arm the one-at-a-time lock with
-  `edit-start`/`edit-end` (KOL-166), and since KOL-156 keep the editor open with what was typed when a save is
-  refused. `GalleryBlock.vue:68` declares `canEdit` and never reads it — it renders rows and nothing else — and
-  `BlockList.vue:117-124` binds `@save` to a component that emits nothing, under a comment that states the gap as a
-  settled fact ("GalleryBlock has no inline editor to open, so it takes no lock listeners"). So the only way to add,
-  caption or drop an image is to leave the panel for the whole-entity editor (`EntityEditor.vue:139-150`), which
-  rewrites the entity's entire `blocks` array — the exact round trip KOL-178 removed for reordering and KOL-186
-  removed for questions, on the one block type neither covered.
-  The second half is the item KOL-150 named and deliberately did not do: "client-side URL validation that would stop
-  the gallery 400 before it is sent, which is a different item." The editor's save-time pass
-  (`EntityEditor.vue:526-545`) trims rows and drops blank ones, so an empty row no longer loses a save; a row whose
-  URL has no scheme (`images.example.test/x.jpg`) is still posted as written and refused by `blockDataError`
-  (`server/src/models/Entity.js:90`), and the refusal names the block, not the row.
-  Build: a pencil on `GalleryBlock` opening the same row list the whole-entity editor has (URL + caption, add and
-  remove), emitting `save` with `{ images }` and the `edit-start`/`edit-end` pair every other inline editor emits, so
-  the gallery joins the lock instead of being the one block that can be opened beside an open one. Both surfaces
-  check a row before it is sent against the rules the server already states — `http:`/`https:` parsed rather than
-  pattern-matched, `MAX_IMAGE_URL_LENGTH`, `MAX_IMAGE_CAPTION_LENGTH`, `MAX_GALLERY_IMAGES` rows
-  (`server/src/models/Entity.js:133`) — and say which row is wrong beside that row. One shared helper, so the two
-  surfaces cannot drift from each other.
-  Files: `client/src/components/blocks/GalleryBlock.vue`, `client/src/components/BlockList.vue`,
-  `client/src/components/EntityEditor.vue`, a new `client/src/lib/galleryRows.js`,
-  `client/src/components/blocks/GalleryBlock.test.js`, `client/src/components/BlockList.test.js`,
-  `client/src/components/EntityEditor.test.js`, `docs/wishlist.md` and `docs/roadmap.md` (both describe the gallery
-  as rendered-only).
-  Verify: `cd client && yarn test --run` with cases for: the pencil rendered for `canEdit` and absent without it;
-  opening the gallery removing every other block's pencil, its ✕ and "+ Add block", and closing restoring them (the
-  KOL-166 property, which has one case per block type so a fifth cannot be added without one); a refused save keeping
-  the editor open with the typed rows (the KOL-156 property); a scheme-less URL refused in the form with the row
-  named and nothing sent; `MAX_GALLERY_IMAGES + 1` rows refused; and a landed save sending exactly the rows on
-  screen. `cd client && yarn build`. `cd server && yarn test` unchanged — no server file is touched.
-  Out of scope: uploads and hosting, the half of the wishlist's gallery line that needs a storage credential and a
-  bill; drag-to-reorder of rows *within* a gallery; and any change to `blockDataError` itself — the client is being
-  taught the rules the server already enforces, not given new ones.
 
 - [ ] **(KOL-202) The selection can tag and re-type a dozen entities, and delete none of them**
   `docs/wishlist.md` records what KOL-192 and KOL-196 left: "**Still open on the same theme: bulk delete and bulk
@@ -267,6 +231,42 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-201) The gallery is the one block type you cannot edit where you read it** (routine 2026-12-30, fa46470)
+  Every other block type grew an inline editor in the detail panel: `TextBlock`, `AttributeBlock`, `QuoteBlock` and
+  `TimelineEventBlock` each render a pencil behind `canEdit`, open in place, arm the one-at-a-time lock with
+  `edit-start`/`edit-end` (KOL-166), and since KOL-156 keep the editor open with what was typed when a save is
+  refused. `GalleryBlock.vue:68` declares `canEdit` and never reads it — it renders rows and nothing else — and
+  `BlockList.vue:117-124` binds `@save` to a component that emits nothing, under a comment that states the gap as a
+  settled fact ("GalleryBlock has no inline editor to open, so it takes no lock listeners"). So the only way to add,
+  caption or drop an image is to leave the panel for the whole-entity editor (`EntityEditor.vue:139-150`), which
+  rewrites the entity's entire `blocks` array — the exact round trip KOL-178 removed for reordering and KOL-186
+  removed for questions, on the one block type neither covered.
+  The second half is the item KOL-150 named and deliberately did not do: "client-side URL validation that would stop
+  the gallery 400 before it is sent, which is a different item." The editor's save-time pass
+  (`EntityEditor.vue:526-545`) trims rows and drops blank ones, so an empty row no longer loses a save; a row whose
+  URL has no scheme (`images.example.test/x.jpg`) is still posted as written and refused by `blockDataError`
+  (`server/src/models/Entity.js:90`), and the refusal names the block, not the row.
+  Build: a pencil on `GalleryBlock` opening the same row list the whole-entity editor has (URL + caption, add and
+  remove), emitting `save` with `{ images }` and the `edit-start`/`edit-end` pair every other inline editor emits, so
+  the gallery joins the lock instead of being the one block that can be opened beside an open one. Both surfaces
+  check a row before it is sent against the rules the server already states — `http:`/`https:` parsed rather than
+  pattern-matched, `MAX_IMAGE_URL_LENGTH`, `MAX_IMAGE_CAPTION_LENGTH`, `MAX_GALLERY_IMAGES` rows
+  (`server/src/models/Entity.js:133`) — and say which row is wrong beside that row. One shared helper, so the two
+  surfaces cannot drift from each other.
+  Files: `client/src/components/blocks/GalleryBlock.vue`, `client/src/components/BlockList.vue`,
+  `client/src/components/EntityEditor.vue`, a new `client/src/lib/galleryRows.js`,
+  `client/src/components/blocks/GalleryBlock.test.js`, `client/src/components/BlockList.test.js`,
+  `client/src/components/EntityEditor.test.js`, `docs/wishlist.md` and `docs/roadmap.md` (both describe the gallery
+  as rendered-only).
+  Verify: `cd client && yarn test --run` with cases for: the pencil rendered for `canEdit` and absent without it;
+  opening the gallery removing every other block's pencil, its ✕ and "+ Add block", and closing restoring them (the
+  KOL-166 property, which has one case per block type so a fifth cannot be added without one); a refused save keeping
+  the editor open with the typed rows (the KOL-156 property); a scheme-less URL refused in the form with the row
+  named and nothing sent; `MAX_GALLERY_IMAGES + 1` rows refused; and a landed save sending exactly the rows on
+  screen. `cd client && yarn build`. `cd server && yarn test` unchanged — no server file is touched.
+  Out of scope: uploads and hosting, the half of the wishlist's gallery line that needs a storage credential and a
+  bill; drag-to-reorder of rows *within* a gallery; and any change to `blockDataError` itself — the client is being
+  taught the rules the server already enforces, not given new ones.
 - [x] **(KOL-200) Backlog audit: file new candidates under Proposed** (routine 2026-12-27, 2a5fe93)
   A standing upkeep item, last on purpose: it runs only when nothing above it is claimable. Candidate sources, in
   order: `docs/roadmap.md`, `docs/build-plan.md`, `docs/generator-v1-plan.md` "Remaining work", `docs/wishlist.md`,
