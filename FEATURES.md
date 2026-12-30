@@ -79,12 +79,7 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-
-
-
-## Proposed
-
-- [ ] **(KOL-201) The gallery is the one block type you cannot edit where you read it** [proposed]
+- [ ] **(KOL-201) The gallery is the one block type you cannot edit where you read it**
   Every other block type grew an inline editor in the detail panel: `TextBlock`, `AttributeBlock`, `QuoteBlock` and
   `TimelineEventBlock` each render a pencil behind `canEdit`, open in place, arm the one-at-a-time lock with
   `edit-start`/`edit-end` (KOL-166), and since KOL-156 keep the editor open with what was typed when a save is
@@ -121,7 +116,7 @@ registration, or removes a feature.
   bill; drag-to-reorder of rows *within* a gallery; and any change to `blockDataError` itself — the client is being
   taught the rules the server already enforces, not given new ones.
 
-- [ ] **(KOL-202) The selection can tag and re-type a dozen entities, and delete none of them** [proposed]
+- [ ] **(KOL-202) The selection can tag and re-type a dozen entities, and delete none of them**
   `docs/wishlist.md` records what KOL-192 and KOL-196 left: "**Still open on the same theme: bulk delete and bulk
   relationship writes** — delete especially, which needs its own confirmation and Recently-deleted story." Both
   halves of that story now exist. The confirmation surface is the selection bar itself
@@ -156,7 +151,7 @@ registration, or removes a feature.
   activity feed; and any "select everything matching this filter", since the selection is of ticked rows on purpose
   (`useSelection.js`).
 
-- [ ] **(KOL-203) The relationship vocabulary is read by the generator and invisible to the MCP agent** [proposed]
+- [ ] **(KOL-203) The relationship vocabulary is read by the generator and invisible to the MCP agent**
   KOL-159's Decision Log entry is titled "a vocabulary nobody can read is not a vocabulary". `RelationshipType` is
   seeded into every new workspace, read into the generator's prompt
   (`server/src/lib/generator.js:200`, `RelationshipType.find({ workspaceId }).select('name scope')`), and since
@@ -185,6 +180,8 @@ registration, or removes a feature.
   registry pattern, `docs/build-plan.md`), and making the registry a hard foreign key is a product decision rather
   than this item; the in-app chat's system prompt, which reads entity types and not relationship types and is its own
   surface; and any new write tool.
+
+## Proposed
 
 - [ ] **(KOL-204) Third stale-doc sweep: ten lines that state a shipped decision as open** [proposed]
   KOL-079 and KOL-119 are the first two sweeps, filed for the reason this one is: a backlog audit reads these files

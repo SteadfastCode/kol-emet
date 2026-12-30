@@ -62,26 +62,8 @@
       "runId": null,
       "lastFail": "needs-human"
     },
-    "KOL-200": {
-      "order": 4,
-      "title": "Backlog audit: file new candidates under Proposed",
-      "status": "done",
-      "attempts": 1,
-      "cluster": null,
-      "branch": "routine/item/KOL-200",
-      "dependsOn": [],
-      "needsHuman": false,
-      "proposed": false,
-      "priority": false,
-      "distribute": null,
-      "coldReview": false,
-      "notBefore": null,
-      "claimedAtUtc": "2026-12-27T17:34:37.558Z",
-      "runId": "2026-12-27T17:33:02.947Z",
-      "lastFail": null
-    },
     "KOL-206": {
-      "order": 5,
+      "order": 4,
       "title": "Backlog audit: file new candidates under Proposed",
       "status": "pending",
       "attempts": 0,
@@ -99,7 +81,7 @@
       "lastFail": null
     },
     "KOL-201": {
-      "order": 6,
+      "order": 5,
       "title": "The gallery is the one block type you cannot edit where you read it",
       "status": "pending",
       "attempts": 0,
@@ -107,7 +89,7 @@
       "branch": null,
       "dependsOn": [],
       "needsHuman": false,
-      "proposed": true,
+      "proposed": false,
       "priority": false,
       "distribute": null,
       "coldReview": false,
@@ -117,7 +99,7 @@
       "lastFail": null
     },
     "KOL-202": {
-      "order": 7,
+      "order": 6,
       "title": "The selection can tag and re-type a dozen entities, and delete none of them",
       "status": "pending",
       "attempts": 0,
@@ -125,7 +107,7 @@
       "branch": null,
       "dependsOn": [],
       "needsHuman": false,
-      "proposed": true,
+      "proposed": false,
       "priority": false,
       "distribute": null,
       "coldReview": false,
@@ -135,7 +117,7 @@
       "lastFail": null
     },
     "KOL-203": {
-      "order": 8,
+      "order": 7,
       "title": "The relationship vocabulary is read by the generator and invisible to the MCP agent",
       "status": "pending",
       "attempts": 0,
@@ -143,7 +125,7 @@
       "branch": null,
       "dependsOn": [],
       "needsHuman": false,
-      "proposed": true,
+      "proposed": false,
       "priority": false,
       "distribute": null,
       "coldReview": false,
@@ -153,7 +135,7 @@
       "lastFail": null
     },
     "KOL-204": {
-      "order": 9,
+      "order": 8,
       "title": "Third stale-doc sweep: ten lines that state a shipped decision as open",
       "status": "pending",
       "attempts": 0,
@@ -171,7 +153,7 @@
       "lastFail": null
     },
     "KOL-205": {
-      "order": 10,
+      "order": 9,
       "title": "Your email address is the one account fact you cannot change",
       "status": "pending",
       "attempts": 0,
@@ -186,6 +168,24 @@
       "notBefore": null,
       "claimedAtUtc": null,
       "runId": null,
+      "lastFail": null
+    },
+    "KOL-200": {
+      "order": null,
+      "title": "Backlog audit: file new candidates under Proposed",
+      "status": "done",
+      "attempts": 1,
+      "cluster": null,
+      "branch": "routine/item/KOL-200",
+      "dependsOn": [],
+      "needsHuman": false,
+      "proposed": false,
+      "priority": false,
+      "distribute": null,
+      "coldReview": false,
+      "notBefore": null,
+      "claimedAtUtc": "2026-12-27T17:34:37.558Z",
+      "runId": "2026-12-27T17:33:02.947Z",
       "lastFail": null
     },
     "KOL-199": {
