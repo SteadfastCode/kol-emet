@@ -83,7 +83,7 @@
     "KOL-203": {
       "order": 5,
       "title": "The relationship vocabulary is read by the generator and invisible to the MCP agent",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-203",

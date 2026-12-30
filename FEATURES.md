@@ -81,35 +81,6 @@ registration, or removes a feature.
 
 
 
-- [x] **(KOL-203) The relationship vocabulary is read by the generator and invisible to the MCP agent**
-  KOL-159's Decision Log entry is titled "a vocabulary nobody can read is not a vocabulary". `RelationshipType` is
-  seeded into every new workspace, read into the generator's prompt
-  (`server/src/lib/generator.js:200`, `RelationshipType.find({ workspaceId }).select('name scope')`), and since
-  KOL-158/KOL-159 has a Settings screen and a picker. The MCP agent — the other AI writer, and the client CLAUDE.md
-  puts at the centre of the product — cannot see it. `server/src/routes/mcp.js` registers fourteen tools, seven of
-  which write relationships; `add_relationship` (`:399`) takes `label` as a bare `z.string()` with the vocabulary
-  nowhere in its description, as do `add_member_to_relationship` (`:430`) and `update_relationship_label` (`:514`).
-  `list_entity_types` (`:184`) exists for the exactly symmetrical reason and says so in its own text ("Call this
-  before create_entity"). So a claude.ai session linking two entities invents a label, and a workspace's vocabulary
-  splits into `owns` / `Owns` / `owner of` — the near-duplicate drift KOL-165 closed one route over, reached from
-  the one client that cannot read the list.
-  Build: a `list_relationship_types` read tool beside `list_entity_types`, answering each type's `name` and `scope`
-  in the order `GET /relationship-types` sorts them, workspace-scoped through `mcpWorkspaceId()` like every other
-  tool in the file, and the three label-taking tools' descriptions pointing at it the way `create_entity`'s points at
-  `list_entity_types`. It is a read, so it registers through `server.tool` rather than `writeTool` (`mcp.js:137`) and
-  a read-only connector gets it too.
-  Files: `server/src/routes/mcp.js`, `server/tests/http/mcp.test.js`, `docs/architecture.md:127-144` (the tool
-  table), `CLAUDE.md` (the same table), the Decision Log.
-  Verify: `cd server && yarn test` with cases for: the tool present in `tools/list` for both a read-only and a
-  writing connector; its answer naming only the calling workspace's types, with a second workspace's vocabulary
-  absent (the tenancy property `mcp.test.js` pins for every other tool); a workspace holding no relationship types
-  answering an empty list rather than an error; and the order matching `GET /relationship-types`. `cd server && node
-  --check src/index.js`. `cd client && yarn test --run` and `cd client && yarn build` unchanged — no client file is
-  touched.
-  Out of scope: validating a label against the vocabulary on write — the data holds a free string by design (the
-  registry pattern, `docs/build-plan.md`), and making the registry a hard foreign key is a product decision rather
-  than this item; the in-app chat's system prompt, which reads entity types and not relationship types and is its own
-  surface; and any new write tool.
 
 ## Proposed
 
@@ -197,6 +168,35 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-203) The relationship vocabulary is read by the generator and invisible to the MCP agent** (routine 2026-12-30, d09f2b5)
+  KOL-159's Decision Log entry is titled "a vocabulary nobody can read is not a vocabulary". `RelationshipType` is
+  seeded into every new workspace, read into the generator's prompt
+  (`server/src/lib/generator.js:200`, `RelationshipType.find({ workspaceId }).select('name scope')`), and since
+  KOL-158/KOL-159 has a Settings screen and a picker. The MCP agent — the other AI writer, and the client CLAUDE.md
+  puts at the centre of the product — cannot see it. `server/src/routes/mcp.js` registers fourteen tools, seven of
+  which write relationships; `add_relationship` (`:399`) takes `label` as a bare `z.string()` with the vocabulary
+  nowhere in its description, as do `add_member_to_relationship` (`:430`) and `update_relationship_label` (`:514`).
+  `list_entity_types` (`:184`) exists for the exactly symmetrical reason and says so in its own text ("Call this
+  before create_entity"). So a claude.ai session linking two entities invents a label, and a workspace's vocabulary
+  splits into `owns` / `Owns` / `owner of` — the near-duplicate drift KOL-165 closed one route over, reached from
+  the one client that cannot read the list.
+  Build: a `list_relationship_types` read tool beside `list_entity_types`, answering each type's `name` and `scope`
+  in the order `GET /relationship-types` sorts them, workspace-scoped through `mcpWorkspaceId()` like every other
+  tool in the file, and the three label-taking tools' descriptions pointing at it the way `create_entity`'s points at
+  `list_entity_types`. It is a read, so it registers through `server.tool` rather than `writeTool` (`mcp.js:137`) and
+  a read-only connector gets it too.
+  Files: `server/src/routes/mcp.js`, `server/tests/http/mcp.test.js`, `docs/architecture.md:127-144` (the tool
+  table), `CLAUDE.md` (the same table), the Decision Log.
+  Verify: `cd server && yarn test` with cases for: the tool present in `tools/list` for both a read-only and a
+  writing connector; its answer naming only the calling workspace's types, with a second workspace's vocabulary
+  absent (the tenancy property `mcp.test.js` pins for every other tool); a workspace holding no relationship types
+  answering an empty list rather than an error; and the order matching `GET /relationship-types`. `cd server && node
+  --check src/index.js`. `cd client && yarn test --run` and `cd client && yarn build` unchanged — no client file is
+  touched.
+  Out of scope: validating a label against the vocabulary on write — the data holds a free string by design (the
+  registry pattern, `docs/build-plan.md`), and making the registry a hard foreign key is a product decision rather
+  than this item; the in-app chat's system prompt, which reads entity types and not relationship types and is its own
+  surface; and any new write tool.
 - [x] **(KOL-202) The selection can tag and re-type a dozen entities, and delete none of them** (routine 2026-12-30, 1adc20c)
   `docs/wishlist.md` records what KOL-192 and KOL-196 left: "**Still open on the same theme: bulk delete and bulk
   relationship writes** — delete especially, which needs its own confirmation and Recently-deleted story." Both
