@@ -114,13 +114,17 @@
             @edit-start="armLock(block)"
             @edit-end="why => onEditEnd(block, why)"
           />
-          <!-- GalleryBlock has no inline editor to open, so it takes no lock
-               listeners: it renders its rows and reads `canEdit`. -->
+          <!-- Bound exactly as the other four are since KOL-201. Until then
+               `GalleryBlock` had no inline editor to open, so `@save` was
+               bound to a component that emitted nothing and the gallery was
+               the one block type that could be opened beside an open one. -->
           <GalleryBlock
             v-else-if="block.type === 'gallery'"
             :block="block"
             :can-edit="blockEditable(block)"
             @save="data => saveBlock(block, data)"
+            @edit-start="armLock(block)"
+            @edit-end="why => onEditEnd(block, why)"
           />
         </div>
       </template>

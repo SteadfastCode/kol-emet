@@ -45,7 +45,11 @@
   `[{ url, caption }]` validated on every write path (`http:`/`https:` only, parsed not
   pattern-matched, capped), rendered with captions, `loading="lazy"`, a caption-derived `alt`
   and `referrerpolicy="no-referrer"`; a dead URL names its host instead of showing a broken
-  glyph. **Uploads and hosting remain open.**
+  glyph. Editable in the detail panel since KOL-201: a pencil opens the same row list the
+  whole-entity editor has, arming the one-at-a-time lock (KOL-166) like every other block type,
+  and both surfaces refuse a bad row *before* sending it from one shared
+  `client/src/lib/galleryRows.js`, naming the row rather than the block. **Uploads and hosting
+  remain open.**
 
 ---
 
