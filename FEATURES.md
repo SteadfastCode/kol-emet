@@ -80,7 +80,7 @@ registration, or removes a feature.
   for `diff-policy`).
 
 
-- [ ] **(KOL-202) The selection can tag and re-type a dozen entities, and delete none of them**
+- [x] **(KOL-202) The selection can tag and re-type a dozen entities, and delete none of them**
   `docs/wishlist.md` records what KOL-192 and KOL-196 left: "**Still open on the same theme: bulk delete and bulk
   relationship writes** — delete especially, which needs its own confirmation and Recently-deleted story." Both
   halves of that story now exist. The confirmation surface is the selection bar itself
