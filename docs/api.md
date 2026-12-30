@@ -137,10 +137,10 @@ is therefore offered **only when the connector stands in the caller's own worksp
 turn where the connector is unauthorized or its workspace cannot be resolved — falls back to the
 Chat Completions path, whose `search_entities`, `get_entity` and `save_memory` this route executes
 itself against `req.workspaceId`. Both paths emit the same SSE events, so the fallback is invisible
-to the client; what it costs is `list_entity_types` and `list_open_questions`, which the Completions
-path has never offered. Naming the caller's workspace in a header on the relay instead was rejected:
-the credential beside it is the connector's, so that would let any holder of `MCP_BEARER_TOKEN` read
-*any* workspace.
+to the client; what it costs is `list_entity_types`, `list_relationship_types` and
+`list_open_questions`, which the Completions path has never offered. Naming the caller's workspace
+in a header on the relay instead was rejected: the credential beside it is the connector's, so that
+would let any holder of `MCP_BEARER_TOKEN` read *any* workspace.
 
 `/mcp` never passes through this middleware — it has its own bearer gate and each tool scopes
 itself — so the same floor is enforced there by

@@ -135,6 +135,7 @@ MCP tools exposed (defined in [`routes/mcp.js`](../server/src/routes/mcp.js)):
 | `search_entities` | Search by keyword, tag, or category |
 | `get_entity` | Fetch one entity (with resolved relationships) |
 | `list_entity_types` | List the workspace's entity types — the valid category names |
+| `list_relationship_types` | List the workspace's relationship-label vocabulary (`name`, `scope`) |
 | `create_entity` | Create an entity (blocks-aware) |
 | `update_entity` | Update an entity |
 | `add_open_question` | Attach/update an open question |
@@ -149,6 +150,19 @@ MCP tools exposed (defined in [`routes/mcp.js`](../server/src/routes/mcp.js)):
 
 Tool descriptions instruct AI clients to use gender/role-specific member labels ("brother"/"sister",
 not "sibling") and to model relationships via these tools, not via blocks.
+
+`list_relationship_types` is to a relationship label what `list_entity_types` is to a category
+(KOL-203): the `RelationshipType` registry is each workspace's own label vocabulary, so the three
+label-taking tools (`add_relationship`, `add_member_to_relationship`,
+`update_relationship_label`) point the model at it the way `create_entity` points at
+`list_entity_types`. It answers `name` and `scope` — `group` for the word that names the group,
+`member` for a member's role in it — sorted by name, exactly as `GET /relationship-types` sorts
+them. The one difference from entity types is the write: a category outside the registry is
+*refused*, while a label outside the vocabulary still writes, because a label is a free string by
+design. So this is a hint and not a gate, and it is the only one the connector has — before it, a
+claude.ai session could not see the list the generator has been reading since KOL-159. Being a read,
+it registers with `server.tool` and belongs to `MCP_READ_TOOLS`, so a read-only session — the in-app
+assistant's relay — is offered it too.
 
 ### Steadfast bridge — `/bridge/mcp`
 A second, unrelated MCP endpoint that relays messages between a claude.ai chat and the Claude Code

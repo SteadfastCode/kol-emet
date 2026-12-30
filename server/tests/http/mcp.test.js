@@ -61,6 +61,18 @@
  *   own custom types must work. A workspace that predates the registry lists
  *   the built-in names, because those are what its writes accept.
  *
+ *   The relationship vocabulary is the symmetrical case one field over
+ *   (KOL-203), and its group asserts the one way it differs. `RelationshipType`
+ *   is per workspace too, so `list_relationship_types` is scoped and ordered
+ *   exactly as `GET /relationship-types` is and bob's words never appear in
+ *   alice's list; a workspace holding no types answers an empty list rather
+ *   than an error, because nothing to reuse is an answer. But the write is
+ *   **not** a gate: a label outside the list still writes, since the data holds
+ *   a free string by design — so the tool descriptions are the whole of the
+ *   mechanism, and the `tools/list` group pins that all three label-taking
+ *   tools, and their label parameters, name it. It is a read, so a read-only
+ *   session (lib/mcpScope.js) is offered it too.
+ *
  * Both fixture accounts register through the real endpoint, so both get the
  * default workspace template seeded into them. That is deliberate: every
  * workspace here is non-empty and holds same-titled example content, so the
@@ -81,7 +93,11 @@
  * `z.enum(CATEGORIES)` on a category parameter and the schema test and the
  * custom-type create fail; drop the `workspaceId` filter from
  * `list_entity_types` and its scoping test fails; drop its empty-registry
- * fallback and the pre-registry test fails.
+ * fallback and the pre-registry test fails; register
+ * `list_relationship_types` with `writeTool` and the read-only case fails;
+ * drop its `workspaceId` filter, or its `name` sort, and the vocabulary group
+ * fails; take the pointer out of any of the three label descriptions and the
+ * tools/list case fails.
  *
  * Deliberately not covered: the identity model behind `Settings.mcpUserId` —
  * a single global "the MCP user" is a single-tenant assumption that KOL-014
@@ -138,9 +154,13 @@ import Settings from '../../src/models/Settings.js';
 import Entity from '../../src/models/Entity.js';
 import OpenQuestion from '../../src/models/OpenQuestion.js';
 import EntityType from '../../src/models/EntityType.js';
+import RelationshipType from '../../src/models/RelationshipType.js';
 import ChangeLog from '../../src/models/ChangeLog.js';
 import { CATEGORIES } from '../../src/config/categories.js';
 import { setMcpUser } from '../../src/lib/mcpUserStore.js';
+// The scope header chat's relay sends: a read-only session must still be offered
+// list_relationship_types, which is why it is registered with server.tool (KOL-203).
+import { MCP_READ_SCOPE, MCP_SCOPE_HEADER } from '../../src/lib/mcpScope.js';
 
 // `src/routes/mcp.js` reads MCP_BEARER_TOKEN at module load, and createApp()
 // reads NODE_ENV when called — so the environment has to be in place before
@@ -193,6 +213,7 @@ const DOCUMENTED_TOOLS = [
   'search_entities',
   'get_entity',
   'list_entity_types',
+  'list_relationship_types',
   'create_entity',
   'update_entity',
   'add_open_question',
@@ -761,7 +782,7 @@ describe('tools/list', () => {
       'tools/list must match the table in docs/architecture.md — a tool added to ' +
       'src/routes/mcp.js has to be documented, and a documented tool has to exist'
     );
-    assert.equal(names.length, 14, 'the documented contract is 14 tools');
+    assert.equal(names.length, 15, 'the documented contract is 15 tools');
   });
 
   test('every tool carries a description and an input schema', async () => {
@@ -787,6 +808,56 @@ describe('tools/list', () => {
       assert.match(category.description ?? '', /list_entity_types/, `${name}.category should tell the model where the valid names come from`);
     }
   });
+
+  test('the label-taking relationship tools point at list_relationship_types', async () => {
+    // The symmetrical case one field over (KOL-203): a relationship label is a
+    // free string by design, so the only thing standing between the connector
+    // and `owns`/`Owns`/`owner of` in one workspace is a description that says
+    // where the existing words are. Asserted on both the tool's own text and
+    // the label parameter's, because the model may read either.
+    const { tools } = await mcp.listTools();
+    const labelProperty = {
+      add_relationship: schema => schema.properties?.members?.items?.properties?.label,
+      add_member_to_relationship: schema => schema.properties?.members?.items?.properties?.label,
+      update_relationship_label: schema => schema.properties?.label,
+    };
+    for (const [name, pick] of Object.entries(labelProperty)) {
+      const tool = tools.find(t => t.name === name);
+      assert.ok(tool, `${name} should be advertised`);
+      assert.match(tool.description ?? '', /list_relationship_types/, `${name}'s description should point at the vocabulary`);
+      const label = pick(tool.inputSchema ?? {});
+      assert.ok(label, `${name} should take a label`);
+      // A free string, nullable on the tool that can clear one — never an enum,
+      // which is the shape that would turn the registry into a gate.
+      const types = [label.type].flat();
+      assert.ok(types.includes('string'), `${name}'s label should accept a string: ${JSON.stringify(label)}`);
+      assert.deepEqual(types.filter(t => t !== 'string'), name === 'update_relationship_label' ? ['null'] : [],
+        `${name}'s label should be a plain string (nullable only where it can be cleared): ${JSON.stringify(label)}`);
+      assert.equal(label.enum, undefined, `${name}'s label must not be a fixed enum — the vocabulary is a registry, not a gate`);
+      assert.match(label.description ?? '', /list_relationship_types/, `${name}'s label should say where the existing words are`);
+    }
+  });
+
+  test('a read-only session is offered list_relationship_types too', async () => {
+    // It reads, so it is registered with `server.tool` rather than `writeTool`
+    // and belongs to MCP_READ_TOOLS: the in-app assistant's relay opens exactly
+    // this session (lib/mcpScope.js), and the vocabulary is as much a read for
+    // it as the entity types are. writeRole.test.js owns the whole-list
+    // assertion; this is the one tool, over the transport, from a second client.
+    const transport = new StreamableHTTPClientTransport(mcpUrl, {
+      requestInit: { headers: { Authorization: `Bearer ${MCP_TOKEN}`, [MCP_SCOPE_HEADER]: MCP_READ_SCOPE } },
+    });
+    const readOnly = new Client({ name: 'kol-emet-tests-read-only', version: '0.0.0' });
+    await readOnly.connect(transport);
+    try {
+      const names = (await readOnly.listTools()).tools.map(t => t.name);
+      log('normal', `read-only tools/list returned ${names.length} tool(s): ${names.join(', ')}`);
+      assert.ok(names.includes('list_relationship_types'), `a read-only session should see the vocabulary: ${names.join(', ')}`);
+      assert.ok(!names.includes('add_relationship'), `a read-only session must still carry no write tool: ${names.join(', ')}`);
+    } finally {
+      await readOnly.close();
+    }
+  });
 });
 
 describe('workspace scoping', () => {
@@ -796,7 +867,7 @@ describe('workspace scoping', () => {
     const stored = await Settings.findById('global').lean();
     assert.equal(stored?.mcpUserId ?? null, null, 'this test must run before any setMcpUser call');
 
-    for (const name of ['search_entities', 'list_entity_types']) {
+    for (const name of ['search_entities', 'list_entity_types', 'list_relationship_types']) {
       const res = await callTool(name, {});
       assert.equal(res.isError, true, `${name} must refuse to run without an MCP identity`);
       assert.match(res.text, /not authorized/i, `unexpected error text: ${res.text}`);
@@ -951,6 +1022,94 @@ describe('workspace scoping', () => {
         const stored = await Entity.findById(owned.aliceOtherId).select('category').lean();
         assert.equal(stored.category, ALICE_OTHER.category, 'a refused update must not change the category');
       });
+    });
+
+    describe('the relationship vocabulary', () => {
+      const ALICE_MEMBER_TYPE = 'Alice Quartermaster';
+      const ALICE_GROUP_TYPE  = 'Alice Fleet';
+      const BOB_MEMBER_TYPE   = 'Bob Harbourmaster';
+
+      before(async () => {
+        const rows = [
+          [alice, ALICE_MEMBER_TYPE, 'member'],
+          [alice, ALICE_GROUP_TYPE,  'group'],
+          [bob,   BOB_MEMBER_TYPE,   'member'],
+        ];
+        for (const [who, name, scope] of rows) {
+          const res = await who.agent.post('/relationship-types').send({ name, scope });
+          assert.equal(res.status, 201, `POST /relationship-types as ${who.email} failed: ${res.status} ${JSON.stringify(res.body)}`);
+          assert.equal(String(res.body.workspaceId), who.workspaceId, `${who.email}'s type must land in their own workspace`);
+          log('light', `created relationship type ${res.body._id} "${name}" (${scope}) (source: POST /relationship-types as ${who.email}) in workspace ${res.body.workspaceId}`);
+        }
+      });
+
+      test("list_relationship_types returns exactly alice's vocabulary, in GET /relationship-types order", async () => {
+        const types = parsed('list_relationship_types', await callTool('list_relationship_types', {}));
+
+        const rest = await alice.agent.get('/relationship-types');
+        assert.equal(rest.status, 200);
+        const expected = rest.body.map(({ name, scope }) => ({ name, scope }));
+        assert.ok(expected.length > 2, 'fixture problem: alice should have the seeded vocabulary plus her own two');
+        assert.deepEqual(types, expected,
+          "list_relationship_types must be alice's vocabulary, with the same fields and the same order as GET /relationship-types");
+
+        // Both halves of the registry, which is the point of `scope`: a flat
+        // list cannot be offered in the right label position.
+        assert.deepEqual(types.find(t => t.name === ALICE_MEMBER_TYPE), { name: ALICE_MEMBER_TYPE, scope: 'member' });
+        assert.deepEqual(types.find(t => t.name === ALICE_GROUP_TYPE), { name: ALICE_GROUP_TYPE, scope: 'group' });
+      });
+
+      test("a second workspace's vocabulary is absent", async () => {
+        const types = parsed('list_relationship_types', await callTool('list_relationship_types', {}));
+        const names = types.map(t => t.name);
+
+        assert.ok(!names.includes(BOB_MEMBER_TYPE), `bob's type leaked into alice's vocabulary: ${names.join(', ')}`);
+        // And the comparison is against what the database says, not a title
+        // list: an extra name is a leak, a missing one an over-narrow filter.
+        const ownedTypes = await RelationshipType.find({ workspaceId: alice.workspaceId }).select('name').lean();
+        assert.deepEqual(names.slice().sort(), ownedTypes.map(t => t.name).sort(),
+          "list_relationship_types must name exactly the calling workspace's types");
+      });
+
+      test('a label outside the vocabulary still writes — this is a registry, not a gate', async () => {
+        // The counterpart to the create_entity cases above, and deliberately the
+        // opposite answer: an entity type the workspace lacks is refused, while
+        // a relationship label it lacks is written. The data holds a free string
+        // by design (docs/build-plan.md); the tool descriptions are the only
+        // thing asking the model to reuse a word, which is why KOL-203 is a read
+        // tool and not a validator.
+        const label = 'alice coined this label';
+        const group = parsed('add_relationship', await callTool('add_relationship', {
+          groupLabel: 'Alice Coinage',
+          members: [{ entityId: owned.aliceEntityId, label }, { entityId: owned.aliceOtherId, label }],
+        }));
+
+        assert.equal(group.members.find(m => String(m.refId) === owned.aliceEntityId)?.label, label);
+        assert.equal(await RelationshipType.countDocuments({ name: label }), 0,
+          'an unlisted label must not quietly enrol itself in the vocabulary either');
+      });
+    });
+  });
+
+  describe('a workspace with no relationship vocabulary', () => {
+    let dave;
+
+    before(async () => {
+      dave = await registerUser('mcp-dave@example.test');
+      // A template with no relationshipTypes, or a workspace whose vocabulary
+      // was deleted: there is nothing to reuse, and the answer is an empty list
+      // rather than an error — the model should coin freely, not see a failure.
+      const { deletedCount } = await RelationshipType.deleteMany({ workspaceId: dave.workspaceId });
+      assert.ok(deletedCount > 0, 'fixture problem: registration should have seeded a vocabulary to remove');
+      log('light', `removed ${deletedCount} relationship type(s) from workspace ${dave.workspaceId} (source: direct RelationshipType.deleteMany, simulating an unseeded vocabulary)`);
+      await actAs(dave);
+    });
+
+    test('list_relationship_types answers an empty list, not an error', async () => {
+      const res = await callTool('list_relationship_types', {});
+
+      assert.equal(res.isError, false, `an empty vocabulary must not be an error: ${res.text}`);
+      assert.deepEqual(JSON.parse(res.text), [], `expected an empty list, got: ${res.text}`);
     });
   });
 
