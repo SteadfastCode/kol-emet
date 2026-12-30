@@ -849,3 +849,268 @@ describe('EntitySidebar list order', () => {
     expect(buttons(empty)).toHaveLength(2);
   });
 });
+
+/**
+ * Deleting several entities at once (KOL-202).
+ *
+ * The verb the bar was missing. The ticks could tag and re-type a dozen entities; the fifty a bad
+ * import left behind could still only be removed by opening and deleting each one.
+ *
+ * The delete is the one write here that asks first, and the bar is where it asks: it already
+ * carries the count, so the question names it, and the two answers sit in the row the Delete was
+ * pressed in rather than in a `window.confirm` — the shape `PasskeySettings` and the open-question
+ * rows use. What is pinned: nothing is sent on the first press; the question names the count; Keep
+ * sends nothing and keeps the ticks; the confirmed Delete sends ONE request for the ticked set;
+ * the `entities-deleted` emit the layout drops its rows from (the deleting tab is excluded from its
+ * own `entity:deleted` frames, so the response is its only account of the write); the ticks go with
+ * the rows they named, while the result line stays and says what went and where it went; a refused
+ * write keeps the ticks and says why; and a tick changed while the question is on screen drops it,
+ * because a question asked about twelve entities must not be answered against thirteen.
+ *
+ * Falsification: send on the first press and the first case fails; keep the ticks after a delete
+ * that landed and the "ticks go" assertion fails; clear `lastResult` with them and the report
+ * disappears behind the "tick something" hint; leave the confirmation armed across a tick and the
+ * last case fails.
+ */
+describe('EntitySidebar bulk delete', () => {
+  let posted;
+
+  beforeEach(async () => {
+    localStorage.setItem('SELECTION_LOG_LEVEL', 'off');
+    useSelection().resetSelection('a test');
+    posted = [];
+    vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+      const { pathname } = new URL(url, 'http://localhost');
+      const method = init.method ?? 'GET';
+      if (pathname === '/entity-types') {
+        return new Response(JSON.stringify(TYPES), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (pathname === '/tags' && method === 'GET') {
+        return new Response(JSON.stringify(VOCABULARY), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (pathname === '/entities/bulk-delete') {
+        posted.push(JSON.parse(init.body));
+        return deleteResponse();
+      }
+      throw new Error(`unexpected request: ${method} ${pathname}`);
+    }));
+    await useEntityTypes().loadEntityTypes('the bulk delete group');
+  });
+
+  afterEach(() => {
+    useSelection().resetSelection('a test');
+  });
+
+  // Overridden per test, so each one decides what the route answers.
+  let deleteResponse = () => new Response(
+    JSON.stringify({ deleted: [], notFound: [] }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } },
+  );
+
+  const mountSelectable = (props = {}) => mountSidebar({ entities: SELECTABLE, ...props });
+  const selectButton = (wrapper) => wrapper.findAll('.header-actions button').find((b) => ['Select', 'Done'].includes(b.text()));
+  const checkboxes = (wrapper) => wrapper.findAll('.row-check');
+  const armButton = (wrapper) => wrapper.findAll('.selection-danger button').find((b) => b.text() === 'Delete…');
+  const confirmButton = (wrapper) => wrapper.findAll('.selection-danger button').find((b) => ['Delete', 'Deleting…'].includes(b.text()));
+  const keepButton = (wrapper) => wrapper.findAll('.selection-danger button').find((b) => b.text() === 'Keep');
+
+  /** Mounts, turns selection mode on, and ticks the rows named by title. */
+  async function selected(titles, props = {}) {
+    const wrapper = mountSelectable(props);
+    await flushPromises();
+    await selectButton(wrapper).trigger('click');
+    await flushPromises();
+    for (const title of titles) {
+      const index = SELECTABLE.findIndex((e) => e.title === title);
+      await checkboxes(wrapper)[index].setValue(true);
+    }
+    await flushPromises();
+    return wrapper;
+  }
+
+  it('holds the Delete out of reach until something is ticked', async () => {
+    const wrapper = await selected([]);
+
+    expect(armButton(wrapper).element.disabled).toBe(true);
+    expect(confirmButton(wrapper)).toBeUndefined();
+
+    await checkboxes(wrapper)[1].setValue(true);
+    await flushPromises();
+    expect(armButton(wrapper).element.disabled).toBe(false);
+  });
+
+  it('asks before anything is sent, and names the count it is asking about', async () => {
+    const wrapper = await selected(['Earth', 'Driver']);
+
+    await armButton(wrapper).trigger('click');
+    await flushPromises();
+
+    // Nothing has reached the server on the first press.
+    expect(posted).toEqual([]);
+    const asked = wrapper.get('.selection-confirm').text();
+    expect(asked).toContain('Delete 2 entities?');
+    expect(asked).toContain('Recently deleted');
+    expect(wrapper.get('.selection-confirm').attributes('role')).toBe('alert');
+    // And the arming press is gone, replaced by the two answers.
+    expect(armButton(wrapper)).toBeUndefined();
+    expect(confirmButton(wrapper)).toBeTruthy();
+    expect(keepButton(wrapper)).toBeTruthy();
+  });
+
+  it('counts one entity as one entity in the question', async () => {
+    const wrapper = await selected(['Caboose']);
+
+    await armButton(wrapper).trigger('click');
+    await flushPromises();
+
+    expect(wrapper.get('.selection-confirm').text()).toContain('Delete 1 entity?');
+  });
+
+  it('sends nothing and keeps the ticks when the question is answered with Keep', async () => {
+    const wrapper = await selected(['Earth', 'Driver']);
+
+    await armButton(wrapper).trigger('click');
+    await flushPromises();
+    await keepButton(wrapper).trigger('click');
+    await flushPromises();
+
+    expect(posted).toEqual([]);
+    expect(wrapper.emitted('entities-deleted')).toBeUndefined();
+    expect(wrapper.get('.selection-count').text()).toContain('2 selected');
+    expect(checkboxes(wrapper).map((c) => c.element.checked)).toEqual([true, false, true]);
+    // And the question is gone, with the way back to it in its place.
+    expect(wrapper.find('.selection-confirm').exists()).toBe(false);
+    expect(armButton(wrapper)).toBeTruthy();
+  });
+
+  it('sends one write for the ticked set once it is confirmed, and emits the ids for the layout to drop', async () => {
+    deleteResponse = () => new Response(
+      JSON.stringify({ deleted: ['e1', 'e3'], notFound: [] }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+
+    const wrapper = await selected(['Earth', 'Driver']);
+    await armButton(wrapper).trigger('click');
+    await flushPromises();
+    await confirmButton(wrapper).trigger('click');
+    await flushPromises();
+
+    // One request for the whole set, not one per ticked row.
+    expect(posted).toEqual([{ entityIds: ['e1', 'e3'] }]);
+    expect(wrapper.emitted('entities-deleted')).toHaveLength(1);
+    expect(wrapper.emitted('entities-deleted')[0][0]).toEqual(['e1', 'e3']);
+    expect(wrapper.emitted('tags-applied')).toBeUndefined();
+    expect(wrapper.emitted('category-applied')).toBeUndefined();
+
+    // The ticks go with the rows they named — those ids name nothing now — and the question with
+    // them. Unlike the other two writes, which keep the selection their report is about.
+    expect(wrapper.get('.selection-count').text()).toContain('0 selected');
+    expect(wrapper.find('.selection-confirm').exists()).toBe(false);
+  });
+
+  it('reports what was deleted, and where it went, rather than a bare "deleted"', async () => {
+    deleteResponse = () => new Response(
+      JSON.stringify({ deleted: ['e1', 'e2'], notFound: ['e3'] }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+
+    const wrapper = await selected(['Earth', 'Caboose', 'Driver']);
+    await armButton(wrapper).trigger('click');
+    await flushPromises();
+    await confirmButton(wrapper).trigger('click');
+    await flushPromises();
+
+    // The report survives the ticks being dropped: with none selected, the "tick something" hint
+    // would otherwise be the only thing on screen after a delete.
+    const note = wrapper.get('.selection-note[role="status"]').text();
+    expect(note).toContain('2 entities deleted');
+    expect(note).toContain('1 no longer in this workspace');
+    expect(note).toContain('Recently deleted');
+    expect(wrapper.text()).not.toContain('Tick the entities you want');
+  });
+
+  it("keeps the ticks when the write is refused, and says so in the server's words", async () => {
+    deleteResponse = () => new Response(
+      JSON.stringify({ error: '201 entities named; one bulk delete may remove at most 200.' }),
+      { status: 400, headers: { 'Content-Type': 'application/json' } },
+    );
+
+    const wrapper = await selected(['Earth', 'Caboose']);
+    await armButton(wrapper).trigger('click');
+    await flushPromises();
+    await confirmButton(wrapper).trigger('click');
+    await flushPromises();
+
+    expect(wrapper.get('.selection-error').text()).toBe('201 entities named; one bulk delete may remove at most 200.');
+    expect(wrapper.emitted('entities-deleted')).toBeUndefined();
+    expect(wrapper.get('.selection-count').text()).toContain('2 selected');
+    expect(checkboxes(wrapper).map((c) => c.element.checked)).toEqual([true, true, false]);
+  });
+
+  it('says a 403 in its own words, and keeps the ticks', async () => {
+    deleteResponse = () => new Response(JSON.stringify({ error: 'NOT_WORKSPACE_EDITOR' }),
+      { status: 403, headers: { 'Content-Type': 'application/json' } });
+
+    const wrapper = await selected(['Earth']);
+    await armButton(wrapper).trigger('click');
+    await flushPromises();
+    await confirmButton(wrapper).trigger('click');
+    await flushPromises();
+
+    expect(wrapper.get('.selection-error').text()).toContain('read-only');
+    expect(wrapper.get('.selection-count').text()).toContain('1 selected');
+    // The question is not left armed over the error: it is asked again from the top.
+    expect(armButton(wrapper)).toBeTruthy();
+  });
+
+  it('drops the question when the selection under it changes', async () => {
+    const wrapper = await selected(['Earth']);
+    await armButton(wrapper).trigger('click');
+    await flushPromises();
+    expect(wrapper.get('.selection-confirm').text()).toContain('Delete 1 entity?');
+
+    // A thirteenth tick must not be deleted by a press that was answering a question about twelve.
+    await checkboxes(wrapper)[1].setValue(true);
+    await flushPromises();
+
+    expect(wrapper.find('.selection-confirm').exists()).toBe(false);
+    expect(armButton(wrapper)).toBeTruthy();
+    expect(posted).toEqual([]);
+  });
+
+  it('drops the question when Clear takes the count to zero', async () => {
+    const wrapper = await selected(['Earth', 'Caboose']);
+    await armButton(wrapper).trigger('click');
+    await flushPromises();
+
+    const clear = wrapper.findAll('.selection-top button').find((b) => b.text() === 'Clear');
+    await clear.trigger('click');
+    await flushPromises();
+
+    expect(wrapper.find('.selection-confirm').exists()).toBe(false);
+    expect(posted).toEqual([]);
+  });
+
+  it('leaving selection mode drops the question with the ticks', async () => {
+    const wrapper = await selected(['Earth']);
+    await armButton(wrapper).trigger('click');
+    await flushPromises();
+
+    await selectButton(wrapper).trigger('click');
+    await flushPromises();
+    await selectButton(wrapper).trigger('click');
+    await flushPromises();
+
+    expect(wrapper.find('.selection-confirm').exists()).toBe(false);
+    expect(wrapper.get('.selection-count').text()).toContain('0 selected');
+    expect(posted).toEqual([]);
+  });
+
+  it('offers a viewer no Delete at all', async () => {
+    const wrapper = mountSelectable({ canWrite: false });
+    await flushPromises();
+
+    expect(wrapper.find('.selection-danger').exists()).toBe(false);
+    expect(wrapper.find('.selection-bar').exists()).toBe(false);
+  });
+});

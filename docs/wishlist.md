@@ -54,11 +54,15 @@ Unordered backlog of ideas and nice-to-haves. Not committed to, just captured.
   unavoidable — entity types are per-workspace, so a type added to a workspace already holding
   three hundred entities left every one of them on the type it was created with. The target is
   checked with `isRegisteredCategory`, so a bulk write cannot do what a single write refuses, and
-  each moved entity gets its own `ChangeLog` row and so rolls back on its own. **Still open on the
-  same theme: bulk delete and bulk relationship writes** — delete especially, which needs its own
-  confirmation and Recently-deleted story. Selecting from the graph or the activity feed is open
-  too; "select everything matching this filter" is deliberately not planned, since the selection is
-  of ticked rows on purpose (`useSelection.js`)
+  each moved entity gets its own `ChangeLog` row and so rolls back on its own. Bulk delete shipped
+  2026-12-30 (KOL-202): `POST /entities/bulk-delete { entityIds }` and a Delete in the same bar that
+  asks first and names the count. Each entity goes through the body `DELETE /entities/:id` already
+  runs — the relationship-group prune and `logDelete` — so every one of them keeps its own
+  `ChangeLog` row and comes back on its own from Settings → Recently deleted (KOL-060), which is
+  what made the confirmation safe to offer. **Still open on the same theme: bulk relationship
+  writes.** Selecting from the graph or the activity feed is open too; "select everything matching
+  this filter" is deliberately not planned, since the selection is of ticked rows on purpose
+  (`useSelection.js`)
 - ✅ Workspace-wide open questions — the panel behind the sidebar's *Questions* button and the `q`
   key, shipped 2026-11-25 (KOL-152): paged from `GET /open-questions`, filtered by status on the
   server, resolve/reopen in place, live on the `question:*` frames. Asking a question from it, and

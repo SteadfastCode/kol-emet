@@ -54,11 +54,15 @@ function log(level, msg) {
  *   off     — nothing
  *   light   — every `POST /entities/bulk-category`: who asked, the category
  *             asked for, how many of the named entities moved, how many were
- *             already there and how many were not in the workspace; and every
- *             refusal with its reason
+ *             already there and how many were not in the workspace; every
+ *             `POST /entities/bulk-delete` the same way (who asked, how many
+ *             went and how many were not in the workspace); and every refusal
+ *             of either with its reason
  *   normal  — light, plus the per-entity changelog pass and its failures
  *   verbose — normal, plus the per-entity decision — each id, its title, the
- *             category it was on, and why an unchanged one was left alone
+ *             category it was on, and why an unchanged one was left alone; and
+ *             for a delete, each entity as it goes, plus any that was gone
+ *             before the request reached it
  */
 function bulkLog(level, msg) {
   // Resolved per call, not at module load, so a test can change it.
@@ -67,8 +71,11 @@ function bulkLog(level, msg) {
 }
 
 /**
- * How many entities one `POST /entities/bulk-category` may name. The same
- * number as `MAX_BULK_IDS` in routes/tags.js and for the same reason — past it
+ * How many entities one `POST /entities/bulk-category` or
+ * `POST /entities/bulk-delete` may name — one cap for this router's bulk
+ * writes, since both bound the same thing: a burst of per-entity changelog
+ * documents and SSE frames written before the response. The same number as
+ * `MAX_BULK_IDS` in routes/tags.js and for the same reason — past it
  * the route would write an unbounded burst of changelog documents and SSE
  * frames — but its own constant, because it bounds this route's batch and not
  * that one's, and because importing a cap across two routers would make either
@@ -112,6 +119,61 @@ async function logEach(req, before, what) {
   }
   bulkLog('normal', `${logged}/${before.length} changelog entries written, each with its own entity:updated (source: ${what})`);
   return afterById;
+}
+
+/**
+ * Everything a delete does *after* the document itself is gone: the
+ * relationship-group prune, then the `ChangeLog` row and the `entity:deleted`
+ * frame `logDelete` writes together.
+ *
+ * Extracted from `DELETE /entities/:id` so that `POST /entities/bulk-delete`
+ * (KOL-202) deletes fifty entities by running this fifty times, rather than
+ * carrying a second delete path of its own. A second path is how the two drift:
+ * a group pruned by one and not the other leaves a dangling back-reference, and
+ * an entity deleted without a row of its own is an entity Recently deleted
+ * (`GET /deleted`, KOL-060) cannot put back — which is the whole of what makes
+ * a bulk delete safe to offer.
+ *
+ * Awaited by both callers, and the changelog write is awaited *inside* the
+ * try/catch rather than fired and forgotten, which is the one thing that
+ * changed for the single delete: its 204 now waits for one insert. That is the
+ * same promise `logEach` makes for the bulk category write and for the same
+ * reason — the response may not claim a delete whose trail has not been
+ * written, since the trail is the only way back. A failed row is reported and
+ * swallowed exactly as before: the entity is already gone, and a missing
+ * history row must not turn a delete that landed into a 500.
+ *
+ * @param {import('mongoose').Document} entity the document `findOneAndDelete` returned
+ * @param {object} req the request it was deleted for — `workspaceId`, `actor` and the SSE client id
+ */
+async function afterEntityDeleted(entity, req) {
+  // Clean up relationship groups: query dynamically so we catch all groups regardless of back-reference state
+  const groups = await RelationshipGroup.find({
+    workspaceId: req.workspaceId,
+    members: { $elemMatch: { refId: entity._id, refModel: 'Entity' } },
+  });
+  for (const group of groups) {
+    group.members = group.members.filter(
+      m => !(m.refModel === 'Entity' && String(m.refId) === String(entity._id))
+    );
+    const entityMembers = group.members.filter(m => m.refModel === 'Entity');
+    if (entityMembers.length < 2) {
+      await Entity.updateMany(
+        { _id: { $in: entityMembers.map(m => m.refId) } },
+        { $pull: { relationships: group._id } }
+      );
+      await RelationshipGroup.findByIdAndDelete(group._id);
+    } else {
+      await group.save();
+    }
+  }
+
+  const clientId = req.headers['x-sse-client-id'] ?? null;
+  try {
+    await logDelete(entity.toObject(), req.actor, clientId);
+  } catch (err) {
+    console.error('[changelog] logDelete failed:', err);
+  }
 }
 
 function validateBlocks(blocks) {
@@ -551,6 +613,109 @@ router.post('/bulk-category', requireActor, async (req, res, next) => {
   }
 });
 
+// POST /entities/bulk-delete — delete a named set of entities. Body: { entityIds }.
+//
+// The verb the selection bar was missing (KOL-202). `POST /tags/bulk` tags a
+// ticked set and `POST /entities/bulk-category` re-types one; the fifty
+// entities a bad import left behind could still only be removed by opening and
+// deleting each one — the same "no way to fix it short of opening every entity"
+// KOL-053, KOL-192 and KOL-196 were each filed against, one verb over.
+//
+// Modelled on `POST /entities/bulk-category` above, property for property: the
+// same `requireActor`, the same `MAX_BULK_IDS` cap refused 400 naming both the
+// count and the cap, the same 400s for a non-array, an empty array and a member
+// that is not an entity id, the same de-duplication so an id sent twice is one
+// entity and one changelog row, and the same tenancy rule — the one read filters
+// on `req.workspaceId`, so another tenant's id matches nothing, comes back in
+// `notFound`, and is never deleted or confirmed to exist.
+//
+// What is particular to the delete:
+//
+//   **There is no `unchanged`.** A re-type over an entity already on that type
+//   is a no-op worth reporting; a delete of an entity that is already gone is
+//   `notFound`, which the same read already produces. So the answer is
+//   `{ deleted, notFound }` — two id arrays, which is the shape the bar renders
+//   from and the shape the browser drops its rows by.
+//
+//   **Each entity goes through `afterEntityDeleted`** — the body
+//   `DELETE /entities/:id` runs — rather than one batched `deleteMany`. A
+//   `deleteMany` would be one round trip instead of N, and would skip both the
+//   relationship-group prune (leaving groups whose members point at documents
+//   that no longer exist) and the per-entity `ChangeLog` row. That row is not
+//   bookkeeping here: it carries the snapshot Recently deleted
+//   (`GET /deleted`, KOL-060) restores from, so without one per entity a bulk
+//   delete would be the one unrecoverable write in the product. Deleting fifty
+//   entities is therefore fifty deletes and fifty rows, and each one comes back
+//   on its own exactly as a single delete does.
+//
+//   **Deleted one at a time, and `deleted` names what actually went.** Each id
+//   is removed with its own scoped `findOneAndDelete`, so an entity another tab
+//   deleted between the read above and the write is skipped rather than
+//   double-logged, and the response counts deletes that happened.
+//
+// Registered ahead of the `:id` routes so the path can never be read as an
+// entity id, as `bulk-category` is.
+router.post('/bulk-delete', requireActor, async (req, res, next) => {
+  try {
+    const body = req.body ?? {};
+    const named = body.entityIds;
+
+    if (!Array.isArray(named)) {
+      bulkLog('light', `refused 400 — \`entityIds\` was ${named === undefined ? 'absent' : typeof named} (source: ${req.actor.label})`);
+      return res.status(400).json({ error: '`entityIds` must be an array of entity ids' });
+    }
+    if (!named.length) {
+      bulkLog('light', `refused 400 — \`entityIds\` named no entity (source: ${req.actor.label})`);
+      return res.status(400).json({ error: '`entityIds` must name at least one entity' });
+    }
+    if (named.length > MAX_BULK_IDS) {
+      bulkLog('light', `refused 400 — ${named.length} ids named, limit ${MAX_BULK_IDS} (source: ${req.actor.label})`);
+      return res.status(400).json({
+        error: `${named.length} entities named; one bulk delete may remove at most ${MAX_BULK_IDS}.`,
+        named: named.length,
+        limit: MAX_BULK_IDS,
+      });
+    }
+    if (!named.every(id => typeof id === 'string' && mongoose.isValidObjectId(id))) {
+      bulkLog('light', `refused 400 INVALID_ID — \`entityIds\` holds something that is not an entity id (source: ${req.actor.label})`);
+      return res.status(400).json({ error: 'INVALID_ID', param: 'entityIds' });
+    }
+
+    // De-duplicated, so an id sent twice is one entity and one changelog row.
+    const ids = [...new Set(named)];
+
+    const docs = await Entity.find({ _id: { $in: ids }, workspaceId: req.workspaceId }).select('_id title').lean();
+    const found = new Set(docs.map(d => String(d._id)));
+    const notFound = ids.filter(id => !found.has(id));
+
+    const deleted = [];
+    for (const id of ids) {
+      if (!found.has(id)) continue;
+      // Scoped to the workspace on the write as well as on the read above: the
+      // read is not a lock, and a tenancy check that only happened there would
+      // be one request's worth of time out of date.
+      const entity = await Entity.findOneAndDelete({ _id: id, workspaceId: req.workspaceId });
+      if (!entity) {
+        bulkLog('verbose', `${id} was gone before this request reached it — another client deleted it, so nothing is written for it (source: ${req.actor.label})`);
+        notFound.push(id);
+        continue;
+      }
+      bulkLog('verbose', `${id} "${entity.title}" deleted, with its own changelog row and entity:deleted frame (source: ${req.actor.label})`);
+      await afterEntityDeleted(entity, req);
+      deleted.push(id);
+    }
+
+    bulkLog('light', `bulk delete of ${ids.length} named ${ids.length === 1 ? 'entity' : 'entities'} in workspace ${req.workspaceId}: ${deleted.length} deleted, ${notFound.length} not in this workspace (source: ${req.actor.label})`);
+
+    // Ids and not documents: the entities are gone, so there is nothing to
+    // repaint — the browser drops the rows these name, and finds each one again
+    // under Settings → Recently deleted if it has to.
+    res.json({ deleted, notFound });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // GET /entities/:id
 router.get('/:id', async (req, res, next) => {
   try {
@@ -633,29 +798,7 @@ router.delete('/:id', requireActor, async (req, res, next) => {
     });
     if (!entity) return res.status(404).json({ error: 'Not found' });
 
-    // Clean up relationship groups: query dynamically so we catch all groups regardless of back-reference state
-    const groups = await RelationshipGroup.find({
-      workspaceId: req.workspaceId,
-      members: { $elemMatch: { refId: entity._id, refModel: 'Entity' } },
-    });
-    for (const group of groups) {
-      group.members = group.members.filter(
-        m => !(m.refModel === 'Entity' && String(m.refId) === String(entity._id))
-      );
-      const entityMembers = group.members.filter(m => m.refModel === 'Entity');
-      if (entityMembers.length < 2) {
-        await Entity.updateMany(
-          { _id: { $in: entityMembers.map(m => m.refId) } },
-          { $pull: { relationships: group._id } }
-        );
-        await RelationshipGroup.findByIdAndDelete(group._id);
-      } else {
-        await group.save();
-      }
-    }
-
-    const clientId = req.headers['x-sse-client-id'] ?? null;
-    logDelete(entity.toObject(), req.actor, clientId).catch(err => console.error('[changelog] logDelete failed:', err));
+    await afterEntityDeleted(entity, req);
     res.status(204).send();
   } catch (err) {
     next(err);

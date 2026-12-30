@@ -209,3 +209,23 @@ export const BULK_CATEGORY_LIMIT = 200;
  */
 export const bulkCategoryEntities = (entityIds, category) =>
   req('/entities/bulk-category', { method: 'POST', body: JSON.stringify({ entityIds, category }) });
+
+/**
+ * Deletes a named set of entities in one request (KOL-202) →
+ * `{ deleted, notFound }`, both arrays of ids.
+ *
+ * The third of the selection bar's writes, and the one with no `unchanged`: an
+ * entity that is already gone is `notFound`, not a no-op. `deleted` names the
+ * ids that actually went, which is what the caller drops its rows by — the
+ * entities no longer exist, so there is nothing to repaint from. The same
+ * 200-id cap as the category write, refused with a sentence naming both the
+ * count and the cap.
+ *
+ * Every deleted entity keeps its own `ChangeLog` row, so each one comes back on
+ * its own from Settings → Recently deleted exactly as a single delete does
+ * (`getDeletedEntities` / `restoreEntity` above). Its relationships are not
+ * rebuilt by that restore — the delete pruned the groups it was in, as a single
+ * delete does.
+ */
+export const bulkDeleteEntities = (entityIds) =>
+  req('/entities/bulk-delete', { method: 'POST', body: JSON.stringify({ entityIds }) });

@@ -1,16 +1,17 @@
 import { computed, ref } from 'vue';
 import { getTags, bulkTagEntities } from '../api/tags.js';
-import { bulkCategoryEntities } from '../api/entities.js';
+import { bulkCategoryEntities, bulkDeleteEntities } from '../api/entities.js';
 
 /**
  * Which sidebar rows the reader has ticked, and the writes that act on them
- * (KOL-192, KOL-196).
+ * (KOL-192, KOL-196, KOL-202).
  *
- * Two writes, not one: `applyTags` over `POST /tags/bulk` (KOL-192) and
- * `applyCategory` over `POST /entities/bulk-category` (KOL-196). They share
- * the ticks, the in-flight flag and the one place a refusal is reported,
- * because they are two halves of the same bar and only one of them can be in
- * flight at a time — the bar disables both while either is running.
+ * Three writes, not one: `applyTags` over `POST /tags/bulk` (KOL-192),
+ * `applyCategory` over `POST /entities/bulk-category` (KOL-196) and
+ * `applyDelete` over `POST /entities/bulk-delete` (KOL-202). They share the
+ * ticks, the in-flight flag and the one place a refusal is reported, because
+ * they are three parts of the same bar and only one of them can be in flight at
+ * a time — the bar disables all of them while any is running.
  *
  * The sidebar list is virtualized (`VirtualList.vue`): a row component is
  * created and destroyed as the list scrolls, so selection state cannot live in
@@ -48,13 +49,13 @@ import { bulkCategoryEntities } from '../api/entities.js';
  * off | light | normal | verbose (default light). A selection is invisible
  * state — the ticks are on rows that may be scrolled away or filtered out — so
  * a count that looks wrong has no other trace. The server logs its half of the
- * tag write on TAG_LOG_LEVEL and of the category write on
+ * tag write on TAG_LOG_LEVEL and of the category and delete writes on
  * ENTITY_BULK_LOG_LEVEL.
- *   light   — every write sent from here, naming which of the two it was and
+ *   light   — every write sent from here, naming which of the three it was and
  *             what it asked for, and how it ended (how many changed, were
- *             already as asked, or were not found), naming the action that
- *             started it; every refusal with its status; and every reset,
- *             naming what reset it
+ *             already as asked, were deleted, or were not found), naming the
+ *             action that started it; every refusal with its status; and every
+ *             reset, naming what reset it
  *   normal  — light, plus selection mode opening and closing, each clear, and
  *             each vocabulary load with its source
  *   verbose — normal, plus every individual tick and untick, with the count it
@@ -85,6 +86,11 @@ const REFUSALS = {
     forbidden: 'Your role in this workspace is read-only, so these entities were not moved.',
     failed: 'These entities could not be moved. Please try again.',
   },
+  delete: {
+    expired: 'Your session has expired. Sign in again to delete these entities.',
+    forbidden: 'Your role in this workspace is read-only, so nothing was deleted.',
+    failed: 'These entities could not be deleted. Please try again.',
+  },
 };
 
 /** Whether selection mode is on — i.e. whether the rows carry checkboxes. */
@@ -104,9 +110,10 @@ const applyError = ref('');
 
 /**
  * What the last write did, for the bar to report. `kind` says which write it
- * was, because the two report different things:
+ * was, because the three report different things:
  *   `{ kind: 'tags',     changed, unchanged, notFound, add, remove }`
  *   `{ kind: 'category', changed, unchanged, notFound, category }`
+ *   `{ kind: 'delete',   changed, unchanged: 0, notFound }`
  */
 const lastResult = ref(null);
 
@@ -286,6 +293,63 @@ async function applyCategory(category, source = 'unknown') {
   }
 }
 
+/**
+ * Deletes the ticked entities (KOL-202).
+ *
+ * The bar's third write, and the only one whose ticks do not survive it: an id
+ * that was deleted names nothing, so a selection kept across a delete would be
+ * a count of rows that are gone and a second press would answer `notFound` for
+ * every one of them. The ticks are dropped here and `lastResult` is kept, which
+ * is why this does not go through `clearSelection` — that drops the report with
+ * them, and the report is the whole account of what went.
+ *
+ * A **refusal keeps the ticks**, exactly as the other two writes do: a 403 on a
+ * read-only role and a 400 naming the cap are each answered by changing one
+ * thing, not by starting the selection again.
+ *
+ * The confirmation is the caller's: this function deletes what it is given.
+ * `EntitySidebar.vue` is where the asking happens, because the count it names
+ * is the count on screen.
+ *
+ * Resolves with the server's response on success and `null` on a refusal.
+ *
+ * @param {string} source names the control that asked, for the log
+ */
+async function applyDelete(source = 'unknown') {
+  if (!selectedIds.value.length) {
+    log('light', `refused to send an empty delete: nothing is selected (source: ${source})`);
+    return null;
+  }
+
+  applying.value = true;
+  applyError.value = '';
+  lastResult.value = null;
+  const ids = [...selectedIds.value];
+  try {
+    const res = await bulkDeleteEntities(ids);
+    lastResult.value = {
+      kind: 'delete',
+      changed: res.deleted?.length ?? 0,
+      // No third outcome to report: an entity that is already gone is
+      // `notFound`, not an unchanged one. Held at 0 so the bar's one result
+      // line can read every write the same way.
+      unchanged: 0,
+      notFound: res.notFound?.length ?? 0,
+      deleted: res.deleted ?? [],
+    };
+    // The ticked rows are gone, so the ticks go with them — but not the report.
+    selectedIds.value = [];
+    log('light', `deleted ${lastResult.value.changed} of ${ids.length} selected entities, ${lastResult.value.notFound} not in this workspace; the ticks are dropped with them (source: ${source})`);
+    return res;
+  } catch (err) {
+    applyError.value = messageFor(err, 'delete');
+    log('light', `the delete failed with ${err.status ?? 'no status'} "${err.message}", and the ${ids.length} tick(s) are kept (source: ${source})`);
+    return null;
+  } finally {
+    applying.value = false;
+  }
+}
+
 export function useSelection() {
   return {
     selecting,
@@ -304,6 +368,7 @@ export function useSelection() {
     loadVocabulary,
     applyTags,
     applyCategory,
+    applyDelete,
   };
 }
 

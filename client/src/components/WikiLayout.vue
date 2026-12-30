@@ -39,6 +39,7 @@
         @shortcuts="showShortcuts"
         @tags-applied="onBulkTagsApplied"
         @category-applied="onBulkCategoryApplied"
+        @entities-deleted="onBulkEntitiesDeleted"
       />
     </div>
 
@@ -750,7 +751,7 @@ const emit = defineEmits(['logout', 'account-deleted']);
 
 const {
   entities, selectedEntity, sidebarLoading, detailLoading, loadError, detailError,
-  loadEntities, selectEntity, addEntity, editEntity, removeEntity, patchEntities,
+  loadEntities, selectEntity, addEntity, editEntity, removeEntity, patchEntities, dropEntities,
   // The list's order (KOL-198). Renamed on the way out because `sort` beside a
   // hundred other bindings in this file reads as a verb.
   sort: entitySort, setSort,
@@ -779,6 +780,18 @@ function onBulkTagsApplied(updated) {
 // write" would be the wrong account of that.
 function onBulkCategoryApplied(updated) {
   patchEntities(updated, 'a bulk category write from the sidebar');
+}
+
+// The bar's third write (KOL-202). A drop and not a patch: the entities are
+// gone, so the response carries ids rather than rows, and any panel open on one
+// of them is closed — the same two moves `onEntityDeleted` makes for a single
+// delete, which is also where a reader is pointed to get one back (Settings →
+// Recently deleted, from each entity's own ChangeLog row).
+function onBulkEntitiesDeleted(deletedIds) {
+  const ids = Array.isArray(deletedIds) ? deletedIds : [];
+  dropEntities(ids, 'a bulk delete from the sidebar');
+  for (const id of ids) closePanel(id);
+  writeLog('normal', `dropped ${ids.length} deleted entit${ids.length === 1 ? 'y' : 'ies'} from the list (source: a bulk delete from the sidebar)`);
 }
 
 // The search box asks the server, because block markdown — the one field a

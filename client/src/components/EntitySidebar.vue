@@ -11,14 +11,14 @@
           <button v-if="canWrite" class="btn-sm primary" @click="$emit('new-entry')">+ New</button>
           <!-- Selection mode (KOL-192): the one way to act on several entities at once. Behind
                `canWrite` like `+ New` two lines up and for the same reason — `POST /tags/bulk` and
-               `POST /entities/bulk-category` are both mounted behind `requireWriteRole`, so every
-               write it leads to is a 403 for a viewer, and a checkbox that cannot be acted on is a
-               control that lies. -->
+               `POST /entities/bulk-category` and `POST /entities/bulk-delete` are all mounted
+               behind `requireWriteRole`, so every write it leads to is a 403 for a viewer, and a
+               checkbox that cannot be acted on is a control that lies. -->
           <button
             v-if="canWrite"
             class="btn-sm"
             :class="{ active: selecting }"
-            :title="selecting ? 'Leave selection mode' : 'Select several entities to tag or re-type at once'"
+            :title="selecting ? 'Leave selection mode' : 'Select several entities to tag, re-type or delete at once'"
             @click="toggleSelecting"
           >{{ selecting ? 'Done' : 'Select' }}</button>
           <button
@@ -145,8 +145,8 @@
       </div>
     </div>
 
-    <!-- The selection bar (KOL-192): what is ticked, a way to untick it all, and the one write
-         that acts on the set. Above the list rather than inside it, because the list is
+    <!-- The selection bar (KOL-192): what is ticked, a way to untick it all, and the writes that
+         act on the set — tags (KOL-192), the entity type (KOL-196) and the delete (KOL-202). Above the list rather than inside it, because the list is
          virtualized — a bar in the scroll area would scroll away from the rows it describes —
          and because the count is of *ticked* rows, which is not the same as the rows on screen:
          a filter change keeps the selection (see useSelection.js), so some of what is counted
@@ -210,12 +210,49 @@
         </button>
       </form>
 
-      <p v-if="!selectedCount" class="selection-note">Tick the entities you want to tag or re-type.</p>
-      <p v-else-if="applyError" class="selection-error" role="alert">{{ applyError }}</p>
+      <!-- Deleting the selection (KOL-202), the third of the bar's writes and the one that asks
+           first. The bar is the confirmation surface: it already carries the count, so the
+           question can name it, and the answer is two buttons in the row the Delete was pressed
+           in rather than a `window.confirm` — the same shape `PasskeySettings` and the open
+           question rows use. Nothing is sent until the second press; `submitDelete` checks that
+           again, so the guard is not only in the template.
+
+           The way back is Settings → Recently deleted (KOL-060): every deleted entity keeps its
+           own `ChangeLog` row, so each one is restorable on its own exactly as a single delete
+           is, which is what this question is allowed to promise. -->
+      <div class="selection-form selection-danger">
+        <template v-if="confirmingDelete">
+          <span class="selection-confirm" role="alert">
+            Delete {{ selectedCount }} {{ selectedCount === 1 ? 'entity' : 'entities' }}?
+            {{ selectedCount === 1 ? 'It goes' : 'They go' }} to Recently deleted.
+          </span>
+          <button
+            type="button"
+            class="btn-sm danger"
+            :disabled="!selectedCount || applying"
+            @click="submitDelete"
+          >{{ pending === 'delete' ? 'Deleting…' : 'Delete' }}</button>
+          <button type="button" class="btn-sm" :disabled="applying" @click="keepSelected">Keep</button>
+        </template>
+        <button
+          v-else
+          type="button"
+          class="btn-sm danger"
+          title="Delete the selected entities"
+          :disabled="!selectedCount || applying"
+          @click="askDelete"
+        >Delete…</button>
+      </div>
+
+      <!-- The report comes before the "tick something" hint, not after it: a delete drops the
+           ticks it acted on (the ids name nothing now), so the one write whose report matters
+           most is the one that leaves the count at zero. -->
+      <p v-if="applyError" class="selection-error" role="alert">{{ applyError }}</p>
       <!-- An entity that already carried every tag asked for is reported `unchanged` by the
            route and written nothing for, which makes a re-press free — and makes a bare "saved"
            a lie about what happened. So the bar says which of the three it was. -->
       <p v-else-if="lastResult" class="selection-note" role="status">{{ resultMessage }}</p>
+      <p v-else-if="!selectedCount" class="selection-note">Tick the entities you want to tag, re-type or delete.</p>
     </div>
 
     <!-- Entity list -->
@@ -292,7 +329,7 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import VirtualList from './VirtualList.vue';
 import SidebarCard from './SidebarCard.vue';
 import { useEntityTypes } from '../composables/useEntityTypes.js';
@@ -382,7 +419,7 @@ const isFiltered = computed(() =>
  * which write it patched from and "a bulk tag write" is the wrong name for a
  * re-type.
  */
-const emit = defineEmits(['search', 'set-cat', 'set-tag', 'clear-tag', 'select', 'new-entry', 'logout', 'settings', 'chat', 'graph', 'questions', 'reset-filters', 'generate', 'shortcuts', 'retry-load', 'tags-applied', 'category-applied', 'set-sort']);
+const emit = defineEmits(['search', 'set-cat', 'set-tag', 'clear-tag', 'select', 'new-entry', 'logout', 'settings', 'chat', 'graph', 'questions', 'reset-filters', 'generate', 'shortcuts', 'retry-load', 'tags-applied', 'category-applied', 'entities-deleted', 'set-sort']);
 
 // ─── Tagging several entities at once (KOL-192) ──────────────────────────────
 // The ticks, the tag vocabulary and the write all live in `useSelection`; see
@@ -393,7 +430,7 @@ const emit = defineEmits(['search', 'set-cat', 'set-tag', 'clear-tag', 'select',
 // list is not an extracted component, and extracting it is not this item.
 const {
   selecting, selectedSet, selectedCount, vocabulary, applying, applyError, lastResult,
-  openSelection, closeSelection, toggleSelected, clearSelection, applyTags, applyCategory,
+  openSelection, closeSelection, toggleSelected, clearSelection, applyTags, applyCategory, applyDelete,
 } = useSelection();
 
 const addInput = ref('');
@@ -408,12 +445,23 @@ const removeInput = ref('');
 const categoryInput = ref('');
 
 /**
- * Which of the bar's two forms has a write in flight, or null. `applying` from
- * the composable says *that* one is — both forms are disabled while either
- * runs, since they act on the same ticks — and this says *which*, so only the
- * button that was pressed reads "Saving…".
+ * Which of the bar's three writes has one in flight, or null. `applying` from
+ * the composable says *that* one is — every control is disabled while any of
+ * them runs, since they act on the same ticks — and this says *which*, so only
+ * the button that was pressed reads "Saving…".
  */
 const pending = ref(null);
+
+/**
+ * Whether the Delete has been pressed once and is waiting to be confirmed
+ * (KOL-202). The delete is the one write here that cannot be undone by
+ * repeating it the other way, so it asks first, in the bar itself: the question
+ * names the count, which is the number on screen one line above it.
+ *
+ * It is dropped whenever the selection changes, below — a question asked about
+ * twelve entities must not be answered against thirteen.
+ */
+const confirmingDelete = ref(false);
 
 /** `"a, b , ,c"` → `['a', 'b', 'c']`, trimmed and de-duplicated as the route trims. */
 function parseTags(raw) {
@@ -453,6 +501,13 @@ const hiddenSelectedCount = computed(() => {
 const resultMessage = computed(() => {
   const r = lastResult.value;
   if (!r) return '';
+  // The delete reads differently from the other two: there is no "already as
+  // asked" outcome, and what a reader wants next is the way back.
+  if (r.kind === 'delete') {
+    const parts = [`${r.changed} ${r.changed === 1 ? 'entity' : 'entities'} deleted`];
+    if (r.notFound) parts.push(`${r.notFound} no longer in this workspace`);
+    return `${parts.join(', ')} — restore from Settings → Recently deleted.`;
+  }
   const what = r.kind === 'category'
     ? `→ ${r.category}`
     : [...r.add.map((t) => `+${t}`), ...r.remove.map((t) => `-${t}`)].join(' ');
@@ -468,10 +523,43 @@ function toggleSelecting() {
     addInput.value = '';
     removeInput.value = '';
     categoryInput.value = '';
+    confirmingDelete.value = false;
   } else {
     openSelection("the sidebar's Select");
   }
 }
+
+/**
+ * The bar's own log line, on the composable's switch
+ * (`localStorage.SELECTION_LOG_LEVEL`, default `light`) rather than a second
+ * one: a reader turning the selection up wants the whole bar, and the state
+ * here — an armed-then-dropped confirmation — is only legible beside the ticks
+ * the composable logs. Written at the `normal` tier, which is where that file
+ * puts selection mode opening, closing and each clear.
+ */
+const SELECTION_LEVELS = { off: 0, light: 1, normal: 2, verbose: 3 };
+
+function selectionLog(msg) {
+  let setting = null;
+  try { setting = localStorage.getItem('SELECTION_LOG_LEVEL'); } catch { /* storage blocked */ }
+  if ((SELECTION_LEVELS[setting] ?? SELECTION_LEVELS.light) >= SELECTION_LEVELS.normal) {
+    console.log(`[selection:normal] ${msg}`);
+  }
+}
+
+/**
+ * A changed selection drops the delete confirmation. The question on screen
+ * names a count, so a tick added or dropped after it was asked would leave the
+ * reader confirming a sentence that is no longer true — and `Clear`, which
+ * takes the count to zero, would otherwise leave an armed Delete behind it.
+ */
+watch(selectedCount, (now, before) => {
+  // Not while the delete it confirmed is in flight: that write drops the ticks
+  // itself, and this is about a reader changing the set under the question.
+  if (!confirmingDelete.value || pending.value === 'delete') return;
+  confirmingDelete.value = false;
+  selectionLog(`the delete confirmation was dropped: the selection went from ${before} to ${now} (source: a tick, or Clear, while it was armed)`);
+});
 
 async function submitTags() {
   if (!canApply.value) return;
@@ -502,6 +590,44 @@ async function submitCategory() {
   if (!res) return;
   categoryInput.value = '';
   emit('category-applied', res.updated ?? []);
+}
+
+// ─── Deleting several entities at once (KOL-202) ─────────────────────────────
+
+/** Arms the Delete, putting the question and its two answers in the bar. */
+function askDelete() {
+  if (!selectedCount.value || applying.value) return;
+  confirmingDelete.value = true;
+  selectionLog(`asked whether to delete ${selectedCount.value} selected entit${selectedCount.value === 1 ? 'y' : 'ies'} (source: the sidebar's Delete)`);
+}
+
+/** Answers the question with "no": the ticks stay and nothing is sent. */
+function keepSelected() {
+  confirmingDelete.value = false;
+  selectionLog(`the delete was declined; the ${selectedCount.value} tick(s) are kept (source: the sidebar's Keep)`);
+}
+
+/**
+ * Deletes the selection — only ever from the confirmed Delete. The guard lives
+ * here as well as in the template, because nothing may delete a dozen entities
+ * on one press: an unarmed call arms it instead of acting on it.
+ */
+async function submitDelete() {
+  if (!selectedCount.value || applying.value) return;
+  if (!confirmingDelete.value) return askDelete();
+
+  pending.value = 'delete';
+  const res = await applyDelete("the sidebar's confirmed Delete");
+  pending.value = null;
+  confirmingDelete.value = false;
+  // A refusal keeps the ticks, as both forms above do, so the next move — sign
+  // in again, or deselect a few — acts on the set already made. It does *not*
+  // keep the confirmation: the question has to be asked again, since the
+  // reader's attention has moved to the error under it.
+  if (!res) return;
+  // The ticks are already dropped (useSelection.js): these ids name nothing
+  // now. The layout drops the rows they named.
+  emit('entities-deleted', res.deleted ?? []);
 }
 
 // The `/` shortcut lives in the layout (one global key listener for the app),
@@ -699,6 +825,17 @@ defineExpose({ focusSearch });
 .selection-input:focus { outline: none; border-color: #444; }
 .selection-input::placeholder { color: #4a4a4a; }
 .selection-input:disabled { opacity: 0.4; }
+
+/* The delete row (KOL-202). Its own row under the two forms rather than beside
+   them: a destructive button next to an Apply is a button pressed by accident,
+   and the question it arms needs the width of the pane to be read. */
+.selection-danger { align-items: center; }
+.selection-confirm {
+  flex: 1 1 140px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #e07070;
+}
 
 .selection-note  { margin: 0; font-size: 11px; line-height: 1.4; color: #777; }
 .selection-error { margin: 0; font-size: 11px; line-height: 1.4; color: #e07070; }
