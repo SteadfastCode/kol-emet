@@ -521,7 +521,7 @@ async function graphState() {
 // ─── MCP ─────────────────────────────────────────────────────────────────────
 
 /**
- * The four tools that only read. Everything else must be a write.
+ * The five tools that only read. Everything else must be a write.
  *
  * Retyped here rather than imported, and then asserted against
  * `MCP_READ_TOOLS` (src/lib/mcpScope.js) below: that list is what chat's
@@ -529,7 +529,9 @@ async function graphState() {
  * would hand the relay a write — and importing it as this group's definition of
  * "a read" would make exactly that mistake invisible here.
  */
-const MCP_READS = new Set(['search_entities', 'get_entity', 'list_entity_types', 'list_open_questions']);
+const MCP_READS = new Set([
+  'search_entities', 'get_entity', 'list_entity_types', 'list_relationship_types', 'list_open_questions',
+]);
 
 /** Arguments good enough to reach each write tool's workspace lookup. */
 function mcpWriteArgs() {
@@ -556,6 +558,7 @@ function mcpReadArgs() {
     search_entities: {},
     get_entity: { id: ids.entityId },
     list_entity_types: {},
+    list_relationship_types: {},
     list_open_questions: {},
   };
 }

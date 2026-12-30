@@ -36,7 +36,7 @@
  * cross-tenant read. The relay is therefore built at all only when the
  * connector stands in the caller's own workspace — `relayDecision()` in
  * routes/chat.js — and every other turn is answered on the Chat Completions
- * path, whose tools run here against `req.workspaceId`. These four are the
+ * path, whose tools run here against `req.workspaceId`. These five are the
  * ceiling for a relayed session; that check is whether there is one.
  */
 
@@ -59,6 +59,7 @@ export const MCP_READ_TOOLS = Object.freeze([
   'search_entities',
   'get_entity',
   'list_entity_types',
+  'list_relationship_types',
   'list_open_questions',
 ]);
 

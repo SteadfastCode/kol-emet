@@ -15,6 +15,7 @@ import { MCP_READ_SCOPE, MCP_SCOPE_HEADER, isReadScopeRequest } from '../lib/mcp
 // Per-authorization connector identity (KOL-014).
 import { isGrantToken, resolveGrant, runWithGrant } from '../lib/mcpGrants.js';
 import EntityType from '../models/EntityType.js';
+import RelationshipType from '../models/RelationshipType.js';
 import { getCategories } from '../config/categories.js';
 import { logCreate, logUpdate } from '../lib/changeLogger.js';
 import { broadcastQuestionCreated } from '../lib/questionEvents.js';
@@ -154,6 +155,17 @@ const BlockInput = z.object({
 // refuses a name the workspace has no type for, and the tool returns its message.
 const CATEGORY_HINT = 'call list_entity_types for the valid names';
 
+// The same argument one field over, for relationship labels (KOL-203). The
+// RelationshipType registry is this workspace's label vocabulary: the generator
+// has read it into its prompt since KOL-159 and the Settings screen offers it to
+// a human, but the connector — the other AI writer — could not see it, so a
+// claude.ai session invented a label and a workspace's vocabulary split into
+// `owns` / `Owns` / `owner of`. Unlike a category, the registry is NOT a gate:
+// a member label is a free string by design (the registry pattern,
+// docs/build-plan.md), so this is a hint and nothing stronger — the model is
+// told where the existing words are, and an intentionally new one still writes.
+const LABEL_HINT = 'call list_relationship_types for the words this workspace already uses';
+
 // Reads are registered with `server.tool` and call mcpWorkspaceId(); the ten
 // write tools are registered with the `writeTool` below and call
 // mcpWriteWorkspaceId(), which is the same lookup plus the role the membership
@@ -247,6 +259,47 @@ function createMcpServer({ readOnly = false } = {}) {
         types = names.map((name, order) => ({ name, icon: null, color: { bg: null, text: null }, order }));
       }
       log('verbose', `list_entity_types: ${types.length} type(s) for workspace ${workspaceId}: ${types.map(t => t.name).join(', ')}`);
+      return { content: [{ type: 'text', text: JSON.stringify(types, null, 2) }] };
+    }
+  );
+
+  // Registered with `server.tool`, beside list_entity_types and for the exactly
+  // symmetrical reason: it only reads, so it carries no role check and a
+  // read-only session (lib/mcpScope.js) advertises it too — the in-app
+  // assistant's relay reads the vocabulary on the same terms the connector does.
+  server.tool(
+    'list_relationship_types',
+    "List this workspace's relationship-label vocabulary — the words it already uses for " +
+    'relationships, so a new one reuses an existing word instead of coining a near-duplicate ' +
+    "(\"owns\" / \"Owns\" / \"owner of\" are three entries nobody wanted). " +
+    'Returns name and scope for each, sorted by name. ' +
+    "scope says which of a relationship's two label positions the word belongs to: " +
+    "'group' names the group itself (add_relationship's groupLabel, update_group_label), " +
+    "'member' names one member's role in it (add_relationship's members[].label, " +
+    'add_member_to_relationship, update_relationship_label). ' +
+    'Call this before add_relationship, add_member_to_relationship or update_relationship_label. ' +
+    'Unlike list_entity_types this is advice, not a constraint: a label outside the list still ' +
+    'writes, so coin a new word when the existing ones genuinely do not fit — and reuse one when they do.',
+    {},
+    async () => {
+      const workspaceId = await mcpWorkspaceId();
+      // Sorted and shaped as GET /relationship-types sorts them (by name), and
+      // projected to the two fields the generator reads for the same job
+      // (lib/generator.js) — the vocabulary is the words and their position,
+      // and ids, categories and timestamps are nothing the model can act on.
+      const types = await RelationshipType.find({ workspaceId })
+        .sort({ name: 1 })
+        .select({ _id: 0, name: 1, scope: 1 })
+        .lean();
+      // An empty vocabulary is an answer, not an error: a workspace seeded from
+      // a template with no relationshipTypes, or one whose types were all
+      // deleted, has nothing to reuse and the model should coin freely. Said at
+      // 'light' because the silent version of this is indistinguishable from a
+      // workspace lookup that went to the wrong tenant.
+      if (!types.length) {
+        log('light', `list_relationship_types: workspace ${workspaceId} holds no relationship types, so an empty vocabulary was listed (source: RelationshipType.find returned nothing; seed with lib/workspaceSeeder.js or POST /relationship-types)`);
+      }
+      log('verbose', `list_relationship_types: ${types.length} type(s) for workspace ${workspaceId}: ${types.map(t => `${t.name} (${t.scope})`).join(', ')}`);
       return { content: [{ type: 'text', text: JSON.stringify(types, null, 2) }] };
     }
   );
@@ -444,14 +497,16 @@ function createMcpServer({ readOnly = false } = {}) {
     'Create a relationship group with all its members in one call. This is the ONLY way to link entities — never use blocks for this. ' +
     'Pass every member upfront in the members array (minimum 2). Each member needs an entityId and a role label. ' +
     'Be specific with labels: use "brother"/"sister" not "sibling", "twin brother" not "twin". ' +
+    'Reuse the words this workspace already has rather than coining a near-duplicate — ' +
+    'call list_relationship_types first, as you would call list_entity_types before create_entity. ' +
     'groupLabel names the group itself (e.g. "Elias Family"). ' +
     'For tiered families (where siblings should show as "brother"/"sister" rather than "son"/"daughter"), follow the BUILDING TIERED RELATIONSHIPS guide in the relationship tools section. ' +
     'Returns the created group with its _id — save it for add_member_to_relationship and add_subgroup_to_relationship calls.',
     {
-      groupLabel: z.string().optional().describe('Name for the relationship group, e.g. "Elias Family"'),
+      groupLabel: z.string().optional().describe(`Name for the relationship group, e.g. "Elias Family" — ${LABEL_HINT} (scope 'group')`),
       members: z.array(z.object({
         entityId: z.string().describe('MongoDB ObjectId of the entity'),
-        label:    z.string().optional().describe('Role label, e.g. "father", "sister", "twin brother"'),
+        label:    z.string().optional().describe(`Role label, e.g. "father", "sister", "twin brother" — ${LABEL_HINT} (scope 'member')`),
         notes:    z.string().optional().describe('Optional notes on this membership'),
       })).min(2).describe('All members of the group. Minimum 2.'),
     },
@@ -474,13 +529,14 @@ function createMcpServer({ readOnly = false } = {}) {
     'add_member_to_relationship',
     'Add one or more members to an existing relationship group in a single call. ' +
     'Use this when you have additional members to add after the group was created, or when adding the same person to multiple groups as part of building a tiered structure. ' +
-    'Labels must be specific to each person\'s gender and role (e.g. "brother" or "sister", not "sibling"; "twin brother" not "twin"). ' +
+    'Labels must be specific to each person\'s gender and role (e.g. "brother" or "sister", not "sibling"; "twin brother" not "twin"), ' +
+    'and should reuse this workspace\'s existing vocabulary — call list_relationship_types first. ' +
     'When building tiered relationships, add the same person to BOTH the broad group and the narrow sub-group — each with the label appropriate to that group\'s level of specificity.',
     {
       groupId: z.string().describe('MongoDB ObjectId of the relationship group'),
       members: z.array(z.object({
         entityId: z.string().describe('MongoDB ObjectId of the entity to add'),
-        label:    z.string().optional().describe('Role label for this entity, e.g. "daughter", "brother"'),
+        label:    z.string().optional().describe(`Role label for this entity, e.g. "daughter", "brother" — ${LABEL_HINT} (scope 'member')`),
         notes:    z.string().optional().describe('Optional notes on this membership'),
       })).min(1).describe('One or more members to add. All must be new to this group.'),
     },
@@ -558,12 +614,14 @@ function createMcpServer({ readOnly = false } = {}) {
     'update_relationship_label',
     "Update a specific member's label or notes within a relationship group. " +
     "Use this to correct a label after creation (e.g. change 'son' to 'adopted son'). " +
+    'Call list_relationship_types first and correct it to a word this workspace already uses, ' +
+    'rather than to a second spelling of one. ' +
     "Remember: when sub-groups are in play, the displayed label uses the most specific shared group — " +
     "updating a label in the parent group may have no visible effect if a sub-group label takes precedence.",
     {
       groupId:  z.string().describe('MongoDB ObjectId of the relationship group'),
       entityId: z.string().describe('MongoDB ObjectId of the entity whose label to update'),
-      label:    z.string().nullable().optional().describe('New label, or null to clear it'),
+      label:    z.string().nullable().optional().describe(`New label, or null to clear it — ${LABEL_HINT} (scope 'member')`),
       notes:    z.string().nullable().optional().describe('New notes, or null to clear them'),
     },
     async ({ groupId, entityId, label, notes }) => {
