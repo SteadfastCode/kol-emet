@@ -80,13 +80,13 @@
       "runId": null,
       "lastFail": null
     },
-    "KOL-202": {
+    "KOL-203": {
       "order": 5,
-      "title": "The selection can tag and re-type a dozen entities, and delete none of them",
-      "status": "done",
+      "title": "The relationship vocabulary is read by the generator and invisible to the MCP agent",
+      "status": "claimed",
       "attempts": 1,
       "cluster": null,
-      "branch": "routine/item/KOL-202",
+      "branch": "routine/item/KOL-203",
       "dependsOn": [],
       "needsHuman": false,
       "proposed": false,
@@ -94,30 +94,12 @@
       "distribute": null,
       "coldReview": false,
       "notBefore": null,
-      "claimedAtUtc": "2026-12-30T06:56:16.833Z",
+      "claimedAtUtc": "2026-12-30T07:19:32.191Z",
       "runId": "2026-12-30T06:35:44.200Z",
       "lastFail": null
     },
-    "KOL-203": {
-      "order": 6,
-      "title": "The relationship vocabulary is read by the generator and invisible to the MCP agent",
-      "status": "pending",
-      "attempts": 0,
-      "cluster": null,
-      "branch": null,
-      "dependsOn": [],
-      "needsHuman": false,
-      "proposed": false,
-      "priority": false,
-      "distribute": null,
-      "coldReview": false,
-      "notBefore": null,
-      "claimedAtUtc": null,
-      "runId": null,
-      "lastFail": null
-    },
     "KOL-204": {
-      "order": 7,
+      "order": 6,
       "title": "Third stale-doc sweep: ten lines that state a shipped decision as open",
       "status": "pending",
       "attempts": 0,
@@ -135,7 +117,7 @@
       "lastFail": null
     },
     "KOL-205": {
-      "order": 8,
+      "order": 7,
       "title": "Your email address is the one account fact you cannot change",
       "status": "pending",
       "attempts": 0,
@@ -150,6 +132,24 @@
       "notBefore": null,
       "claimedAtUtc": null,
       "runId": null,
+      "lastFail": null
+    },
+    "KOL-202": {
+      "order": null,
+      "title": "The selection can tag and re-type a dozen entities, and delete none of them",
+      "status": "done",
+      "attempts": 1,
+      "cluster": null,
+      "branch": "routine/item/KOL-202",
+      "dependsOn": [],
+      "needsHuman": false,
+      "proposed": false,
+      "priority": false,
+      "distribute": null,
+      "coldReview": false,
+      "notBefore": null,
+      "claimedAtUtc": "2026-12-30T06:56:16.833Z",
+      "runId": "2026-12-30T06:35:44.200Z",
       "lastFail": null
     },
     "KOL-201": {

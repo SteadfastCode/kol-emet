@@ -81,7 +81,7 @@ registration, or removes a feature.
 
 
 
-- [ ] **(KOL-203) The relationship vocabulary is read by the generator and invisible to the MCP agent**
+- [x] **(KOL-203) The relationship vocabulary is read by the generator and invisible to the MCP agent**
   KOL-159's Decision Log entry is titled "a vocabulary nobody can read is not a vocabulary". `RelationshipType` is
   seeded into every new workspace, read into the generator's prompt
   (`server/src/lib/generator.js:200`, `RelationshipType.find({ workspaceId }).select('name scope')`), and since
