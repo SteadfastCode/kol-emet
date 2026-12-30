@@ -137,35 +137,43 @@
             </div>
 
             <!-- Gallery block: rows of URL + caption. No upload — a gallery
-                 holds images the user already hosts somewhere. -->
+                 holds images the user already hosts somewhere. Each row is
+                 checked against the server's rules before the save is sent,
+                 through the same `lib/galleryRows.js` the block's own inline
+                 editor uses (KOL-201), and a refused row says so beside
+                 itself. -->
             <div v-else-if="block.type === 'gallery'" class="gallery-fields">
+              <p v-if="galleryBlockError(block)" class="gallery-block-error" role="alert" data-test="gallery-block-error">{{ galleryBlockError(block) }}</p>
               <div
                 v-for="(image, imageIndex) in block.data.images"
                 :key="imageIndex"
-                class="gallery-row"
+                class="gallery-row-group"
               >
-                <input
-                  v-model="image.url"
-                  class="input"
-                  type="url"
-                  inputmode="url"
-                  placeholder="Image URL (https://…)"
-                  :aria-label="`Image ${imageIndex + 1} URL`"
-                  style="flex:3"
-                />
-                <input
-                  v-model="image.caption"
-                  class="input"
-                  placeholder="Caption (optional)"
-                  :aria-label="`Image ${imageIndex + 1} caption`"
-                  style="flex:2"
-                />
-                <button
-                  class="icon-btn small danger"
-                  title="Remove image"
-                  :aria-label="`Remove image ${imageIndex + 1}`"
-                  @click="removeImage(block, imageIndex)"
-                >✕</button>
+                <div class="gallery-row">
+                  <input
+                    v-model="image.url"
+                    class="input"
+                    type="url"
+                    inputmode="url"
+                    placeholder="Image URL (https://…)"
+                    :aria-label="`Image ${imageIndex + 1} URL`"
+                    style="flex:3"
+                  />
+                  <input
+                    v-model="image.caption"
+                    class="input"
+                    placeholder="Caption (optional)"
+                    :aria-label="`Image ${imageIndex + 1} caption`"
+                    style="flex:2"
+                  />
+                  <button
+                    class="icon-btn small danger"
+                    title="Remove image"
+                    :aria-label="`Remove image ${imageIndex + 1}`"
+                    @click="removeImage(block, imageIndex)"
+                  >✕</button>
+                </div>
+                <p v-if="galleryRowError(block, imageIndex)" class="gallery-row-error" role="alert" data-test="gallery-row-error">{{ galleryRowError(block, imageIndex) }}</p>
               </div>
               <button class="btn-sm add-image-btn" @click="addImage(block)">+ Add image</button>
             </div>
@@ -191,6 +199,13 @@
     </div>
 
     <!-- Footer -->
+    <!-- A refused row can be far above the fold of a long entity, and the
+         button it refused is down here, so the footer says how many rows to
+         go and look for (KOL-201). -->
+    <p v-if="galleryProblems" class="editor-error" role="alert" data-test="gallery-save-blocked">
+      {{ galleryProblems === 1 ? 'One gallery image needs fixing' : `${galleryProblems} gallery images need fixing` }}
+      before this can be saved — see the message beside each one.
+    </p>
     <div class="editor-footer">
       <button class="btn-sm" @click="$emit('cancel')">Cancel</button>
       <button class="btn-sm primary" :disabled="isSaving || !form.title.trim()" @click="save">
@@ -206,6 +221,7 @@ import draggable from 'vuedraggable';
 import { useEntityTypes } from '../composables/useEntityTypes.js';
 import { getTags } from '../api/tags.js';
 import { getDefaultBlocks } from '../config/defaultBlocks.js';
+import { checkGalleryRows, logGalleryAccepted, logGalleryRefusal } from '../lib/galleryRows.js';
 
 const BLOCK_TYPES = ['text', 'timeline_event', 'attribute', 'quote', 'gallery'];
 const BLOCK_TYPE_LABELS = {
@@ -288,6 +304,46 @@ function addImage(block) {
 function removeImage(block, index) {
   block.data.images.splice(index, 1);
 }
+
+/* ── Gallery rows: checked before the save is sent (KOL-201) ───────────────
+ * KOL-150 left this half open by name: a row whose URL has no scheme
+ * (`images.example.test/x.jpg`) was posted as written, refused by the server's
+ * `blockDataError`, and the refusal named the block rather than the row. The
+ * rules are not restated here — `lib/galleryRows.js` holds the one copy, which
+ * the block's own inline editor calls too, so the two surfaces cannot drift.
+ */
+
+/**
+ * Whether a save has been attempted on these rows yet. Nothing is marked wrong
+ * before then: every URL is invalid halfway through being typed. Afterwards
+ * the messages follow the typing, so fixing the named row clears it.
+ */
+const galleryAttempted = ref(false);
+
+/** One check per gallery block, by `_key` — the only stable id a block in this
+ *  editor has (it is not saved yet, so it has no `_id`). */
+const galleryChecks = computed(() => {
+  const checks = new Map();
+  for (const block of blocks.value) {
+    if (block.type === 'gallery') checks.set(block._key, checkGalleryRows(block.data?.images));
+  }
+  return checks;
+});
+
+const galleryRowError = (block, index) =>
+  (galleryAttempted.value ? galleryChecks.value.get(block._key)?.rowErrors[index] : '') || '';
+const galleryBlockError = (block) =>
+  (galleryAttempted.value ? galleryChecks.value.get(block._key)?.blockError : '') || '';
+
+/** How many things the footer has to send the user looking for. */
+const galleryProblems = computed(() => {
+  if (!galleryAttempted.value) return 0;
+  let count = 0;
+  for (const check of galleryChecks.value.values()) {
+    count += check.rowErrors.filter(Boolean).length + (check.blockError ? 1 : 0);
+  }
+  return count;
+});
 
 // Hydrate before anything else runs, so applyDefaultBlocks does not overwrite
 // imported blocks with category defaults.
@@ -516,6 +572,19 @@ function removeBlock(index) {
 
 async function save() {
   if (!form.title.trim()) return;
+
+  // Checked before anything is sent (KOL-201). A refused row makes no request,
+  // so the messages beside the rows and the footer line are the only witnesses
+  // — see the light tier of GALLERY_LOG_LEVEL for the other one.
+  galleryAttempted.value = true;
+  const checks = galleryChecks.value;
+  const refused = [...checks.values()].filter((check) => !check.ok);
+  if (refused.length) {
+    for (const check of refused) logGalleryRefusal(check, "the entity editor's gallery rows");
+    return;
+  }
+  for (const check of checks.values()) logGalleryAccepted(check, "the entity editor's gallery rows");
+
   isSaving.value = true;
   try {
     const tags = tagsInput.value
@@ -527,14 +596,11 @@ async function save() {
       const { _key, ...rest } = b;
       // A gallery row the user added and never filled in would be refused by
       // the server (`url` is required), losing the whole save over an empty
-      // row nobody meant to add. Trimmed and dropped here instead.
+      // row nobody meant to add. `checkGalleryRows` trims and drops it, and
+      // its `images` is exactly the rows it passed, so the editor sends what
+      // it checked rather than re-deriving it.
       if (rest.type === 'gallery') {
-        rest.data = {
-          ...rest.data,
-          images: (rest.data.images ?? [])
-            .map(img => ({ url: String(img.url ?? '').trim(), caption: String(img.caption ?? '').trim() }))
-            .filter(img => img.url),
-        };
+        rest.data = { ...rest.data, images: checks.get(_key)?.images ?? [] };
       }
       return { ...rest, order: i };
     });
@@ -695,6 +761,13 @@ async function save() {
 .block-textarea:focus { outline: none; border-color: #555; }
 
 .gallery-row { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+.gallery-row-error,
+.gallery-block-error,
+.editor-error {
+  font-size: 12px; color: #e0785a; margin: -2px 0 8px; line-height: 1.4;
+  word-break: break-word;
+}
+.editor-error { margin: 0 0 -4px; text-align: right; }
 .add-image-btn { margin-top: 2px; }
 .add-block-section {
   padding: 8px 0 0;

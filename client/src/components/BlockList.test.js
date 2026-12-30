@@ -85,7 +85,8 @@ describe('BlockList one-at-a-time rule', () => {
   const mountReal = (onSaveBlock = vi.fn(async () => true)) =>
     mount(BlockList, { props: { blocks: blocks(), canEdit: true, onSaveBlock } });
 
-  /** The pencils on screen, in block order. Gallery has no inline editor. */
+  /** The pencils on screen, in block order — one per block type since KOL-201
+   *  gave the gallery an inline editor too. */
   const pencils = (w) => w.findAll('.block-toolbar .icon-btn');
   const deleteButtons = (w) => w.findAll('.block-delete-btn');
   const addTrigger = (w) => w.find('.add-block-trigger');
@@ -94,7 +95,7 @@ describe('BlockList one-at-a-time rule', () => {
 
   /** Everything the rule is meant to switch off, in one assertion. */
   function expectUnlocked(w) {
-    expect(pencils(w)).toHaveLength(4);
+    expect(pencils(w)).toHaveLength(BLOCK_COUNT);
     expect(deleteButtons(w)).toHaveLength(BLOCK_COUNT);
     expect(addTrigger(w).exists()).toBe(true);
     expect(dimmed(w)).toHaveLength(0);
@@ -116,6 +117,7 @@ describe('BlockList one-at-a-time rule', () => {
 
   beforeEach(() => {
     localStorage.setItem('INLINE_EDIT_LOG_LEVEL', 'off');
+    localStorage.setItem('GALLERY_LOG_LEVEL', 'off');
   });
 
   it('takes every other block out of reach while one block is being edited', async () => {
@@ -191,15 +193,18 @@ describe('BlockList one-at-a-time rule', () => {
   });
 
   /**
-   * One case per block type with an inline editor, so a fifth block type
-   * cannot be added without one: a new editor that forgets `edit-start` is a
-   * block whose pencil silently opts out of the rule.
+   * One case per block type, so a sixth cannot be added without an inline
+   * editor that arms the lock: an editor that forgets `edit-start` is a block
+   * whose pencil silently opts out of the rule. `GalleryBlock` was that block
+   * until KOL-201 — it declared `canEdit`, never read it, and `BlockList`
+   * bound `@save` to a component that emitted nothing.
    */
   describe.each([
     { name: 'TextBlock', index: 0 },
     { name: 'AttributeBlock', index: 1 },
     { name: 'QuoteBlock', index: 2 },
     { name: 'TimelineEventBlock', index: 3 },
+    { name: 'GalleryBlock', index: 4 },
   ])('$name arms the rule', ({ index }) => {
     it('locks the other blocks when its pencil is clicked, and unlocks them on Cancel', async () => {
       const wrapper = mountReal();
@@ -209,6 +214,82 @@ describe('BlockList one-at-a-time rule', () => {
 
       await wrapper.get('.block-edit-actions .btn-sm:not(.primary)').trigger('click');
       expectUnlocked(wrapper);
+    });
+  });
+
+  /**
+   * The gallery's save through the real chain (KOL-201). The lock cases above
+   * only prove it arms the rule; these prove the save it arms the rule for.
+   *
+   * Falsification: emit the draft rows rather than the checked ones and the
+   * first case sends an untrimmed row; send before checking and the third
+   * case reaches `onSaveBlock`.
+   */
+  describe('the gallery block through the list', () => {
+    const galleryPencil = (w) => pencils(w)[4];
+    const urlInputs = (w) => w.findAll('.gallery-row input[type="url"]');
+    const captionInputs = (w) => w.findAll('.gallery-row input:not([type="url"])');
+
+    /** Opens the gallery's editor and types `rows` into it. */
+    async function typeRows(wrapper, rows) {
+      await galleryPencil(wrapper).trigger('click');
+      for (const [i, row] of rows.entries()) {
+        await wrapper.get('.add-image-btn').trigger('click');
+        await urlInputs(wrapper)[i].setValue(row.url);
+        if (row.caption != null) await captionInputs(wrapper)[i].setValue(row.caption);
+      }
+      return wrapper;
+    }
+
+    it('sends exactly the rows on screen, trimmed, and releases the lock', async () => {
+      const onSaveBlock = vi.fn(async () => true);
+      const wrapper = await typeRows(mountReal(onSaveBlock), [
+        { url: '  https://images.example.test/engine.jpg  ', caption: ' The engine ' },
+        { url: 'http://pictures.example.test/carriage.png' },
+      ]);
+      expectLockedBy(wrapper, 4);
+
+      await wrapper.get('.block-edit-actions .primary').trigger('click');
+      await flushPromises();
+
+      expect(onSaveBlock).toHaveBeenCalledWith(expect.objectContaining({
+        _id: 'b5',
+        data: {
+          images: [
+            { url: 'https://images.example.test/engine.jpg', caption: 'The engine' },
+            { url: 'http://pictures.example.test/carriage.png', caption: '' },
+          ],
+        },
+      }));
+      expectUnlocked(wrapper);
+    });
+
+    it('keeps the lock and the typed rows when the write is refused', async () => {
+      const wrapper = await typeRows(mountReal(vi.fn(async () => false)), [
+        { url: 'https://images.example.test/engine.jpg', caption: 'Not yet retypeable' },
+      ]);
+
+      await wrapper.get('.block-edit-actions .primary').trigger('click');
+      await flushPromises();
+
+      // KOL-156, on the fifth block type: the rows are the only copy there is.
+      expectLockedBy(wrapper, 4);
+      expect(urlInputs(wrapper).map((i) => i.element.value)).toEqual(['https://images.example.test/engine.jpg']);
+      expect(captionInputs(wrapper).map((i) => i.element.value)).toEqual(['Not yet retypeable']);
+    });
+
+    it('sends nothing at all when a row is refused before the request', async () => {
+      const onSaveBlock = vi.fn(async () => true);
+      const wrapper = await typeRows(mountReal(onSaveBlock), [
+        { url: 'images.example.test/engine.jpg' },
+      ]);
+
+      await wrapper.get('.block-edit-actions .primary').trigger('click');
+      await flushPromises();
+
+      expect(onSaveBlock).not.toHaveBeenCalled();
+      expect(wrapper.get('[data-test="gallery-row-error"]').text()).toContain('Image 1');
+      expectLockedBy(wrapper, 4);
     });
   });
 

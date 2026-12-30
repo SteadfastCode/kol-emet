@@ -10,6 +10,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import EntityEditor from './EntityEditor.vue';
+import { MAX_GALLERY_IMAGES } from '../lib/galleryRows.js';
 
 // Server order for GET /tags: sorted, and deliberately mixed-case so a
 // case-sensitive match would fail.
@@ -20,6 +21,7 @@ let calls;
 
 beforeEach(() => {
   localStorage.setItem('TAG_SUGGEST_LOG_LEVEL', 'off');
+  localStorage.setItem('GALLERY_LOG_LEVEL', 'off');
   calls = [];
   respond = () => new Response(JSON.stringify(TAGS), { status: 200, headers: { 'Content-Type': 'application/json' } });
   vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
@@ -275,6 +277,126 @@ describe('EntityEditor gallery rows', () => {
     expect(second.data.images).toEqual([
       { url: 'https://images.example.test/second.jpg', caption: '' },
     ]);
+  });
+
+  /**
+   * The half KOL-150 named and left: "client-side URL validation that would
+   * stop the gallery 400 before it is sent, which is a different item."
+   * KOL-201 is that item, and the rules come from `lib/galleryRows.js` — the
+   * one copy, shared with the block's own inline editor, so the two row lists
+   * cannot state different rules.
+   */
+  describe('checked before the save is sent (KOL-201)', () => {
+    const rowErrors = (wrapper) => wrapper.findAll('[data-test="gallery-row-error"]').map((p) => p.text());
+
+    /** Fills `urls` into fresh rows of the editor's one gallery block. */
+    async function typeRows(wrapper, urls) {
+      for (const [i, url] of urls.entries()) {
+        await wrapper.get('.add-image-btn').trigger('click');
+        await urlInputs(wrapper)[i].setValue(url);
+      }
+      await wrapper.get('.title-input').setValue('Engine Room');
+      return wrapper;
+    }
+
+    it('refuses a URL with no scheme, naming the row, and emits nothing', async () => {
+      const wrapper = await addGalleryBlock(await openEditor());
+      await typeRows(wrapper, ['https://images.example.test/engine.jpg', 'images.example.test/doomed.jpg']);
+
+      // Nothing is marked wrong before Save: every URL is invalid halfway typed.
+      expect(rowErrors(wrapper)).toEqual([]);
+
+      await wrapper.get('.editor-footer .primary').trigger('click');
+
+      // Refused here, so the server never sees it — and the message names the
+      // row, which the server's 400 cannot: it names the block.
+      expect(wrapper.emitted('saved')).toBeUndefined();
+      expect(rowErrors(wrapper)).toHaveLength(1);
+      expect(rowErrors(wrapper)[0]).toContain('Image 2');
+      expect(rowErrors(wrapper)[0]).toContain('images.example.test/doomed.jpg');
+      // Beside the row it names, and counted in the footer, because the row
+      // can be far above the fold of the button that refused it.
+      expect(wrapper.findAll('.gallery-row-group')[1].find('[data-test="gallery-row-error"]').exists()).toBe(true);
+      expect(wrapper.get('[data-test="gallery-save-blocked"]').text()).toContain('One gallery image');
+
+      // And it follows the typing: fixing the named row clears it and saves.
+      await urlInputs(wrapper)[1].setValue('https://images.example.test/doomed.jpg');
+      expect(rowErrors(wrapper)).toEqual([]);
+      expect(wrapper.find('[data-test="gallery-save-blocked"]').exists()).toBe(false);
+
+      await wrapper.get('.editor-footer .primary').trigger('click');
+      expect(wrapper.emitted('saved')[0][0].blocks.at(-1).data.images).toEqual([
+        { url: 'https://images.example.test/engine.jpg', caption: '' },
+        { url: 'https://images.example.test/doomed.jpg', caption: '' },
+      ]);
+    });
+
+    it('refuses the schemes the server refuses', async () => {
+      for (const url of ['javascript:alert(1)', 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=']) {
+        const wrapper = await addGalleryBlock(await openEditor());
+        await typeRows(wrapper, [url]);
+
+        await wrapper.get('.editor-footer .primary').trigger('click');
+
+        expect(wrapper.emitted('saved')).toBeUndefined();
+        expect(rowErrors(wrapper)).toHaveLength(1);
+        expect(rowErrors(wrapper)[0]).toContain('Image 1');
+      }
+    });
+
+    it('refuses one row more than a gallery block allows, about the block rather than a row', async () => {
+      const wrapper = await addGalleryBlock(await openEditor());
+      await typeRows(
+        wrapper,
+        Array.from({ length: MAX_GALLERY_IMAGES + 1 }, (_, i) => `https://images.example.test/${i}.jpg`),
+      );
+
+      await wrapper.get('.editor-footer .primary').trigger('click');
+
+      expect(wrapper.emitted('saved')).toBeUndefined();
+      expect(rowErrors(wrapper)).toEqual([]);
+      const blockError = wrapper.get('[data-test="gallery-block-error"]').text();
+      expect(blockError).toContain(String(MAX_GALLERY_IMAGES + 1));
+      expect(blockError).toContain(String(MAX_GALLERY_IMAGES));
+
+      await wrapper.findAll('.gallery-row .icon-btn').at(-1).trigger('click');
+      await wrapper.get('.editor-footer .primary').trigger('click');
+      expect(wrapper.emitted('saved')[0][0].blocks.at(-1).data.images).toHaveLength(MAX_GALLERY_IMAGES);
+    });
+
+    it('refuses a row whose caption is there but whose URL is not, rather than dropping the caption', async () => {
+      const wrapper = await addGalleryBlock(await openEditor());
+      await wrapper.get('.add-image-btn').trigger('click');
+      await wrapper.findAll('.gallery-row input:not([type="url"])')[0].setValue('A caption nobody wants silently deleted');
+      await wrapper.get('.title-input').setValue('Engine Room');
+
+      await wrapper.get('.editor-footer .primary').trigger('click');
+
+      expect(wrapper.emitted('saved')).toBeUndefined();
+      expect(rowErrors(wrapper)[0]).toContain('Image 1');
+      expect(wrapper.findAll('.gallery-row input:not([type="url"])')[0].element.value)
+        .toBe('A caption nobody wants silently deleted');
+    });
+
+    it('checks every gallery block in the entity, not just the first', async () => {
+      const wrapper = await openEditor();
+      await addGalleryBlock(wrapper);
+      await addGalleryBlock(wrapper);
+
+      const galleries = wrapper.findAll('.gallery-fields');
+      await galleries[0].get('.add-image-btn').trigger('click');
+      await galleries[0].get('input[type="url"]').setValue('https://images.example.test/fine.jpg');
+      await galleries[1].get('.add-image-btn').trigger('click');
+      await galleries[1].get('input[type="url"]').setValue('images.example.test/doomed.jpg');
+      await wrapper.get('.title-input').setValue('Two Galleries');
+
+      await wrapper.get('.editor-footer .primary').trigger('click');
+
+      expect(wrapper.emitted('saved')).toBeUndefined();
+      expect(rowErrors(wrapper)).toHaveLength(1);
+      expect(wrapper.findAll('.gallery-fields')[1].find('[data-test="gallery-row-error"]').exists()).toBe(true);
+      expect(wrapper.findAll('.gallery-fields')[0].find('[data-test="gallery-row-error"]').exists()).toBe(false);
+    });
   });
 
   it('does not mutate the hydrating payload while rows are edited', async () => {

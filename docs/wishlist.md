@@ -32,8 +32,17 @@ Unordered backlog of ideas and nice-to-haves. Not committed to, just captured.
 
 ## Frontend — Features
 - Gallery block — ✅ images by URL (validated `{ url, caption }` rows, rendered with captions,
-  lazily and with no referrer) shipped 2026-11-16 (KOL-142); **uploads and hosting are still
-  open** — that is the half needing a storage credential and a bill
+  lazily and with no referrer) shipped 2026-11-16 (KOL-142). Editing those rows *where they are
+  read* shipped 2026-12-30 (KOL-201): a pencil on the block opens the same URL + caption list the
+  whole-entity editor has, inside the one-at-a-time edit lock (KOL-166) and under KOL-156's rule
+  that only a write that landed closes an editor — so captioning an image no longer means a round
+  trip through the editor that rewrites the entity's whole `blocks` array. The same item closed the
+  half KOL-150 named and left: both surfaces check a row against the rules the server already
+  states (`http:`/`https:` parsed not pattern-matched, the URL, caption and row-count caps) before
+  it is sent, from one shared `client/src/lib/galleryRows.js`, and name the row that is wrong
+  beside that row rather than taking a 400 that names the block. **Uploads and hosting are still
+  open** — that is the half needing a storage credential and a bill — as is drag-to-reorder of rows
+  *within* a gallery
 - Entry linking from sidebar — clicking a [[link]] from search results
 - ✅ Tag autocomplete on entry editor — shipped 2026-09-18 (KOL-041)
 - ✅ Bulk tag operations — workspace-wide tag rename, merge and delete, shipped 2026-10-06 (KOL-053);
