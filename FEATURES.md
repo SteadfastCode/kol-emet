@@ -79,7 +79,7 @@ registration, or removes a feature.
   `node <orchestrator> lint kol-emet --worktree` exits 0 (the `<orchestrator>` path is the one this runbook names
   for `diff-policy`).
 
-- [ ] **(KOL-201) The gallery is the one block type you cannot edit where you read it**
+- [x] **(KOL-201) The gallery is the one block type you cannot edit where you read it**
   Every other block type grew an inline editor in the detail panel: `TextBlock`, `AttributeBlock`, `QuoteBlock` and
   `TimelineEventBlock` each render a pencil behind `canEdit`, open in place, arm the one-at-a-time lock with
   `edit-start`/`edit-end` (KOL-166), and since KOL-156 keep the editor open with what was typed when a save is
