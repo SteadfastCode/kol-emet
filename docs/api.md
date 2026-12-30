@@ -301,6 +301,7 @@ healthcheck setting at `/health` is a dashboard change, not a repo one.
 | PUT | `/entities/:id` | Replace/update. Same validation, ignored fields + ChangeLog. |
 | DELETE | `/entities/:id` | Delete and prune the entity from all relationship groups. Logs to ChangeLog. |
 | POST | `/entities/bulk-category` | Move a **named set of entities** onto one entity type → `{ category, updated, unchanged, notFound }`. Body `{ entityIds, category }`. See below. |
+| POST | `/entities/bulk-delete` | Delete a **named set of entities** → `{ deleted, notFound }` (both arrays of ids). Body `{ entityIds }`. Each entity is deleted the way `DELETE /entities/:id` deletes one — group prune and its own ChangeLog row. See below. |
 
 Block payloads must be `{ type, order, data }` with `type` in the `BLOCK_TYPES` enum; `order` is
 re-densified server-side.
@@ -396,6 +397,54 @@ one field over (KOL-196).
   (`bulkCategoryEntities`); the picker that calls it sits in the sidebar's selection bar beside the
   tag fields, over the registry
   [`useEntityTypes.js`](../client/src/composables/useEntityTypes.js) already holds.
+
+### `POST /entities/bulk-delete` — deleting several entities at once
+
+The third write the sidebar's selection can send, after [`POST /tags/bulk`](#post-tagsbulk--tagging-several-entities-at-once)
+and the category write above (KOL-202). The fifty entities a bad import left behind could be tagged
+and re-typed in one request each, and removed only by opening and deleting every one — the same "no
+way to fix it short of opening every entity" KOL-053, KOL-192 and KOL-196 were each filed against,
+one verb over.
+
+```jsonc
+// → POST /entities/bulk-delete
+{ "entityIds": ["6711…a1", "6711…a2", "6711…a3"] }
+
+// ← 200
+{
+  "deleted":  ["6711…a1", "6711…a2"],   // gone, each with its own ChangeLog row
+  "notFound": ["6711…a3"]               // not in this workspace
+}
+```
+
+- **`entityIds`** is required, non-empty, and capped at **200** — the same `MAX_BULK_IDS` the
+  category write uses, since both bound the same thing: a burst of per-entity changelog documents
+  and SSE frames written before the response. Past it the refusal is **400**
+  `{ error, named, limit }` naming both the count and the cap. Ids are de-duplicated, so an id sent
+  twice is one entity, one `ChangeLog` entry and one frame. A malformed id is **400**
+  `{ error: "INVALID_ID", param: "entityIds" }`.
+- **Each entity goes through the body `DELETE /entities/:id` runs**, not a `deleteMany`: the
+  relationship-group prune (a group left with fewer than two entity members is deleted and its
+  back-reference pulled from the entities that remain) and `logDelete`. So every deleted entity has
+  its own `ChangeLog` row and comes back on its own from
+  [Recently deleted](#changelog--history) (`GET /deleted`, KOL-060), exactly as a single delete
+  does — which is the whole of what makes a bulk delete safe to offer. Its relationships are **not**
+  rebuilt by that restore, as they are not for a single delete.
+- **One `entity:deleted` frame per deleted entity**, the writing client excluded from its own
+  (`X-SSE-Client-Id`) — so the response is that client's only account of the write, and the browser
+  drops the rows `deleted` names rather than refetching.
+- **There is no `unchanged`.** An entity already on the asked-for category is a no-op worth
+  reporting; an entity that is already gone is simply `notFound`. Hence the two arrays.
+- **`notFound`** holds every named id that is not an entity in the caller's workspace — another
+  tenant's row included, which is never deleted and never confirmed to exist — plus any id a
+  concurrent delete removed between this request's read and its write. The rest of the batch still
+  lands.
+- `deleted` names the ids that **actually went**: each is removed with its own workspace-scoped
+  `findOneAndDelete`, so a row another tab deleted first is reported rather than double-logged.
+- The browser's client is [`client/src/api/entities.js`](../client/src/api/entities.js)
+  (`bulkDeleteEntities`); the control that calls it sits in the sidebar's selection bar under the
+  tag fields and the type picker, and **asks first** — the bar is the confirmation surface, naming
+  the count, since this is the one write there that repeating the other way will not undo.
 
 ## Relationship groups
 

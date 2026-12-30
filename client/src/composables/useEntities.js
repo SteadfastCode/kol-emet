@@ -17,9 +17,11 @@ import { getEntityPage, getEntity, createEntity, updateEntity, deleteEntity, ENT
  *   normal  — light, plus each load and page that landed (with its source) and
  *             each page discarded because a newer load took the list; plus each
  *             entity selected or discarded as stale, with its source; plus each
- *             `patchEntities` call and how many rows it replaced
- *   verbose — normal, plus the titles each page brought, in order, and the id,
- *             title and tags of every row a patch replaced
+ *             `patchEntities` call and how many rows it replaced, and each
+ *             `dropEntities` call and how many deleted rows it removed
+ *   verbose — normal, plus the titles each page brought, in order, the id,
+ *             title and tags of every row a patch replaced, and the ids a drop
+ *             removed
  */
 const LEVELS = { off: 0, light: 1, normal: 2, verbose: 3 };
 
@@ -338,6 +340,39 @@ export function useEntities() {
     return patched;
   }
 
+  /**
+   * Drops rows from the loaded list by id (KOL-202) — the delete counterpart of
+   * `patchEntities` above, and like it a local change only: the write has
+   * already landed, and the tab that asked for it is excluded from its own
+   * `entity:deleted` frames, so this response is the only account of it.
+   *
+   * What a bulk delete repaints from. A single delete has `removeEntity`
+   * below, which sends the request as well; this takes ids that are already
+   * gone, which is what `POST /entities/bulk-delete` answers with.
+   *
+   * An id the list does not hold is skipped: the list is paged, so "not in the
+   * list" means "not loaded here".
+   *
+   * @param {string[]} ids the entities that were deleted
+   * @param {string} source names the caller, for the log
+   * @returns {number} how many rows were actually dropped
+   */
+  function dropEntities(ids, source = 'unknown') {
+    const gone = new Set((Array.isArray(ids) ? ids : []).map(String));
+    if (!gone.size) return 0;
+
+    const before = entities.value.length;
+    entities.value = entities.value.filter((row) => !gone.has(String(row._id)));
+    const dropped = before - entities.value.length;
+
+    const open = selectedEntity.value && gone.has(String(selectedEntity.value._id));
+    if (open) selectedEntity.value = null;
+
+    log('normal', `dropped ${dropped} of ${gone.size} deleted row(s) from the list (source: ${source}${open ? '; the open panel was one of them' : ''})`);
+    log('verbose', `dropped ids: ${[...gone].join(', ')}`);
+    return dropped;
+  }
+
   async function addEntity(data) {
     const entity = await createEntity(data);
     await loadEntities('a new entity was created');
@@ -370,6 +405,7 @@ export function useEntities() {
     loadEntities,
     selectEntity,
     patchEntities,
+    dropEntities,
     addEntity,
     editEntity,
     removeEntity,
