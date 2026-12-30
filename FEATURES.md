@@ -80,40 +80,6 @@ registration, or removes a feature.
   for `diff-policy`).
 
 
-- [x] **(KOL-202) The selection can tag and re-type a dozen entities, and delete none of them**
-  `docs/wishlist.md` records what KOL-192 and KOL-196 left: "**Still open on the same theme: bulk delete and bulk
-  relationship writes** — delete especially, which needs its own confirmation and Recently-deleted story." Both
-  halves of that story now exist. The confirmation surface is the selection bar itself
-  (`client/src/components/EntitySidebar.vue:148-219`), which already carries a count, a Clear, two forms and a result
-  line; the restore story is Settings → Recently deleted (`client/src/components/RecentlyDeleted.vue`, KOL-060),
-  which puts an entity back from its own `deleted` row's snapshot. What is missing is the write. The ticks can send
-  `POST /tags/bulk` and `POST /entities/bulk-category`, and the only way to remove the fifty entities a bad import
-  left behind is still to open and delete each one — the same "no way to fix it short of opening every entity"
-  KOL-053, KOL-192 and KOL-196 were each filed against, one verb over.
-  Build: `POST /entities/bulk-delete { entityIds }`, modelled on `POST /entities/bulk-category`
-  (`server/src/routes/entities.js:418-552`) property for property — `requireActor`, the same `MAX_BULK_IDS` (200)
-  cap, the same 400s for a non-array, an empty array, an over-cap array and a member that is not an entity id, the
-  same de-duplication so an id sent twice is one entity and one changelog row, and an answer in the shape the bar
-  already renders (`{ deleted, notFound }`). Each entity goes through the body `DELETE /entities/:id` already runs
-  (`entities.js:628-663`) rather than a second delete path: the relationship-group prune (a group left with fewer
-  than two entity members is deleted and its back-references pulled) and `logDelete`, so every deleted entity has its
-  own `ChangeLog` row and comes back on its own from Recently deleted, exactly as a single delete does. Client: a
-  Delete control in the bar that asks first and names the count, gated on `canWrite` like the two forms beside it.
-  Files: `server/src/routes/entities.js`, a new `server/tests/http/bulkDelete.test.js` with
-  `server/tests/http/bulkCategory.test.js` as its template, `client/src/api/entities.js`,
-  `client/src/composables/useSelection.js`, `client/src/components/EntitySidebar.vue`,
-  `client/src/components/EntitySidebar.test.js`, `docs/api.md`, `docs/wishlist.md`, the Decision Log.
-  Verify: `cd server && yarn test` with cases for: two entities deleted with two `deleted` ChangeLog rows, two
-  `entity:deleted` frames and the deleting tab left out of its own frames; another tenant's id reported `notFound`
-  with that row and its workspace's history untouched; a viewer refused 403 and a signed-out caller 401; the cap
-  allowed and exceeded; an id sent twice counted once; a group left with one entity member deleted and its
-  back-reference pulled while a group left with two is kept; and each deleted entity still restorable from its own
-  row afterwards. `cd client && yarn test --run` with the confirmation asked before anything is sent, a refusal
-  keeping the ticks, and the result line naming what was deleted. `cd client && yarn build`.
-  Out of scope: bulk relationship writes, the wishlist's other half; rebuilding the relationship groups a delete
-  pruned, which is out of scope for the single delete too (Decision Log, KOL-060); selecting from the graph or the
-  activity feed; and any "select everything matching this filter", since the selection is of ticked rows on purpose
-  (`useSelection.js`).
 
 - [ ] **(KOL-203) The relationship vocabulary is read by the generator and invisible to the MCP agent**
   KOL-159's Decision Log entry is titled "a vocabulary nobody can read is not a vocabulary". `RelationshipType` is
@@ -231,6 +197,40 @@ registration, or removes a feature.
 
 ## Completed Items
 
+- [x] **(KOL-202) The selection can tag and re-type a dozen entities, and delete none of them** (routine 2026-12-30, 1adc20c)
+  `docs/wishlist.md` records what KOL-192 and KOL-196 left: "**Still open on the same theme: bulk delete and bulk
+  relationship writes** — delete especially, which needs its own confirmation and Recently-deleted story." Both
+  halves of that story now exist. The confirmation surface is the selection bar itself
+  (`client/src/components/EntitySidebar.vue:148-219`), which already carries a count, a Clear, two forms and a result
+  line; the restore story is Settings → Recently deleted (`client/src/components/RecentlyDeleted.vue`, KOL-060),
+  which puts an entity back from its own `deleted` row's snapshot. What is missing is the write. The ticks can send
+  `POST /tags/bulk` and `POST /entities/bulk-category`, and the only way to remove the fifty entities a bad import
+  left behind is still to open and delete each one — the same "no way to fix it short of opening every entity"
+  KOL-053, KOL-192 and KOL-196 were each filed against, one verb over.
+  Build: `POST /entities/bulk-delete { entityIds }`, modelled on `POST /entities/bulk-category`
+  (`server/src/routes/entities.js:418-552`) property for property — `requireActor`, the same `MAX_BULK_IDS` (200)
+  cap, the same 400s for a non-array, an empty array, an over-cap array and a member that is not an entity id, the
+  same de-duplication so an id sent twice is one entity and one changelog row, and an answer in the shape the bar
+  already renders (`{ deleted, notFound }`). Each entity goes through the body `DELETE /entities/:id` already runs
+  (`entities.js:628-663`) rather than a second delete path: the relationship-group prune (a group left with fewer
+  than two entity members is deleted and its back-references pulled) and `logDelete`, so every deleted entity has its
+  own `ChangeLog` row and comes back on its own from Recently deleted, exactly as a single delete does. Client: a
+  Delete control in the bar that asks first and names the count, gated on `canWrite` like the two forms beside it.
+  Files: `server/src/routes/entities.js`, a new `server/tests/http/bulkDelete.test.js` with
+  `server/tests/http/bulkCategory.test.js` as its template, `client/src/api/entities.js`,
+  `client/src/composables/useSelection.js`, `client/src/components/EntitySidebar.vue`,
+  `client/src/components/EntitySidebar.test.js`, `docs/api.md`, `docs/wishlist.md`, the Decision Log.
+  Verify: `cd server && yarn test` with cases for: two entities deleted with two `deleted` ChangeLog rows, two
+  `entity:deleted` frames and the deleting tab left out of its own frames; another tenant's id reported `notFound`
+  with that row and its workspace's history untouched; a viewer refused 403 and a signed-out caller 401; the cap
+  allowed and exceeded; an id sent twice counted once; a group left with one entity member deleted and its
+  back-reference pulled while a group left with two is kept; and each deleted entity still restorable from its own
+  row afterwards. `cd client && yarn test --run` with the confirmation asked before anything is sent, a refusal
+  keeping the ticks, and the result line naming what was deleted. `cd client && yarn build`.
+  Out of scope: bulk relationship writes, the wishlist's other half; rebuilding the relationship groups a delete
+  pruned, which is out of scope for the single delete too (Decision Log, KOL-060); selecting from the graph or the
+  activity feed; and any "select everything matching this filter", since the selection is of ticked rows on purpose
+  (`useSelection.js`).
 - [x] **(KOL-201) The gallery is the one block type you cannot edit where you read it** (routine 2026-12-30, fa46470)
   Every other block type grew an inline editor in the detail panel: `TextBlock`, `AttributeBlock`, `QuoteBlock` and
   `TimelineEventBlock` each render a pencil behind `canEdit`, open in place, arm the one-at-a-time lock with

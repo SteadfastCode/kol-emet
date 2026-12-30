@@ -83,7 +83,7 @@
     "KOL-202": {
       "order": 5,
       "title": "The selection can tag and re-type a dozen entities, and delete none of them",
-      "status": "claimed",
+      "status": "done",
       "attempts": 1,
       "cluster": null,
       "branch": "routine/item/KOL-202",
