@@ -1007,6 +1007,31 @@ describe('the admin Routine view (routes/routineView.js)', () => {
     assert.equal(await BridgeMessage.countDocuments({ to: 'box' }), before);
   });
 
+  test('signing the box in: typed commands, the code never in the text, and wiped once answered (2026-12-31)', async () => {
+    const cmd = async (body) => (await BridgeMessage.findById((await queue({ ...body, wait_seconds: 0 })).body.id).lean()).command;
+    assert.deepEqual(await cmd({ action: 'login-start', kind: 'cli' }), { name: 'login.start', args: { kind: 'cli' } });
+    assert.deepEqual(await cmd({ action: 'login-start', kind: 'token' }), { name: 'login.start', args: { kind: 'token' } });
+    assert.deepEqual(await cmd({ action: 'login-cancel', id: 'abcdef123456' }), { name: 'login.cancel', args: { id: 'abcdef123456' } });
+    const sent = (await queue({ action: 'login-finish', id: 'abcdef123456', code: ' the-code_123#state ', wait_seconds: 0 })).body;
+    const stored = await BridgeMessage.findById(sent.id).lean();
+    assert.deepEqual(stored.command, { name: 'login.finish', args: { id: 'abcdef123456', code: 'the-code_123#state' } });
+    assert.doesNotMatch(stored.text, /the-code/, 'the code is in the args only, never the text');
+    parsed('bridge_send', await callTool('bridge_send', { to: 'chat', text: 'Signed in.\nlogin: {"ok":true}', reply_to: sent.id }));
+    const got = await request(app).get(`/bridge/routine/reply/${sent.id}?wait=0`).set('Authorization', `Bearer ${VIEW_TOKEN}`);
+    assert.equal(got.body.done, true);
+    assert.deepEqual((await BridgeMessage.findById(sent.id).lean()).command.args, { id: 'abcdef123456' }, 'wiped once the box answered');
+    for (const body of [
+      { action: 'login-start', kind: 'root' },
+      { action: 'login-start' },
+      { action: 'login-finish', id: 'abcdef123456', code: 'has space in it' },
+      { action: 'login-finish', id: 'abcdef123456', code: 'x;rm' },
+      { action: 'login-finish', id: '../../etc', code: 'the-code_123#state' },
+      { action: 'login-cancel', id: 'ABC' },
+    ]) {
+      assert.equal((await queue({ ...body, wait_seconds: 0 })).status, 400, `should refuse ${JSON.stringify(body)}`);
+    }
+  });
+
   test('the reply route reads the box\'s answer to its own edits and nothing else', async () => {
     const sent = (await queue({ action: 'demote', repo: 'steadfast-ai', id: 'SAI-303', wait_seconds: 0 })).body;
     parsed('bridge_send', await callTool('bridge_send', { to: 'chat', text: 'Ran `orchestrator queue demote` (exit 0).', reply_to: sent.id }));
