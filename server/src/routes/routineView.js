@@ -21,6 +21,10 @@
  *                          or settle with items and as: routine | done | dropped (2026-12-26)
  *                          or supercharge with on: true | false, the box's catch-up mode
  *                          (2026-12-26); a boolean and nothing else
+ *                          or login-start with kind: cli | token, login-finish with id and
+ *                          code, login-cancel with id (2026-12-31): renewing the box's Claude
+ *                          sign-ins. The box refuses a sign-in for any account but its own, so
+ *                          this token can't sign the box in to someone else's.
  *   GET  /reply/:id?wait=N the box's answer to a queue edit sent from here
  */
 
@@ -47,7 +51,13 @@ const ITEM_ID_RE = /^[A-Z]{2,4}-\d+$/;
 // Run check and Run audit (resupply). Each is one typed box command; nothing here takes free text.
 // 2026-12-26, settle: many open items at once from the page's Needs you list, each handed to the
 // routine, closed as done by Daniel, or dropped. Ids and one of three words; still no free text.
-const ACTIONS = new Set(['promote', 'demote', 'prioritize', 'ack', 'fire', 'cancel', 'retry', 'check', 'resupply', 'settle', 'supercharge']);
+const ACTIONS = new Set(['promote', 'demote', 'prioritize', 'ack', 'fire', 'cancel', 'retry', 'check', 'resupply', 'settle', 'supercharge', 'login-start', 'login-finish', 'login-cancel']);
+// The box's sign-in commands (2026-12-31). A code from Claude's sign-in page is single use and
+// tied to the sign-in the box started, but it is still a credential for a few minutes: it goes in
+// the command's args only, never its text, and is wiped from the stored message once answered.
+const LOGIN_KINDS = new Set(['cli', 'token']);
+const LOGIN_ID_RE = /^[a-z0-9]{12}$/;
+const LOGIN_CODE_RE = /^[A-Za-z0-9._~#-]{8,1000}$/;
 const SETTLE_WAYS = new Set(['routine', 'done', 'dropped']);
 const SETTLE_ITEMS_MAX = 60;
 // A Fire-now press's id, as the box's live view lists it under waiting; never a timer fire's.
@@ -184,6 +194,19 @@ export function queueCommand(body) {
     if (typeof body.on !== 'boolean') return { error: 'supercharge needs on: true or false' };
     return { repo: null, name: 'supercharge.set', args: { on: body.on }, text: `supercharge.set ${body.on ? 'on' : 'off'}` };
   }
+  if (action === 'login-start') {
+    const kind = String(body.kind ?? '');
+    if (!LOGIN_KINDS.has(kind)) return { error: 'login-start needs kind: cli or token' };
+    return { repo: null, name: 'login.start', args: { kind }, text: `login.start ${kind}` };
+  }
+  if (action === 'login-finish' || action === 'login-cancel') {
+    const id = String(body.id ?? '');
+    if (!LOGIN_ID_RE.test(id)) return { error: `${action} needs the sign-in id from login-start` };
+    if (action === 'login-cancel') return { repo: null, name: 'login.cancel', args: { id }, text: `login.cancel ${id}` };
+    const code = String(body.code ?? '').trim();
+    if (!LOGIN_CODE_RE.test(code)) return { error: 'that does not look like a code from Claude\'s sign-in page' };
+    return { repo: null, name: 'login.finish', args: { id, code }, text: `login.finish ${id}` };
+  }
   if (action === 'check') {
     const id = String(body.id ?? '');
     if (!CHECK_ID_RE.test(id)) return { error: 'check needs a check id like disk-free' };
@@ -212,6 +235,15 @@ export function queueCommand(body) {
   return { repo, name: `queue.${action}`, args, text: `queue.${action} ${repo} ${id}${args.off ? ' off' : ''}` };
 }
 
+/** Wipe a sign-in code from its stored command once the box has answered; it is no use after. */
+async function scrubSecret(m, view) {
+  if (m.command?.name !== 'login.finish' || m.command?.args?.code == null) return;
+  // Answered, or old enough that the sign-in it was for has timed out on the box (ten minutes).
+  const stale = Date.now() - new Date(m.createdAt).getTime() > 15 * 60_000;
+  if (!view.done && !stale) return;
+  await BridgeMessage.updateOne({ _id: m._id }, { $unset: { 'command.args.code': '' } });
+}
+
 const waitOf = (v, fallback) => {
   const n = Number(v);
   if (!Number.isFinite(n)) return fallback;
@@ -228,7 +260,9 @@ router.post(`${VIEW_PATH}/queue`, express.json({ limit: '16kb' }), async (req, r
       if (bad) return res.status(400).json({ error: 'BAD_REQUEST', detail: bad });
     }
     const m = await BridgeMessage.create({ workspaceId, to: 'box', session: ADMIN_SESSION, kind: 'command', text: cmd.text, command: { name: cmd.name, args: cmd.args } });
-    return res.json(await replyView(workspaceId, m, waitOf(req.body?.wait_seconds, QUEUE_WAIT_DEFAULT_S)));
+    const view = await replyView(workspaceId, m, waitOf(req.body?.wait_seconds, QUEUE_WAIT_DEFAULT_S));
+    await scrubSecret(m, view);
+    return res.json(view);
   } catch (err) {
     return next(err);
   }
@@ -240,7 +274,9 @@ router.get(`${VIEW_PATH}/reply/:id`, async (req, res, next) => {
     const workspaceId = await mcpWorkspaceId();
     const m = await BridgeMessage.findOne({ _id: req.params.id, workspaceId, session: ADMIN_SESSION, kind: 'command' }).lean();
     if (!m) return res.status(404).json({ error: 'NOT_FOUND' });
-    return res.json(await replyView(workspaceId, m, waitOf(req.query.wait, QUEUE_WAIT_DEFAULT_S)));
+    const view = await replyView(workspaceId, m, waitOf(req.query.wait, QUEUE_WAIT_DEFAULT_S));
+    await scrubSecret(m, view);
+    return res.json(view);
   } catch (err) {
     return next(err);
   }
